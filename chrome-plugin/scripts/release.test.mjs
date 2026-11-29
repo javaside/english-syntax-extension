@@ -123,9 +123,21 @@ describe("releaseSteps", () => {
     expect(names.indexOf("打包")).toBeLessThan(names.indexOf("提交"));
   });
 
-  it("推送 tag 排在最后，且在推送分支之后", () => {
-    expect(names.at(-1)).toBe("推送 tag");
+  it("推送 tag 之后才构建本地 IDEA 插件——发布内容已落远端,本地构建失败不该反咬发版", () => {
+    expect(names.at(-1)).toBe("构建 IDEA 插件(本地试用)");
     expect(names.indexOf("推送分支")).toBeLessThan(names.indexOf("推送 tag"));
+    expect(names.indexOf("推送 tag")).toBeLessThan(names.indexOf("构建 IDEA 插件(本地试用)"));
+  });
+
+  it("只有本地 IDEA 构建允许失败,且带超时——本机 gradle 有联网挂死前科;其余步骤失败必须中断", () => {
+    for (const step of steps) {
+      if (step.name === "构建 IDEA 插件(本地试用)") {
+        expect(step.allowFailure, step.name).toBe(true);
+        expect(step.timeoutMs, step.name).toBeGreaterThan(0);
+      } else {
+        expect(step.allowFailure ?? false, step.name).toBe(false);
+      }
+    }
   });
 
   it("每一步都有可执行的命令", () => {

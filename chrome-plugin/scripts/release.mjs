@@ -1,6 +1,6 @@
 /**
  * 一条命令走完发版:改版本（扩展三处 + IDEA 插件）→ 跑全套门禁 → 打包 → 提交 →
- * 打 tag → 推送。
+ * 打 tag → 推送 → 本地构建 IDEA 插件 zip(试用,失败不阻断——发布内容已落远端)。
  *
  * 存在的理由很具体——这套流程我手工做了五次，栽了三次:两次改完版本忘了
  * `npm run package`（本地 release/ 里躺着上一版的包），一次 format:check 报错
@@ -183,6 +183,17 @@ export function releaseSteps(version) {
     { name: "打 tag", command: ["git", ["tag", "-a", `v${version}`, "-m", `发布 ${version}`]] },
     { name: "推送分支", command: ["git", ["push", "origin", "HEAD"]] },
     { name: "推送 tag", command: ["git", ["push", "origin", `v${version}`]] },
+    {
+      // 发版者的本地试用消费者:唯一用户(开发者本人)每次发完版都要本地装一遍,
+      // 不构建就会重演「本地躺上一版 zip」的旧坑(Chrome 侧两次血泪的同款)。
+      // 刻意排在推送 tag 之后:此时发布内容已落远端,本地 gradle 失败/挂死
+      // (本机有联网挂死前科)只损失本地 zip,不该反咬已经发出去的版本。
+      name: "构建 IDEA 插件(本地试用)",
+      command: ["./gradlew", [":intellij-plugin:buildPlugin"]],
+      cwd: "repoRoot",
+      allowFailure: true,
+      timeoutMs: 300_000, // 增量构建约 30s,5 分钟兜联网挂死
+    },
   ];
 }
 
@@ -255,15 +266,31 @@ function main() {
       execFileSync("git", ["add", ...RELEASE_FILES], { cwd: repoRoot, stdio: "inherit" });
     }
     console.log(`\n=== ${step.name} ===`);
-    // npm/npx 步骤在 chrome-plugin 里跑;git 从仓库根跑,git add 的路径才对得上。
-    const cwd = bin === "git" ? repoRoot : root;
-    execFileSync(bin, argv, { cwd, stdio: "inherit" });
+    // npm/npx 步骤在 chrome-plugin 里跑;git 与 gradlew 从仓库根跑——
+    // 标了 cwd:"repoRoot" 的步骤(本地 IDEA 构建)与 git 命令同根执行。
+    const cwd = step.cwd === "repoRoot" || bin === "git" ? repoRoot : root;
+    // 允许失败的步骤(本地 IDEA 试用构建)失败/超时只警告不中断:发布内容
+    // 已推送,本地 gradle 的坑不该把一次成功的发版报成失败。
+    if (step.allowFailure) {
+      try {
+        execFileSync(bin, argv, { cwd, stdio: "inherit", timeout: step.timeoutMs });
+      } catch (error) {
+        console.warn(
+          `⚠ ${step.name} 失败(发版不受影响,发布内容已落远端):` +
+            ` ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    } else {
+      execFileSync(bin, argv, { cwd, stdio: "inherit" });
+    }
   }
   console.log(
     [
       ``,
       `=== 已就绪，等你确认 ===`,
       `本地与远端都已就位:版本 ${version}、tag v${version}、包 release/english-syntax-extension-v${version}.zip。`,
+      `本地试用 IDEA 插件: intellij-plugin/build/distributions/intellij-plugin-${version}.zip` +
+        `(Settings → Plugins → ⚙ → Install Plugin from Disk;Release 页下载的是 CI 同源构建)。`,
       `CI(.github/workflows/release.yml)会建一个 **草稿** Release——草稿是刻意的,正式发布由你按下。`,
       `草稿会附两个包:扩展 zip 与 IDEA 插件 zip(intellij-plugin-${version}.zip,CI 现场构建)。`,
       ``,

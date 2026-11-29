@@ -177,6 +177,8 @@ npm run release -- 1.2.0 --dry-run
 
 它会校验:semver 递增(**新功能升 minor**)、工作树干净、CHANGELOG 有对应小节、商店文档版本一致。版本号同时写进 `chrome-plugin/manifest.json` / `chrome-plugin/package.json` / `chrome-plugin/package-lock.json` **与 `intellij-plugin/build.gradle.kts`**——双运行时同版本发布,IDEA 插件的产物名里就带版本号(`intellij-plugin-<version>.zip`),两端各自维护版本只会重演商店手册那个坑:tag 发出去了,附件却还是上一版。`build.gradle.kts` 因此也在 `RELEASE_FILES` 里(prettier 不认 `.kts`,发版脚本写完它不做格式化)。CHANGELOG 在仓库根,git 操作也从仓库根执行。
 
+步骤链的**最后**一步是本地构建 IDEA 插件 zip(仅试用,不进 Release):唯一用户(开发者本人)每次发完版都要本地装一遍,不构建就会重演「本地躺上一版 zip」的同款坑。它刻意排在**推送 tag 之后**且**允许失败**——发布内容已落远端,本机 gradle 的联网挂死(前科见上)只损失本地 zip,不反咬已发布的版本;带 5 分钟超时兜挂死。Release 页用户下载的 IDEA zip 仍由 CI 现场构建(单一产物源不变)。
+
 发版检查清单补一条:**CHANGELOG「测试」小节里的单测/E2E 数量是写死的手工数字,发版前要用当次全门禁的实际输出更新**(分支期间测试会持续新增,Unreleased 条目写作时的计数到发版时通常已过期——本次 Unreleased 就经历了 1164 → 1169 的更正)。
 
 ### CI(`.github/workflows/release.yml`)
