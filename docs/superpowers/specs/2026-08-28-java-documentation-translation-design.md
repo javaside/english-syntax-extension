@@ -1,7 +1,7 @@
 # IDEA Java Documentation 自动中文翻译设计
 
 **日期：** 2026-08-28  
-**状态：** 已批准  
+**状态：** 已废弃（2026-12-11 被 [editor-hover-syntax-card-design](2026-12-11-editor-hover-syntax-card-design.md) 取代：用户裁决改为与 Markdown 同款的句法卡片体验；本设计的「原生文档 + 追加译文」方向与其 A0 探针判死结论（`UNSUPPORTED_NO_NATIVE_TARGET_ACCESS`，见 `feature/a0-java-doc-probe` 分支）一并失效，且从未实现、从未发布）  
 **目标平台：** IntelliJ IDEA Community / Ultimate 2025.1 及以上  
 **前置条件：** 用户已配置活动模型 Profile，并主动开启 Java 文档自动翻译
 
