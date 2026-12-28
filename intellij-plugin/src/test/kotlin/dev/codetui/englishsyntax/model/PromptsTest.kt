@@ -20,7 +20,60 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.decodeFromJsonElement
+
 class PromptsTest {
+  @Test
+  fun goldenParity() {
+    val vectors = Json.parseToJsonElement(FixtureLoader.text("official-ai-v1.json")).jsonObject.getValue("vectors").jsonArray
+    val seen = mutableSetOf<String>()
+    for (entry in vectors) {
+      val v = entry.jsonObject
+      val name = v.getValue("name").jsonPrimitive.content
+      if (name == "sentence-details") continue
+      val p = v.getValue("request").jsonObject.getValue("payload").jsonObject
+      val base = p["correction"]?.jsonObject ?: p
+      fun input(value: kotlinx.serialization.json.JsonElement): SentenceInput {
+        val text = value.jsonObject.getValue("text").jsonPrimitive.content
+        return SentenceInput(value.jsonObject.getValue("sentenceId").jsonPrimitive.content, text, tokenize(text))
+      }
+      fun sentence() = input(base.getValue("sentence"))
+      fun core() = Json.decodeFromJsonElement<CoreAnalysis>(base.getValue("core"))
+      fun feedback() = base.getValue("feedback").jsonPrimitive.content
+      fun raw() = Json.parseToJsonElement(p.getValue("raw").jsonPrimitive.content)
+      fun errors(list: kotlinx.serialization.json.JsonElement) = list.jsonArray.map {
+        ValidationError(it.jsonObject.getValue("path").jsonPrimitive.content, it.jsonObject.getValue("message").jsonPrimitive.content)
+      }
+      val actual = when (name) {
+        "core" -> buildCorePrompt(p.getValue("sentences").jsonArray.map(::input))
+        "detail" -> buildDetailPrompt(sentence(), core(), Json.decodeFromJsonElement<TokenRange>(p.getValue("focus")))
+        "chat" -> {
+          val s = p.getValue("surroundings").jsonObject
+          val turns = p.getValue("history").jsonArray.map { ChatTurn(it.jsonObject.getValue("role").jsonPrimitive.content, it.jsonObject.getValue("content").jsonPrimitive.content) }
+          buildChatPrompt(sentence(), core(), ChatSurroundings(s["before"]?.jsonPrimitive?.content, s["current"]?.jsonPrimitive?.content, s["after"]?.jsonPrimitive?.content), turns, p.getValue("question").jsonPrimitive.content)
+        }
+        "correction" -> buildCorrectionPrompt(sentence(), core(), feedback())
+        "correction-repair" -> buildCorrectionPromptRepair(sentence(), core(), feedback(), errors(p.getValue("errors")), raw())
+        "repair" -> {
+          val groups = p.getValue("groups").jsonArray.map {
+            val g = it.jsonObject
+            RepairErrorGroup(g.getValue("sentenceId").jsonPrimitive.content, g["rawOccurrence"]?.jsonPrimitive?.int, g.getValue("kind").jsonPrimitive.content, errors(g.getValue("errors")))
+          }
+          val ids = groups.map { it.sentenceId }
+          val subset = raw().jsonObject.getValue("sentences").jsonArray.filter { it.jsonObject.getValue("sentenceId").jsonPrimitive.content in ids }
+          buildRepairPrompt(p.getValue("sentences").jsonArray.map(::input).filter { it.sentenceId in ids }, groups, buildJsonObject { put("sentences", kotlinx.serialization.json.JsonArray(subset)) })
+        }
+        else -> error(name)
+      }
+      seen.add(name)
+      val expected = v.getValue("expected").jsonPrimitive.content
+      assertEquals(expected, actual, name)
+    }
+    assertEquals(setOf("core", "detail", "chat", "repair", "correction", "correction-repair"), seen)
+  }
+
   private val contractJson = Json
   private val contractFirstLines = contractJson.parseToJsonElement(FixtureLoader.text("contracts.json"))
     .jsonObject.getValue("promptFirstLines").jsonObject

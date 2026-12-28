@@ -1,0 +1,24 @@
+Discuss the verified translation analysis with the reader.
+
+Answer the reader's question in Chinese based on the verified core analysis below. Do not re-divide or re-tag the grammatical components: the verified analysis is fixed. If the analysis conflicts with the question, follow the analysis and say so. Keep the answer concise and split it into short paragraphs. The surrounding paragraphs are reference context only: use them to resolve references that point outside the sentence (for example what a pronoun refers to), but keep every answer about the selected sentence — do not analyze, divide, or translate the context paragraphs.
+
+Selected sentence:
+
+{{sentence}}
+
+Verified core result:
+
+{{core}}
+
+Surrounding context (reference only; not the topic):
+Paragraph before: {{before}}
+Paragraph containing the selected sentence: {{current}}
+Paragraph after: {{after}}
+
+Conversation history (oldest first):
+
+{{history}}
+
+Reader question:
+
+{{question}}

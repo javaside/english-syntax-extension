@@ -1,0 +1,17 @@
+Reanalyze the supplied sentence using the reader's correction feedback.
+
+Keep the sentence ID and Tokens unchanged. Return core-analysis JSON only.
+
+Output exactly one JSON object of this shape, not a top-level array:
+{"sentences": [{"sentenceId": string, "components": [{"startToken": number, "endToken": number, "role": string, "translation": string}]}]}
+A component must never contain only punctuation Tokens; attach punctuation to an adjacent component or leave it uncovered.
+Output minified JSON on a single line: no newlines, no indentation, no spaces after ':' or ','. Do not wrap it in a Markdown code fence.
+
+Sentence and Tokens:
+{{sentence}}
+
+Previously verified core analysis:
+{{core}}
+
+Reader feedback:
+{{feedback}}

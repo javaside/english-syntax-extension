@@ -1,4 +1,133 @@
 import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { CachedAnalysisService } from "./analysis-service";
+import type { RepairErrorGroup } from "./repair-errors";
+import type { TokenRange } from "../shared/grammar";
+
+type Correction = { sentence: SentenceInput; core: CoreAnalysis; feedback: string };
+// Exercise the private correction builders through their real adapter boundary.
+async function captureCorrection(input: Correction, raw: string) {
+  const signal = new AbortController().signal;
+  const calls: string[] = [];
+  const miss = () => Promise.resolve(undefined);
+  const service = new CachedAnalysisService({
+    cache: {
+      getCore: miss,
+      getDetail: miss,
+      getCorrection: miss,
+      putCorrection: miss,
+      putDetail: miss,
+      putCore: miss,
+    },
+    scheduler: { schedule: ({ input }) => input.run(signal), cancelDocument: () => {} },
+    adapter: {
+      completeJson: (_, messages) => {
+        calls.push(messages[0]!.content);
+        return Promise.resolve(
+          calls.length === 1
+            ? (JSON.parse(raw) as unknown)
+            : {
+                sentences: [
+                  { sentenceId: input.sentence.sentenceId, components: input.core.components },
+                ],
+              },
+        );
+      },
+    },
+  });
+  await service.reanalyzeWithFeedback(
+    {
+      ...input,
+      profile: {
+        id: "official",
+        jsonSchemaSupport: "supported",
+        name: "test",
+        baseUrl: "https://example.invalid",
+        model: "test",
+        apiKey: "",
+        headers: {},
+        timeoutMs: 5000,
+      },
+      documentId: "d",
+      pageUrl: "https://example.invalid",
+      sentenceInstanceId: "i",
+    },
+    signal,
+  );
+  return calls;
+}
+
+it("goldenParity", async () => {
+  type Payload = Correction & {
+    sentences: SentenceInput[];
+    focus: TokenRange;
+    focuses: TokenRange[];
+    history: ChatTurn[];
+    surroundings: ChatSurroundings;
+    question: string;
+    groups: RepairErrorGroup[];
+    raw: string;
+    correction: Correction;
+  };
+  const { vectors } = JSON.parse(
+    readFileSync(new URL("../../../shared-fixtures/official-ai-v1.json", import.meta.url), "utf8"),
+  ) as { vectors: { name: string; expected: string; request: { payload: Payload } }[] };
+  expect(vectors.map((v) => v.name).sort()).toEqual([
+    "chat",
+    "core",
+    "correction",
+    "correction-repair",
+    "detail",
+    "repair",
+    "sentence-details",
+  ]);
+  for (const {
+    name,
+    expected,
+    request: { payload: p },
+  } of vectors) {
+    let actual: string | undefined;
+    switch (name) {
+      case "core":
+        actual = buildCorePrompt(p.sentences);
+        break;
+      case "detail":
+        actual = buildDetailPrompt(p.sentence, p.core, p.focus);
+        break;
+      case "sentence-details":
+        actual = buildSentenceDetailsPrompt(p.sentence, p.core, p.focuses);
+        break;
+      case "chat":
+        actual = buildChatPrompt({
+          context: {
+            kind: "sentence",
+            sentence: p.sentence,
+            core: p.core,
+            surroundings: p.surroundings,
+          },
+          history: p.history,
+          question: p.question,
+        });
+        break;
+      case "correction":
+        actual = (await captureCorrection(p, "{}"))[0];
+        break;
+      case "correction-repair":
+        actual = (await captureCorrection(p.correction, p.raw))[1];
+        break;
+      case "repair": {
+        const ids = new Set(p.groups.map((g) => g.sentenceId));
+        const failed = ({ sentenceId }: { sentenceId: string }) => ids.has(sentenceId);
+        const raw = JSON.parse(p.raw) as { sentences: { sentenceId: string }[] };
+        actual = buildRepairPrompt(p.sentences.filter(failed), p.groups, {
+          sentences: raw.sentences.filter(failed),
+        });
+        break;
+      }
+    }
+    expect(actual).toBe(expected);
+  }
+});
 import { GrammarRole } from "../shared/grammar";
 import { CORE_SCHEMA_VERSION } from "../shared/versions";
 import type { CoreAnalysis } from "../shared/grammar";

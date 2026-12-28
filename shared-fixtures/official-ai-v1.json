@@ -1,0 +1,719 @@
+{
+  "requestHeaders": {
+    "Authorization": "Bearer <access-token>",
+    "Idempotency-Key": "00000000-0000-4000-8000-000000000002"
+  },
+  "missingArrayRepair": {
+    "base": "repair",
+    "raw": "{}",
+    "sentenceId": "s2",
+    "chrome": { "sentences": [] },
+    "idea": {}
+  },
+  "vectors": [
+    {
+      "name": "core",
+      "task": "core",
+      "request": {
+        "contract": 1,
+        "templateVersion": 21,
+        "payload": {
+          "sentences": [
+            {
+              "sentenceId": "s1",
+              "text": "Read \"π\".",
+              "tokens": [
+                {
+                  "id": 0,
+                  "text": "Read",
+                  "start": 0,
+                  "end": 4,
+                  "leadingWhitespace": "",
+                  "punctuation": false
+                },
+                {
+                  "id": 1,
+                  "text": "\"",
+                  "start": 5,
+                  "end": 6,
+                  "leadingWhitespace": " ",
+                  "punctuation": true
+                },
+                {
+                  "id": 2,
+                  "text": "π",
+                  "start": 6,
+                  "end": 7,
+                  "leadingWhitespace": "",
+                  "punctuation": false
+                },
+                {
+                  "id": 3,
+                  "text": "\"",
+                  "start": 7,
+                  "end": 8,
+                  "leadingWhitespace": "",
+                  "punctuation": true
+                },
+                {
+                  "id": 4,
+                  "text": ".",
+                  "start": 8,
+                  "end": 9,
+                  "leadingWhitespace": "",
+                  "punctuation": true
+                }
+              ]
+            },
+            {
+              "sentenceId": "s2",
+              "text": "Go!",
+              "tokens": [
+                {
+                  "id": 0,
+                  "text": "Go",
+                  "start": 0,
+                  "end": 2,
+                  "leadingWhitespace": "",
+                  "punctuation": false
+                },
+                {
+                  "id": 1,
+                  "text": "!",
+                  "start": 2,
+                  "end": 3,
+                  "leadingWhitespace": "",
+                  "punctuation": true
+                }
+              ]
+            },
+            {
+              "sentenceId": "s3",
+              "text": "Stop!",
+              "tokens": [
+                {
+                  "id": 0,
+                  "text": "Stop",
+                  "start": 0,
+                  "end": 4,
+                  "leadingWhitespace": "",
+                  "punctuation": false
+                },
+                {
+                  "id": 1,
+                  "text": "!",
+                  "start": 4,
+                  "end": 5,
+                  "leadingWhitespace": "",
+                  "punctuation": true
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expected": "Analyze the numbered English sentences below into core grammatical components.\n\nThe role field is a closed 17-role enum: SUBJECT, PREDICATE, OBJECT, PREDICATIVE, ATTRIBUTE, ADVERBIAL, COMPLEMENT, APPOSITIVE, FRAGMENT_HEAD, SUBJECT_CLAUSE, OBJECT_CLAUSE, PREDICATIVE_CLAUSE, ATTRIBUTIVE_CLAUSE, ADVERBIAL_CLAUSE, INDEPENDENT_ELEMENT, COORDINATE_CLAUSE, CONJUNCTION.\n\nEvery component uses a closed Token interval [startToken, endToken]; both endpoints are inclusive Token IDs from the supplied sentence.\n\nEach supplied Token is {\"id\",\"text\"}; a Token is punctuation only when it carries \"punctuation\": true.\n\nCoverage rule: every non-punctuation Token must be covered exactly once. Components must be ordered, non-overlapping, and may include punctuation but may not contain punctuation only.\n\nCompleteness-first rule: before assigning clause roles, decide whether the input forms a clause. An input with an explicit finite predicate of its own, or an imperative with an omitted subject, is a clause and uses the clause-level roles; a finite verb inside an embedded relative clause does not count — \"The tool that we built passes every test\" keeps PREDICATE \"passes\" at the top level instead of becoming a fragment. A heading, list item, noun phrase, adjective phrase, or non-finite verb phrase that does not form a clause must contain exactly one FRAGMENT_HEAD; never invent SUBJECT, PREDICATE, OBJECT, PREDICATIVE, or ADVERBIAL merely to force a fragment into a clause pattern. A noun phrase before a dash or a colon that supplies the subject a following finite predicate lacks is that clause's SUBJECT, not a FRAGMENT_HEAD: \"Tool Calling - Permits the model to request the execution of tools\" = SUBJECT \"Tool Calling\" + PREDICATE \"Permits\" + OBJECT \"the model\" + COMPLEMENT \"to request the execution\" + ATTRIBUTE \"of tools\". When a conjunction joins two conjuncts that a parenthetical or relative clause keeps apart, tag the conjunction as its own CONJUNCTION component and give each conjunct its own FRAGMENT_HEAD: \"A DESIGN.md — a note — and a FRAME.md\" = FRAGMENT_HEAD \"A DESIGN.md\" + APPOSITIVE \"a note\" + CONJUNCTION \"and\" + FRAGMENT_HEAD \"a FRAME.md\"; a conjunction inside one uninterrupted phrase stays inside that single component. Conjuncts joined without a coordinating conjunction never get one FRAGMENT_HEAD each: a short comma, semicolon, or \"vs\" coordination is ONE FRAGMENT_HEAD including the joining punctuation (\"Same request, two agents\" and \"HyperFrames vs Remotion\" are each ONE FRAGMENT_HEAD); in a long one the first conjunct stays FRAGMENT_HEAD and every later conjunct separated from the previous by list punctuation — even one right before a final \"and\" — becomes APPOSITIVE; punctuation, semicolons, and \"vs\" are never tagged CONJUNCTION. A noun-phrase fragment may contain one embedded relative clause: \"An API that returns JSON responses\" is FRAGMENT_HEAD \"An API\" plus ATTRIBUTIVE_CLAUSE \"that returns JSON responses\", and the finite verb inside that embedded clause does not turn the whole input into a main clause. Keep ordinary determiners and tightly bound single-word premodifiers with the FRAGMENT_HEAD, and emit separable postmodifying prepositional, participial, or infinitive phrases as ATTRIBUTE. \"Portable API support across AI providers for Chat, text-to-image, and Embedding models\" is FRAGMENT_HEAD \"Portable API support\" plus ATTRIBUTE \"across AI providers\" plus ATTRIBUTE \"for Chat, text-to-image, and Embedding models\". An imperative is a clause, not a fragment: \"Install the CLI\" is PREDICATE \"Install\" plus OBJECT \"the CLI\". A sentence is compound only when two or more clauses each carry their own subject and are joined by a coordinating conjunction (for, and, nor, but, or, yet, so) or a semicolon; analyse every compound clause as peer components and tag only the coordinating conjunction as its own CONJUNCTION component. Never emit COORDINATE_CLAUSE. A comma, colon, dash, series of imperatives, or one subject shared by several verbs never makes a sentence compound: analyse all of those as peer components of a single clause.\n\nColon-structure rule: decide the structure after the colon BEFORE assigning roles. (1) If it is a complete clause or question, the whole input is a clause; tag a short field label as INDEPENDENT_ELEMENT and analyse the clause normally: \"Binary flag: is this galaxy contained within the catalogue?\" = INDEPENDENT_ELEMENT \"Binary flag\" + PREDICATE \"is\" + SUBJECT \"this galaxy\" + PREDICATIVE \"contained\" + ADVERBIAL \"within the catalogue\"; never mix FRAGMENT_HEAD with clause roles. (2) If the prefix is a section/caption label, bind it to the following headword in ONE FRAGMENT_HEAD (\"IV.2 Implications\", \"Figure 2: Comparison\"); a caption keeps its colon inside that head. (3) If the second half renames a long title, leave the colon uncovered: \"Scope of X: Properties of Y\" = FRAGMENT_HEAD \"Scope\" + ATTRIBUTE \"of X\" + APPOSITIVE \"Properties\" + ATTRIBUTE \"of Y\". Otherwise split its internal predicate/object/adverbial peers instead of wrapping them.\n\nTrailing-citation rule: a bibliography citation at the sentence end (as [61]) is absorbed into the preceding component (\"…probe in the 1980s [61].\" = ADVERBIAL \"in the 1980s [61]\"); a bracketed list value ('The vector is [1, 2].') is sentence content, not a citation.\n\nClause-structure rule: decide the clause layout before anything else. A clause introduced by a subordinating conjunction (because, although, if, when, while, since, until, as, …) must use one of the five subordinate clause roles, stay whole, and leave the main clause analysed as peer components. A when/before/after/if clause with its own finite predicate is ONE ADVERBIAL_CLAUSE (\"when methods are called\"), but when/before/after followed by a non-finite verb phrase stays at phrase level as ONE ADVERBIAL (\"when performing tool calling\"). Inside a full clause a non-finite phrase keeps its normal role (a gerund phrase as SUBJECT or OBJECT, a participial opener as ADVERBIAL); FRAGMENT_HEAD applies only when the whole input is not a clause.\n\nComponent-granularity rule: tag every subordinate clause as ONE whole component running from its introducing word through that clause's own subject, predicate, object, and adverbials — never stop a clause component at its introducing word and never emit the clause's own predicate, object, or adverbial as a peer of the main clause. In \"Apple tests Siri feature that handles multiple commands at once\", \"that handles multiple commands at once\" is ONE ATTRIBUTIVE_CLAUSE — \"that\" on its own is wrong, and so is \"that handles\" followed by a separate OBJECT; in \"That means developers now play a frontline role\", \"developers now play a frontline role\" is ONE OBJECT_CLAUSE. A relative clause whose introducing word is omitted is still ONE ATTRIBUTIVE_CLAUSE cut from the noun phrase it modifies: \"a typed object the rest of the codebase can treat\" is OBJECT \"a typed object\" plus ATTRIBUTIVE_CLAUSE \"the rest of the codebase can treat\". The five clause roles have one example each: PREDICATIVE_CLAUSE completes a linking verb (\"The real problem is that the cache entry has expired\"), SUBJECT_CLAUSE acts as the subject (\"Whoever wins the race gets the final ticket\"), and ADVERBIAL_CLAUSE modifies the main clause (\"Because the road was flooded, the bus took a longer route\"). Coordinate verb phrases sharing one subject are peer PREDICATEs: in \"They measure the time and propagate the results\", \"and\" is its own CONJUNCTION joining two verb phrases that share one subject, while a conjunction inside a coordinated noun, adjective, or adverb phrase stays part of that single component — in \"a Claude subscription or Anthropic Console account\", \"or\" stays inside the single OBJECT (\"calmly and confidently\" is ONE ADVERBIAL). With allow/force/let plus a noun phrase plus an infinitive, the verb is PREDICATE, the noun phrase is OBJECT, and the infinitive phrase is COMPLEMENT (\"allows Maven to access repositories\" is PREDICATE \"allows\" plus OBJECT \"Maven\" plus COMPLEMENT \"to access repositories\"); a bare-infinitive chain without its own object stays inside the PREDICATE (\"Help turn\" is one PREDICATE, \"let go\" is one PREDICATE). A non-finite complement phrase keeps its own object inside one COMPLEMENT (\"is steered to produce text\" is PREDICATE \"is steered\" plus COMPLEMENT \"to produce text\"); an object complement after the object is a separate COMPLEMENT (\"We consider the tool essential\" is OBJECT \"the tool\" plus COMPLEMENT \"essential\"). A comma-braced renaming noun phrase is ONE APPOSITIVE (\"Claude Code, an AI coding assistant, helps\"), and a sentence-initial comment adverb is ONE INDEPENDENT_ELEMENT (\"Fortunately, the deployment finished\").\n\nPredicate-scope rule: inside a single clause a PREDICATE covers only the verb group — auxiliaries (can, could, may, might, must, shall, should, will, would, be, am, is, are, was, were, been, being, having, have, has, had, do, does, did) plus the main verb, including any adverbs between them. Passive, perfect, and progressive forms keep be/have inside the verb group (\"was rebuilt\", \"have been told\", \"is deflating\" are each one PREDICATE), but a linking verb takes only the verb itself and whatever completes it becomes its own PREDICATIVE (\"Be clear\" is PREDICATE \"Be\" plus PREDICATIVE \"clear\"; \"are widely beneficial\" is PREDICATE \"are\" plus PREDICATIVE \"widely beneficial\"). Two PREDICATE components must never be adjacent: side-by-side verbs belong to a single PREDICATE.\n\nPrepositional-phrase rule: a preposition and everything it governs form exactly one component (ADVERBIAL or ATTRIBUTE), including a coordinated object — \"into fully formed designs and specs\" is ONE ADVERBIAL, not a preposition plus separate noun phrases. Never emit a preposition as its own component and never let a component end on a preposition. Pick between the two roles by what the phrase attaches to: a prepositional phrase expressing where/when/how the action happens is ADVERBIAL, and a degree adverb in front of it stays its own ADVERBIAL component (\"Claude Code works directly with git.\" is SUBJECT \"Claude Code\", PREDICATE \"works\", ADVERBIAL \"directly\", and ADVERBIAL \"with git\"); a prepositional phrase selecting or describing the preceding noun is ATTRIBUTE (\"an open standard for connecting AI tools\" is PREDICATIVE \"an open standard\" plus ATTRIBUTE \"for connecting AI tools\", and \"the development\" plus \"of applications\" is OBJECT plus ATTRIBUTE). Quantity and part expressions follow the same split, with no exception for \"a lot of\", \"some of\", or \"no amount of\". Do not split a prepositional phrase that already sits inside another one: \"without looking at any of the code\" stays ONE ADVERBIAL. Fixed verb-preposition frames keep the governed noun as OBJECT and the phrase as ATTRIBUTE: \"pay attention to the details\" is PREDICATE \"pay\" plus OBJECT \"attention\" plus ATTRIBUTE \"to the details\". ATTRIBUTE is a modifier attached to a noun phrase, either in front of it (\"fully formed\" inside \"fully formed designs\") or behind it (\"signed yesterday\"); never tag a noun phrase governed by a verb or preposition as ATTRIBUTE.\n\nPeer-component rule: within a single clause, identify the coequal grammatical components rather than labeling every verb-led span as PREDICATE. A PREDICATE must not absorb a separable OBJECT, PREDICATIVE, COMPLEMENT, or ADVERBIAL; emit each such span as its own component.\n\nGive every component a concise, non-empty Chinese translation that renders everything the component covers rather than only its head word: \"incorporate artificial intelligence functionality\" is \"整合人工智能功能\", not \"整合\"; \"the development\" is \"开发过程\", not \"该开发\"; and \"of applications\" is \"应用程序的\", not \"的\". Proper names keep their English form and add a short Chinese type: \"Spring AI 框架\", \"JSON 数据格式\", \"哈勃常数 H0\"; a translation that only copies or echoes the English span is invalid and will be rejected.\n\nKeep every sentenceId and every supplied Token unchanged. Return JSON only, with no Markdown or explanatory prose.\n\nOutput exactly one JSON object of this shape, not a top-level array:\n{\"sentences\": [{\"sentenceId\": string, \"components\": [{\"startToken\": number, \"endToken\": number, \"role\": string, \"translation\": string}]}]}\nA component must never contain only punctuation Tokens; attach punctuation to an adjacent component or leave it uncovered.\nOutput minified JSON on a single line: no newlines, no indentation, no spaces after ':' or ','. Do not wrap it in a Markdown code fence.\n\nNumbered sentence requests:\n\n[{\"sentenceId\":\"s1\",\"text\":\"Read \\\"π\\\".\",\"tokens\":[{\"id\":0,\"text\":\"Read\"},{\"id\":1,\"text\":\"\\\"\",\"punctuation\":true},{\"id\":2,\"text\":\"π\"},{\"id\":3,\"text\":\"\\\"\",\"punctuation\":true},{\"id\":4,\"text\":\".\",\"punctuation\":true}]},{\"sentenceId\":\"s2\",\"text\":\"Go!\",\"tokens\":[{\"id\":0,\"text\":\"Go\"},{\"id\":1,\"text\":\"!\",\"punctuation\":true}]},{\"sentenceId\":\"s3\",\"text\":\"Stop!\",\"tokens\":[{\"id\":0,\"text\":\"Stop\"},{\"id\":1,\"text\":\"!\",\"punctuation\":true}]}]"
+    },
+    {
+      "name": "detail",
+      "task": "detail",
+      "request": {
+        "contract": 1,
+        "templateVersion": 10,
+        "payload": {
+          "sentence": {
+            "sentenceId": "s1",
+            "text": "Read \"π\".",
+            "tokens": [
+              {
+                "id": 0,
+                "text": "Read",
+                "start": 0,
+                "end": 4,
+                "leadingWhitespace": "",
+                "punctuation": false
+              },
+              {
+                "id": 1,
+                "text": "\"",
+                "start": 5,
+                "end": 6,
+                "leadingWhitespace": " ",
+                "punctuation": true
+              },
+              {
+                "id": 2,
+                "text": "π",
+                "start": 6,
+                "end": 7,
+                "leadingWhitespace": "",
+                "punctuation": false
+              },
+              {
+                "id": 3,
+                "text": "\"",
+                "start": 7,
+                "end": 8,
+                "leadingWhitespace": "",
+                "punctuation": true
+              },
+              {
+                "id": 4,
+                "text": ".",
+                "start": 8,
+                "end": 9,
+                "leadingWhitespace": "",
+                "punctuation": true
+              }
+            ]
+          },
+          "core": {
+            "schemaVersion": 3,
+            "sentenceId": "s1",
+            "components": [
+              {
+                "startToken": 0,
+                "endToken": 0,
+                "role": "PREDICATE",
+                "translation": "读"
+              },
+              {
+                "startToken": 2,
+                "endToken": 2,
+                "role": "OBJECT",
+                "translation": "圆周率"
+              }
+            ],
+            "modelProfileId": "official"
+          },
+          "focus": {
+            "startToken": 0,
+            "endToken": 0
+          }
+        }
+      },
+      "expected": "Explain only the selected grammatical component in the single sentence below.\n\nTreat the verified core result and focus Token range as immutable. Refer only to supplied Token IDs.\n\nReturn JSON only, with no Markdown or explanatory prose.\n\nOutput exactly one JSON object of this shape:\n{\"sentenceId\": string, \"focus\": {\"startToken\": number, \"endToken\": number}, \"structures\": [{\"startToken\": number, \"endToken\": number, \"role\": string, \"explanation\": string, \"translation\": string}], \"grammarPoints\": [string], \"explanation\": string}\nEcho the supplied sentenceId and focus unchanged. Write explanations, grammar points, and every structure's role field in Chinese. Use concise Chinese grammatical terms for roles (主语/谓语/宾语/定语/状语/表语/补语/同位语/独立成分/片段主体/系动词/引导词/连词 etc.), never English enum values.\nThe structures array must break down only the internal components of the focus range. Every structure must stay inside focus, be ordered by Token ID, and be disjoint from every other structure; never return a whole span and then repeat its nested words or phrases. When the focus contains multiple lexical Tokens, never return a single structure that covers the entire focus — split it into meaningful non-overlapping sub-components; an indivisible one-Token focus may return one structure (subject, predicate, object, clauses, etc.).\nGive every structure a concise Chinese translation of exactly its own English text in the translation field (a few words, like a gloss under the phrase); keep the longer analysis in explanation. The translation field must be written in Chinese characters (中文译文) — copying the English words unchanged is invalid.\nFor a noun followed by an of-phrase, keep each local gloss natural and composable: translate \"the development\" as \"开发过程\", not \"该开发\"; translate \"of applications\" as \"应用程序的\"; explain their combined meaning as \"应用程序的开发过程\".\nOutput minified JSON on a single line: no newlines, no indentation, no spaces after ':' or ','. Do not wrap it in a Markdown code fence.\n\nSelected sentence:\n\n{\"sentenceId\":\"s1\",\"text\":\"Read \\\"π\\\".\",\"tokens\":[{\"id\":0,\"text\":\"Read\"},{\"id\":1,\"text\":\"\\\"\",\"punctuation\":true},{\"id\":2,\"text\":\"π\"},{\"id\":3,\"text\":\"\\\"\",\"punctuation\":true},{\"id\":4,\"text\":\".\",\"punctuation\":true}]}\n\nVerified core result:\n\n{\"schemaVersion\":3,\"sentenceId\":\"s1\",\"components\":[{\"startToken\":0,\"endToken\":0,\"role\":\"PREDICATE\",\"translation\":\"读\"},{\"startToken\":2,\"endToken\":2,\"role\":\"OBJECT\",\"translation\":\"圆周率\"}],\"modelProfileId\":\"official\"}\n\nFocus range:\n\n{\"startToken\":0,\"endToken\":0}"
+    },
+    {
+      "name": "sentence-details",
+      "task": "sentence-details",
+      "request": {
+        "contract": 1,
+        "templateVersion": 10,
+        "payload": {
+          "sentence": {
+            "sentenceId": "s1",
+            "text": "Read \"π\".",
+            "tokens": [
+              {
+                "id": 0,
+                "text": "Read",
+                "start": 0,
+                "end": 4,
+                "leadingWhitespace": "",
+                "punctuation": false
+              },
+              {
+                "id": 1,
+                "text": "\"",
+                "start": 5,
+                "end": 6,
+                "leadingWhitespace": " ",
+                "punctuation": true
+              },
+              {
+                "id": 2,
+                "text": "π",
+                "start": 6,
+                "end": 7,
+                "leadingWhitespace": "",
+                "punctuation": false
+              },
+              {
+                "id": 3,
+                "text": "\"",
+                "start": 7,
+                "end": 8,
+                "leadingWhitespace": "",
+                "punctuation": true
+              },
+              {
+                "id": 4,
+                "text": ".",
+                "start": 8,
+                "end": 9,
+                "leadingWhitespace": "",
+                "punctuation": true
+              }
+            ]
+          },
+          "core": {
+            "schemaVersion": 3,
+            "sentenceId": "s1",
+            "components": [
+              {
+                "startToken": 0,
+                "endToken": 0,
+                "role": "PREDICATE",
+                "translation": "读"
+              },
+              {
+                "startToken": 2,
+                "endToken": 2,
+                "role": "OBJECT",
+                "translation": "圆周率"
+              }
+            ],
+            "modelProfileId": "official"
+          },
+          "focuses": [
+            {
+              "startToken": 0,
+              "endToken": 0
+            },
+            {
+              "startToken": 2,
+              "endToken": 2
+            }
+          ]
+        }
+      },
+      "expected": "Explain each requested grammatical component of the single sentence below.\n\nTreat the verified core result and every focus Token range as immutable. Refer only to supplied Token IDs.\n\nReturn JSON only, with no Markdown or explanatory prose.\n\nOutput exactly one JSON object of this shape:\n{\"details\": [{\"sentenceId\": string, \"focus\": {\"startToken\": number, \"endToken\": number}, \"structures\": [{\"startToken\": number, \"endToken\": number, \"role\": string, \"explanation\": string, \"translation\": string}], \"grammarPoints\": [string], \"explanation\": string}]}\nReturn exactly one details entry per requested focus range, echoing the supplied sentenceId and that focus unchanged.\nWrite explanations, grammar points, and every structure's role field in Chinese. Use concise Chinese grammatical terms for roles (主语/谓语/宾语/定语/状语/表语/补语/同位语/独立成分/片段主体/系动词/引导词/连词 etc.), never English enum values.\nEach entry's structures array must break down only the internal components of its focus range. Every structure must stay inside that focus, be ordered by Token ID, and be disjoint from every other structure; never return a whole span and then repeat its nested words or phrases. When the focus contains multiple lexical Tokens, never return a single structure that covers the entire focus — split it into meaningful non-overlapping sub-components; an indivisible one-Token focus may return one structure (subject, predicate, object, clauses, etc.).\nGive every structure a concise Chinese translation of exactly its own English text in the translation field (a few words, like a gloss under the phrase); keep the longer analysis in explanation. The translation field must be written in Chinese characters (中文译文) — copying the English words unchanged is invalid.\nFor a noun followed by an of-phrase, keep each local gloss natural and composable: translate \"the development\" as \"开发过程\", not \"该开发\"; translate \"of applications\" as \"应用程序的\"; explain their combined meaning as \"应用程序的开发过程\".\nOutput minified JSON on a single line: no newlines, no indentation, no spaces after ':' or ','. Do not wrap it in a Markdown code fence.\n\nSelected sentence:\n\n{\"sentenceId\":\"s1\",\"text\":\"Read \\\"π\\\".\",\"tokens\":[{\"id\":0,\"text\":\"Read\"},{\"id\":1,\"text\":\"\\\"\",\"punctuation\":true},{\"id\":2,\"text\":\"π\"},{\"id\":3,\"text\":\"\\\"\",\"punctuation\":true},{\"id\":4,\"text\":\".\",\"punctuation\":true}]}\n\nVerified core result:\n\n{\"schemaVersion\":3,\"sentenceId\":\"s1\",\"components\":[{\"startToken\":0,\"endToken\":0,\"role\":\"PREDICATE\",\"translation\":\"读\"},{\"startToken\":2,\"endToken\":2,\"role\":\"OBJECT\",\"translation\":\"圆周率\"}],\"modelProfileId\":\"official\"}\n\nRequested focus ranges:\n\n[{\"startToken\":0,\"endToken\":0},{\"startToken\":2,\"endToken\":2}]"
+    },
+    {
+      "name": "chat",
+      "task": "chat",
+      "request": {
+        "contract": 1,
+        "templateVersion": 21,
+        "payload": {
+          "sentence": {
+            "sentenceId": "s1",
+            "text": "Read \"π\".",
+            "tokens": [
+              {
+                "id": 0,
+                "text": "Read",
+                "start": 0,
+                "end": 4,
+                "leadingWhitespace": "",
+                "punctuation": false
+              },
+              {
+                "id": 1,
+                "text": "\"",
+                "start": 5,
+                "end": 6,
+                "leadingWhitespace": " ",
+                "punctuation": true
+              },
+              {
+                "id": 2,
+                "text": "π",
+                "start": 6,
+                "end": 7,
+                "leadingWhitespace": "",
+                "punctuation": false
+              },
+              {
+                "id": 3,
+                "text": "\"",
+                "start": 7,
+                "end": 8,
+                "leadingWhitespace": "",
+                "punctuation": true
+              },
+              {
+                "id": 4,
+                "text": ".",
+                "start": 8,
+                "end": 9,
+                "leadingWhitespace": "",
+                "punctuation": true
+              }
+            ]
+          },
+          "core": {
+            "schemaVersion": 3,
+            "sentenceId": "s1",
+            "components": [
+              {
+                "startToken": 0,
+                "endToken": 0,
+                "role": "PREDICATE",
+                "translation": "读"
+              },
+              {
+                "startToken": 2,
+                "endToken": 2,
+                "role": "OBJECT",
+                "translation": "圆周率"
+              }
+            ],
+            "modelProfileId": "official"
+          },
+          "surroundings": {
+            "current": "Read \"π\".\nGo!",
+            "after": ""
+          },
+          "history": [
+            {
+              "role": "user",
+              "content": "π?"
+            },
+            {
+              "role": "assistant",
+              "content": "圆周率。"
+            }
+          ],
+          "question": "为何 {{core}}？"
+        }
+      },
+      "expected": "Discuss the verified translation analysis with the reader.\n\nAnswer the reader's question in Chinese based on the verified core analysis below. Do not re-divide or re-tag the grammatical components: the verified analysis is fixed. If the analysis conflicts with the question, follow the analysis and say so. Keep the answer concise and split it into short paragraphs. The surrounding paragraphs are reference context only: use them to resolve references that point outside the sentence (for example what a pronoun refers to), but keep every answer about the selected sentence — do not analyze, divide, or translate the context paragraphs.\n\nSelected sentence:\n\n{\"sentenceId\":\"s1\",\"text\":\"Read \\\"π\\\".\",\"tokens\":[{\"id\":0,\"text\":\"Read\"},{\"id\":1,\"text\":\"\\\"\",\"punctuation\":true},{\"id\":2,\"text\":\"π\"},{\"id\":3,\"text\":\"\\\"\",\"punctuation\":true},{\"id\":4,\"text\":\".\",\"punctuation\":true}]}\n\nVerified core result:\n\n{\"schemaVersion\":3,\"sentenceId\":\"s1\",\"components\":[{\"startToken\":0,\"endToken\":0,\"role\":\"PREDICATE\",\"translation\":\"读\"},{\"startToken\":2,\"endToken\":2,\"role\":\"OBJECT\",\"translation\":\"圆周率\"}],\"modelProfileId\":\"official\"}\n\nSurrounding context (reference only; not the topic):\nParagraph before: none\nParagraph containing the selected sentence: Read \"π\".\nGo!\nParagraph after: \n\nConversation history (oldest first):\n\n[{\"role\":\"user\",\"content\":\"π?\"},{\"role\":\"assistant\",\"content\":\"圆周率。\"}]\n\nReader question:\n\n为何 {{core}}？"
+    },
+    {
+      "name": "repair",
+      "task": "repair",
+      "request": {
+        "contract": 1,
+        "templateVersion": 21,
+        "payload": {
+          "originalRequestId": "00000000-0000-4000-8000-000000000001",
+          "previousRequestId": "00000000-0000-4000-8000-000000000001",
+          "sentences": [
+            {
+              "sentenceId": "s1",
+              "text": "Read \"π\".",
+              "tokens": [
+                {
+                  "id": 0,
+                  "text": "Read",
+                  "start": 0,
+                  "end": 4,
+                  "leadingWhitespace": "",
+                  "punctuation": false
+                },
+                {
+                  "id": 1,
+                  "text": "\"",
+                  "start": 5,
+                  "end": 6,
+                  "leadingWhitespace": " ",
+                  "punctuation": true
+                },
+                {
+                  "id": 2,
+                  "text": "π",
+                  "start": 6,
+                  "end": 7,
+                  "leadingWhitespace": "",
+                  "punctuation": false
+                },
+                {
+                  "id": 3,
+                  "text": "\"",
+                  "start": 7,
+                  "end": 8,
+                  "leadingWhitespace": "",
+                  "punctuation": true
+                },
+                {
+                  "id": 4,
+                  "text": ".",
+                  "start": 8,
+                  "end": 9,
+                  "leadingWhitespace": "",
+                  "punctuation": true
+                }
+              ]
+            },
+            {
+              "sentenceId": "s2",
+              "text": "Go!",
+              "tokens": [
+                {
+                  "id": 0,
+                  "text": "Go",
+                  "start": 0,
+                  "end": 2,
+                  "leadingWhitespace": "",
+                  "punctuation": false
+                },
+                {
+                  "id": 1,
+                  "text": "!",
+                  "start": 2,
+                  "end": 3,
+                  "leadingWhitespace": "",
+                  "punctuation": true
+                }
+              ]
+            },
+            {
+              "sentenceId": "s3",
+              "text": "Stop!",
+              "tokens": [
+                {
+                  "id": 0,
+                  "text": "Stop",
+                  "start": 0,
+                  "end": 4,
+                  "leadingWhitespace": "",
+                  "punctuation": false
+                },
+                {
+                  "id": 1,
+                  "text": "!",
+                  "start": 4,
+                  "end": 5,
+                  "leadingWhitespace": "",
+                  "punctuation": true
+                }
+              ]
+            }
+          ],
+          "raw": "{\"sentences\":[{\"sentenceId\":\"s3\",\"components\":[]},{\"sentenceId\":\"s1\",\"components\":[{},{}]},{\"sentenceId\":\"s1\",\"components\":[]}]}",
+          "groups": [
+            {
+              "sentenceId": "s1",
+              "rawOccurrence": 0,
+              "kind": "invalid",
+              "errors": [
+                {
+                  "path": "components[1]",
+                  "message": "invalid role"
+                }
+              ]
+            },
+            {
+              "sentenceId": "s1",
+              "rawOccurrence": 1,
+              "kind": "duplicate",
+              "errors": [
+                {
+                  "path": "",
+                  "message": "remove this duplicate instance"
+                }
+              ]
+            },
+            {
+              "sentenceId": "s2",
+              "kind": "missing",
+              "errors": [
+                {
+                  "path": "",
+                  "message": "no output for this sentenceId; emit it"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expected": "Repair only the structure of the invalid core-analysis JSON so it satisfies every validation error.\n\nDo not change sentence IDs or Tokens. Do not add sentences and do not reinterpret the source text.\n\nEach error group below carries one sentenceId: apply its errors to that sentence only, never to another sentence in the same payload. A group's components[k] refers to entry k of that sentence's components array in the Invalid JSON below.\n\nRanges, roles and translations may be corrected, but sentence IDs and Tokens must not change.\n\nFor each PREDICATE error caused by a determiner inside the component, split that component immediately before the determiner and emit the resulting noun phrase as its own OBJECT, PREDICATIVE, or COMPLEMENT component.\n\nFor each FRAGMENT_HEAD error reporting clause-level roles mixed into a fragment, re-decide what the input is before retagging: an input with a finite predicate of its own is a clause, so drop every FRAGMENT_HEAD and analyse it with clause-level roles — the noun phrase before a dash or a colon that supplies the subject the finite predicate lacks is that clause's SUBJECT (\"Tool Calling - Permits the model to request the execution of tools\" = SUBJECT \"Tool Calling\" + PREDICATE \"Permits\" + OBJECT \"the model\" + COMPLEMENT \"to request the execution\" + ATTRIBUTE \"of tools\"); only when the input has no finite predicate of its own outside an embedded relative clause, keep exactly one FRAGMENT_HEAD and retag every mixed clause-level role as ATTRIBUTE, ADVERBIAL, APPOSITIVE, or INDEPENDENT_ELEMENT — a whole trailing ATTRIBUTIVE_CLAUSE is the only clause role that may stay.\n\nFor each FRAGMENT_HEAD error caused by more than one fragment head, judge EVERY extra FRAGMENT_HEAD by the semantic component directly in front of it: keep that head only when the component directly in front of it is a separate FANBOYS CONJUNCTION component (for, and, nor, but, or, yet, so); when only punctuation (comma, semicolon, dash) or a connector like \"vs\" separates it from the previous conjunct — including an item of a list that merely ends with \"; and\" — retag it APPOSITIVE, or merge it into the previous head when the whole coordination is short enough to stay one fragment; never tag punctuation or \"vs\" as CONJUNCTION and never leave a real conjunction inside a FRAGMENT_HEAD.\n\nCheck the repaired JSON against every listed validation error before returning it; do not return until each listed error has been addressed.\n\nReturn the repaired JSON only, without a Markdown fence or prose.\n\nThe role field is a closed 17-role enum: SUBJECT, PREDICATE, OBJECT, PREDICATIVE, ATTRIBUTE, ADVERBIAL, COMPLEMENT, APPOSITIVE, FRAGMENT_HEAD, SUBJECT_CLAUSE, OBJECT_CLAUSE, PREDICATIVE_CLAUSE, ATTRIBUTIVE_CLAUSE, ADVERBIAL_CLAUSE, INDEPENDENT_ELEMENT, COORDINATE_CLAUSE, CONJUNCTION.\n\nEvery component uses a closed Token interval [startToken, endToken]; both endpoints are inclusive Token IDs from the supplied sentence.\n\nEach supplied Token is {\"id\",\"text\"}; a Token is punctuation only when it carries \"punctuation\": true.\n\nCoverage rule: every non-punctuation Token must be covered exactly once. Components must be ordered, non-overlapping, and may include punctuation but may not contain punctuation only.\n\nCompleteness-first rule: before assigning clause roles, decide whether the input forms a clause. An input with an explicit finite predicate of its own, or an imperative with an omitted subject, is a clause and uses the clause-level roles; a finite verb inside an embedded relative clause does not count — \"The tool that we built passes every test\" keeps PREDICATE \"passes\" at the top level instead of becoming a fragment. A heading, list item, noun phrase, adjective phrase, or non-finite verb phrase that does not form a clause must contain exactly one FRAGMENT_HEAD; never invent SUBJECT, PREDICATE, OBJECT, PREDICATIVE, or ADVERBIAL merely to force a fragment into a clause pattern. A noun phrase before a dash or a colon that supplies the subject a following finite predicate lacks is that clause's SUBJECT, not a FRAGMENT_HEAD: \"Tool Calling - Permits the model to request the execution of tools\" = SUBJECT \"Tool Calling\" + PREDICATE \"Permits\" + OBJECT \"the model\" + COMPLEMENT \"to request the execution\" + ATTRIBUTE \"of tools\". When a conjunction joins two conjuncts that a parenthetical or relative clause keeps apart, tag the conjunction as its own CONJUNCTION component and give each conjunct its own FRAGMENT_HEAD: \"A DESIGN.md — a note — and a FRAME.md\" = FRAGMENT_HEAD \"A DESIGN.md\" + APPOSITIVE \"a note\" + CONJUNCTION \"and\" + FRAGMENT_HEAD \"a FRAME.md\"; a conjunction inside one uninterrupted phrase stays inside that single component. Conjuncts joined without a coordinating conjunction never get one FRAGMENT_HEAD each: a short comma, semicolon, or \"vs\" coordination is ONE FRAGMENT_HEAD including the joining punctuation (\"Same request, two agents\" and \"HyperFrames vs Remotion\" are each ONE FRAGMENT_HEAD); in a long one the first conjunct stays FRAGMENT_HEAD and every later conjunct separated from the previous by list punctuation — even one right before a final \"and\" — becomes APPOSITIVE; punctuation, semicolons, and \"vs\" are never tagged CONJUNCTION. A noun-phrase fragment may contain one embedded relative clause: \"An API that returns JSON responses\" is FRAGMENT_HEAD \"An API\" plus ATTRIBUTIVE_CLAUSE \"that returns JSON responses\", and the finite verb inside that embedded clause does not turn the whole input into a main clause. Keep ordinary determiners and tightly bound single-word premodifiers with the FRAGMENT_HEAD, and emit separable postmodifying prepositional, participial, or infinitive phrases as ATTRIBUTE. \"Portable API support across AI providers for Chat, text-to-image, and Embedding models\" is FRAGMENT_HEAD \"Portable API support\" plus ATTRIBUTE \"across AI providers\" plus ATTRIBUTE \"for Chat, text-to-image, and Embedding models\". An imperative is a clause, not a fragment: \"Install the CLI\" is PREDICATE \"Install\" plus OBJECT \"the CLI\". A sentence is compound only when two or more clauses each carry their own subject and are joined by a coordinating conjunction (for, and, nor, but, or, yet, so) or a semicolon; analyse every compound clause as peer components and tag only the coordinating conjunction as its own CONJUNCTION component. Never emit COORDINATE_CLAUSE. A comma, colon, dash, series of imperatives, or one subject shared by several verbs never makes a sentence compound: analyse all of those as peer components of a single clause.\n\nColon-structure rule: decide the structure after the colon BEFORE assigning roles. (1) If it is a complete clause or question, the whole input is a clause; tag a short field label as INDEPENDENT_ELEMENT and analyse the clause normally: \"Binary flag: is this galaxy contained within the catalogue?\" = INDEPENDENT_ELEMENT \"Binary flag\" + PREDICATE \"is\" + SUBJECT \"this galaxy\" + PREDICATIVE \"contained\" + ADVERBIAL \"within the catalogue\"; never mix FRAGMENT_HEAD with clause roles. (2) If the prefix is a section/caption label, bind it to the following headword in ONE FRAGMENT_HEAD (\"IV.2 Implications\", \"Figure 2: Comparison\"); a caption keeps its colon inside that head. (3) If the second half renames a long title, leave the colon uncovered: \"Scope of X: Properties of Y\" = FRAGMENT_HEAD \"Scope\" + ATTRIBUTE \"of X\" + APPOSITIVE \"Properties\" + ATTRIBUTE \"of Y\". Otherwise split its internal predicate/object/adverbial peers instead of wrapping them.\n\nTrailing-citation rule: a bibliography citation at the sentence end (as [61]) is absorbed into the preceding component (\"…probe in the 1980s [61].\" = ADVERBIAL \"in the 1980s [61]\"); a bracketed list value ('The vector is [1, 2].') is sentence content, not a citation.\n\nClause-structure rule: decide the clause layout before anything else. A clause introduced by a subordinating conjunction (because, although, if, when, while, since, until, as, …) must use one of the five subordinate clause roles, stay whole, and leave the main clause analysed as peer components. A when/before/after/if clause with its own finite predicate is ONE ADVERBIAL_CLAUSE (\"when methods are called\"), but when/before/after followed by a non-finite verb phrase stays at phrase level as ONE ADVERBIAL (\"when performing tool calling\"). Inside a full clause a non-finite phrase keeps its normal role (a gerund phrase as SUBJECT or OBJECT, a participial opener as ADVERBIAL); FRAGMENT_HEAD applies only when the whole input is not a clause.\n\nComponent-granularity rule: tag every subordinate clause as ONE whole component running from its introducing word through that clause's own subject, predicate, object, and adverbials — never stop a clause component at its introducing word and never emit the clause's own predicate, object, or adverbial as a peer of the main clause. In \"Apple tests Siri feature that handles multiple commands at once\", \"that handles multiple commands at once\" is ONE ATTRIBUTIVE_CLAUSE — \"that\" on its own is wrong, and so is \"that handles\" followed by a separate OBJECT; in \"That means developers now play a frontline role\", \"developers now play a frontline role\" is ONE OBJECT_CLAUSE. A relative clause whose introducing word is omitted is still ONE ATTRIBUTIVE_CLAUSE cut from the noun phrase it modifies: \"a typed object the rest of the codebase can treat\" is OBJECT \"a typed object\" plus ATTRIBUTIVE_CLAUSE \"the rest of the codebase can treat\". The five clause roles have one example each: PREDICATIVE_CLAUSE completes a linking verb (\"The real problem is that the cache entry has expired\"), SUBJECT_CLAUSE acts as the subject (\"Whoever wins the race gets the final ticket\"), and ADVERBIAL_CLAUSE modifies the main clause (\"Because the road was flooded, the bus took a longer route\"). Coordinate verb phrases sharing one subject are peer PREDICATEs: in \"They measure the time and propagate the results\", \"and\" is its own CONJUNCTION joining two verb phrases that share one subject, while a conjunction inside a coordinated noun, adjective, or adverb phrase stays part of that single component — in \"a Claude subscription or Anthropic Console account\", \"or\" stays inside the single OBJECT (\"calmly and confidently\" is ONE ADVERBIAL). With allow/force/let plus a noun phrase plus an infinitive, the verb is PREDICATE, the noun phrase is OBJECT, and the infinitive phrase is COMPLEMENT (\"allows Maven to access repositories\" is PREDICATE \"allows\" plus OBJECT \"Maven\" plus COMPLEMENT \"to access repositories\"); a bare-infinitive chain without its own object stays inside the PREDICATE (\"Help turn\" is one PREDICATE, \"let go\" is one PREDICATE). A non-finite complement phrase keeps its own object inside one COMPLEMENT (\"is steered to produce text\" is PREDICATE \"is steered\" plus COMPLEMENT \"to produce text\"); an object complement after the object is a separate COMPLEMENT (\"We consider the tool essential\" is OBJECT \"the tool\" plus COMPLEMENT \"essential\"). A comma-braced renaming noun phrase is ONE APPOSITIVE (\"Claude Code, an AI coding assistant, helps\"), and a sentence-initial comment adverb is ONE INDEPENDENT_ELEMENT (\"Fortunately, the deployment finished\").\n\nPredicate-scope rule: inside a single clause a PREDICATE covers only the verb group — auxiliaries (can, could, may, might, must, shall, should, will, would, be, am, is, are, was, were, been, being, having, have, has, had, do, does, did) plus the main verb, including any adverbs between them. Passive, perfect, and progressive forms keep be/have inside the verb group (\"was rebuilt\", \"have been told\", \"is deflating\" are each one PREDICATE), but a linking verb takes only the verb itself and whatever completes it becomes its own PREDICATIVE (\"Be clear\" is PREDICATE \"Be\" plus PREDICATIVE \"clear\"; \"are widely beneficial\" is PREDICATE \"are\" plus PREDICATIVE \"widely beneficial\"). Two PREDICATE components must never be adjacent: side-by-side verbs belong to a single PREDICATE.\n\nPrepositional-phrase rule: a preposition and everything it governs form exactly one component (ADVERBIAL or ATTRIBUTE), including a coordinated object — \"into fully formed designs and specs\" is ONE ADVERBIAL, not a preposition plus separate noun phrases. Never emit a preposition as its own component and never let a component end on a preposition. Pick between the two roles by what the phrase attaches to: a prepositional phrase expressing where/when/how the action happens is ADVERBIAL, and a degree adverb in front of it stays its own ADVERBIAL component (\"Claude Code works directly with git.\" is SUBJECT \"Claude Code\", PREDICATE \"works\", ADVERBIAL \"directly\", and ADVERBIAL \"with git\"); a prepositional phrase selecting or describing the preceding noun is ATTRIBUTE (\"an open standard for connecting AI tools\" is PREDICATIVE \"an open standard\" plus ATTRIBUTE \"for connecting AI tools\", and \"the development\" plus \"of applications\" is OBJECT plus ATTRIBUTE). Quantity and part expressions follow the same split, with no exception for \"a lot of\", \"some of\", or \"no amount of\". Do not split a prepositional phrase that already sits inside another one: \"without looking at any of the code\" stays ONE ADVERBIAL. Fixed verb-preposition frames keep the governed noun as OBJECT and the phrase as ATTRIBUTE: \"pay attention to the details\" is PREDICATE \"pay\" plus OBJECT \"attention\" plus ATTRIBUTE \"to the details\". ATTRIBUTE is a modifier attached to a noun phrase, either in front of it (\"fully formed\" inside \"fully formed designs\") or behind it (\"signed yesterday\"); never tag a noun phrase governed by a verb or preposition as ATTRIBUTE.\n\nPeer-component rule: within a single clause, identify the coequal grammatical components rather than labeling every verb-led span as PREDICATE. A PREDICATE must not absorb a separable OBJECT, PREDICATIVE, COMPLEMENT, or ADVERBIAL; emit each such span as its own component.\n\nGive every component a concise, non-empty Chinese translation that renders everything the component covers rather than only its head word: \"incorporate artificial intelligence functionality\" is \"整合人工智能功能\", not \"整合\"; \"the development\" is \"开发过程\", not \"该开发\"; and \"of applications\" is \"应用程序的\", not \"的\". Proper names keep their English form and add a short Chinese type: \"Spring AI 框架\", \"JSON 数据格式\", \"哈勃常数 H0\"; a translation that only copies or echoes the English span is invalid and will be rejected.\n\nOutput exactly one JSON object of this shape, not a top-level array:\n{\"sentences\": [{\"sentenceId\": string, \"components\": [{\"startToken\": number, \"endToken\": number, \"role\": string, \"translation\": string}]}]}\nA component must never contain only punctuation Tokens; attach punctuation to an adjacent component or leave it uncovered.\nOutput minified JSON on a single line: no newlines, no indentation, no spaces after ':' or ','. Do not wrap it in a Markdown code fence.\n\nOriginal sentence IDs and Tokens:\n\n[{\"sentenceId\":\"s1\",\"text\":\"Read \\\"π\\\".\",\"tokens\":[{\"id\":0,\"text\":\"Read\"},{\"id\":1,\"text\":\"\\\"\",\"punctuation\":true},{\"id\":2,\"text\":\"π\"},{\"id\":3,\"text\":\"\\\"\",\"punctuation\":true},{\"id\":4,\"text\":\".\",\"punctuation\":true}]},{\"sentenceId\":\"s2\",\"text\":\"Go!\",\"tokens\":[{\"id\":0,\"text\":\"Go\"},{\"id\":1,\"text\":\"!\",\"punctuation\":true}]}]\n\nValidation errors:\n\n[{\"sentenceId\":\"s1\",\"rawOccurrence\":0,\"kind\":\"invalid\",\"errors\":[{\"path\":\"components[1]\",\"message\":\"invalid role\"}]},{\"sentenceId\":\"s1\",\"rawOccurrence\":1,\"kind\":\"duplicate\",\"errors\":[{\"path\":\"\",\"message\":\"remove this duplicate instance\"}]},{\"sentenceId\":\"s2\",\"kind\":\"missing\",\"errors\":[{\"path\":\"\",\"message\":\"no output for this sentenceId; emit it\"}]}]\n\nInvalid JSON:\n\n{\"sentences\":[{\"sentenceId\":\"s1\",\"components\":[{},{}]},{\"sentenceId\":\"s1\",\"components\":[]}]}"
+    },
+    {
+      "name": "correction",
+      "task": "correction",
+      "request": {
+        "contract": 1,
+        "templateVersion": 21,
+        "payload": {
+          "sentence": {
+            "sentenceId": "s1",
+            "text": "Read \"π\".",
+            "tokens": [
+              {
+                "id": 0,
+                "text": "Read",
+                "start": 0,
+                "end": 4,
+                "leadingWhitespace": "",
+                "punctuation": false
+              },
+              {
+                "id": 1,
+                "text": "\"",
+                "start": 5,
+                "end": 6,
+                "leadingWhitespace": " ",
+                "punctuation": true
+              },
+              {
+                "id": 2,
+                "text": "π",
+                "start": 6,
+                "end": 7,
+                "leadingWhitespace": "",
+                "punctuation": false
+              },
+              {
+                "id": 3,
+                "text": "\"",
+                "start": 7,
+                "end": 8,
+                "leadingWhitespace": "",
+                "punctuation": true
+              },
+              {
+                "id": 4,
+                "text": ".",
+                "start": 8,
+                "end": 9,
+                "leadingWhitespace": "",
+                "punctuation": true
+              }
+            ]
+          },
+          "core": {
+            "schemaVersion": 3,
+            "sentenceId": "s1",
+            "components": [
+              {
+                "startToken": 0,
+                "endToken": 0,
+                "role": "PREDICATE",
+                "translation": "读"
+              },
+              {
+                "startToken": 2,
+                "endToken": 2,
+                "role": "OBJECT",
+                "translation": "圆周率"
+              }
+            ],
+            "modelProfileId": "official"
+          },
+          "feedback": "这里是 \"读\" 吗？"
+        }
+      },
+      "expected": "Reanalyze the supplied sentence using the reader's correction feedback.\n\nKeep the sentence ID and Tokens unchanged. Return core-analysis JSON only.\n\nOutput exactly one JSON object of this shape, not a top-level array:\n{\"sentences\": [{\"sentenceId\": string, \"components\": [{\"startToken\": number, \"endToken\": number, \"role\": string, \"translation\": string}]}]}\nA component must never contain only punctuation Tokens; attach punctuation to an adjacent component or leave it uncovered.\nOutput minified JSON on a single line: no newlines, no indentation, no spaces after ':' or ','. Do not wrap it in a Markdown code fence.\n\nSentence and Tokens:\n{\"sentenceId\":\"s1\",\"text\":\"Read \\\"π\\\".\",\"tokens\":[{\"id\":0,\"text\":\"Read\"},{\"id\":1,\"text\":\"\\\"\",\"punctuation\":true},{\"id\":2,\"text\":\"π\"},{\"id\":3,\"text\":\"\\\"\",\"punctuation\":true},{\"id\":4,\"text\":\".\",\"punctuation\":true}]}\n\nPreviously verified core analysis:\n{\"schemaVersion\":3,\"sentenceId\":\"s1\",\"components\":[{\"startToken\":0,\"endToken\":0,\"role\":\"PREDICATE\",\"translation\":\"读\"},{\"startToken\":2,\"endToken\":2,\"role\":\"OBJECT\",\"translation\":\"圆周率\"}],\"modelProfileId\":\"official\"}\n\nReader feedback:\n这里是 \"读\" 吗？"
+    },
+    {
+      "name": "correction-repair",
+      "task": "repair",
+      "request": {
+        "contract": 1,
+        "templateVersion": 21,
+        "payload": {
+          "originalRequestId": "00000000-0000-4000-8000-000000000001",
+          "previousRequestId": "00000000-0000-4000-8000-000000000001",
+          "correction": {
+            "sentence": {
+              "sentenceId": "s1",
+              "text": "Read \"π\".",
+              "tokens": [
+                {
+                  "id": 0,
+                  "text": "Read",
+                  "start": 0,
+                  "end": 4,
+                  "leadingWhitespace": "",
+                  "punctuation": false
+                },
+                {
+                  "id": 1,
+                  "text": "\"",
+                  "start": 5,
+                  "end": 6,
+                  "leadingWhitespace": " ",
+                  "punctuation": true
+                },
+                {
+                  "id": 2,
+                  "text": "π",
+                  "start": 6,
+                  "end": 7,
+                  "leadingWhitespace": "",
+                  "punctuation": false
+                },
+                {
+                  "id": 3,
+                  "text": "\"",
+                  "start": 7,
+                  "end": 8,
+                  "leadingWhitespace": "",
+                  "punctuation": true
+                },
+                {
+                  "id": 4,
+                  "text": ".",
+                  "start": 8,
+                  "end": 9,
+                  "leadingWhitespace": "",
+                  "punctuation": true
+                }
+              ]
+            },
+            "core": {
+              "schemaVersion": 3,
+              "sentenceId": "s1",
+              "components": [
+                {
+                  "startToken": 0,
+                  "endToken": 0,
+                  "role": "PREDICATE",
+                  "translation": "读"
+                },
+                {
+                  "startToken": 2,
+                  "endToken": 2,
+                  "role": "OBJECT",
+                  "translation": "圆周率"
+                }
+              ],
+              "modelProfileId": "official"
+            },
+            "feedback": "这里是 \"读\" 吗？"
+          },
+          "raw": "{}",
+          "errors": [
+            {
+              "path": "sentences",
+              "message": "must be an array"
+            }
+          ]
+        }
+      },
+      "expected": "Repair only the structure of the invalid correction analysis while preserving the entire correction context below.\n\nReanalyze the supplied sentence using the reader's correction feedback.\n\nKeep the sentence ID and Tokens unchanged. Return core-analysis JSON only.\n\nOutput exactly one JSON object of this shape, not a top-level array:\n{\"sentences\": [{\"sentenceId\": string, \"components\": [{\"startToken\": number, \"endToken\": number, \"role\": string, \"translation\": string}]}]}\nA component must never contain only punctuation Tokens; attach punctuation to an adjacent component or leave it uncovered.\nOutput minified JSON on a single line: no newlines, no indentation, no spaces after ':' or ','. Do not wrap it in a Markdown code fence.\n\nSentence and Tokens:\n{\"sentenceId\":\"s1\",\"text\":\"Read \\\"π\\\".\",\"tokens\":[{\"id\":0,\"text\":\"Read\"},{\"id\":1,\"text\":\"\\\"\",\"punctuation\":true},{\"id\":2,\"text\":\"π\"},{\"id\":3,\"text\":\"\\\"\",\"punctuation\":true},{\"id\":4,\"text\":\".\",\"punctuation\":true}]}\n\nPreviously verified core analysis:\n{\"schemaVersion\":3,\"sentenceId\":\"s1\",\"components\":[{\"startToken\":0,\"endToken\":0,\"role\":\"PREDICATE\",\"translation\":\"读\"},{\"startToken\":2,\"endToken\":2,\"role\":\"OBJECT\",\"translation\":\"圆周率\"}],\"modelProfileId\":\"official\"}\n\nReader feedback:\n这里是 \"读\" 吗？\n\nValidation errors:\n[{\"path\":\"sentences\",\"message\":\"must be an array\"}]\n\nInvalid JSON:\n{}\n\nReturn the repaired core-analysis JSON only. Do not add sentences or change sentence IDs or Tokens."
+    }
+  ],
+  "sse": [
+    {
+      "requestId": "00000000-0000-4000-8000-000000000001",
+      "sequence": 0,
+      "type": "delta",
+      "data": {
+        "content": "文本"
+      }
+    },
+    {
+      "requestId": "00000000-0000-4000-8000-000000000001",
+      "sequence": 1,
+      "type": "done",
+      "data": {
+        "content": "文本"
+      }
+    },
+    {
+      "requestId": "00000000-0000-4000-8000-000000000001",
+      "sequence": 1,
+      "type": "error",
+      "data": {
+        "code": "UPSTREAM_ERROR",
+        "dispatched": true
+      }
+    }
+  ],
+  "errors": [
+    {
+      "status": 413,
+      "code": "INPUT_TOO_LARGE",
+      "dispatched": false
+    },
+    {
+      "status": 400,
+      "code": "UNSUPPORTED_TEMPLATE",
+      "dispatched": false
+    }
+  ]
+}

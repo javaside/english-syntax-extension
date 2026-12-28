@@ -29,4 +29,9 @@ dependencies {
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 
+processResources {
+    from('../shared-prompts/v1') { into 'shared-prompts/v1' }
+    from('../shared-fixtures/contracts.json') { into 'shared-prompts/v1' }
+}
+
 test { useJUnitPlatform() }

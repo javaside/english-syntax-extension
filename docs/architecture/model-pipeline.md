@@ -1,5 +1,13 @@
 # 后台模型链路
 
+## 官方 v1 模板边界（尚未接通客户端）
+
+服务端 `processResources` 将 `shared-prompts/v1` 与 `shared-fixtures/contracts.json` 打入 jar。`Job` 从 contracts 取版本、角色与批量上限：detail、sentence-details 用 detailPromptVersion，其余用 corePromptVersion。`TemplateCatalog.render(Job)` 只扫描受信布局一次，用户文本中的 `{{core}}` 等按字面保留。句子仅投影 ID、原文和紧凑 token；邻段直排，缺省 `none`，空字符串不替换。直连构造器不改，`goldenParity` 用同一输入逐字比对，Chrome 纠正经真实分析服务的假 adapter 捕获。Chrome 有整句多焦点详解，IDEA 仅单焦点；直连 detail 的修复不代表官方开放通用修复。
+
+core 修复依上轮顺序过滤句子和模型原数组，保留重复实例及原 components 下标。`missingArrayRepair` 命名变体：合法 JSON 缺 sentences 数组时，Chrome `invalidRawSubset` 返回 `{"sentences":[]}`，IDEA 返回 `{}`；非 JSON 则官方只允许上轮全集失败并传原文。纠正修复内嵌完整首轮上下文。结构校验不代替授权：派发前还须由账本验证同账号/设备/任务/版本、原输入及上轮原文摘要、15 分钟有效期和原子轮次限制（core 两轮、纠正一轮），不可仅凭 Job 放行。
+
+## 客户端直连
+
 从"content 发来一条 `ANALYZE_CORE`"到"结果进缓存"之间发生的一切。涉及 `analysis-service.ts`、`prompts.ts`、`request-scheduler.ts`、`openai-compatible-adapter.ts`、`sse.ts`、两个 stream parser、`analysis-cache.ts`——都在 `chrome-plugin/src/background/`(文件名就不再逐个带前缀)。
 
 ## 1. 全景

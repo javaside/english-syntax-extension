@@ -1,5 +1,19 @@
 # 协议与数据模型参考
 
+## 官方任务 v1（契约冻结，尚未开放派发）
+
+`POST /api/v1/ai/{task}`，`Authorization: Bearer …`、`Idempotency-Key: UUID`，JSON 严格为 `{contract:1,templateVersion,payload}`。`Job.parse(client, route, 原始请求体)` 的 client 从认证设备取，非请求字段。大小上限 262144 UTF-8 字节，树深 ≤16、每容器 ≤1024 项；拒绝重复键、额外字段、隐式类型转换、显式 null 和版本错配。长度按 UTF-16。具体字段、示例头、SSE 及错误见 `shared-fixtures/official-ai-v1.json`。
+
+| task | payload |
+| --- | --- |
+| core | sentences（1..6，句 ID 非空、最长 128、批内唯一；每句 text ≤16384，tokens 从 0 连号，start/end 半开，leadingWhitespace 与 text 必须无损重建） |
+| detail / sentence-details | sentence、core、focus / focuses（后者仅 Chrome；非空去重、闭区间，可下钻到成分子区间） |
+| correction | sentence、core、feedback（1..2000） |
+| chat | sentence、core、可省 surroundings（before/current/after 各可省，1200/4000/800）、history（user/assistant，≤6 条合计 ≤8000）、question（1..2000） |
+| repair | originalRequestId、previousRequestId、raw（完整模型原文，≤131072）；core 另传上轮 sentences、groups（失败 ID 取分组并集）；纠正另传原 correction、平铺 errors，两个请求 ID 相同 |
+
+core 结构沿用 schema，modelProfileId 固定 `official`，不是路由参数。组数、每组或平铺错误数各 1..64，path ≤256，message 1..1024。SSE 按 requestId、sequence 从零递增，delta 后 done 或 error（向量中两个序号 1 是互斥终态），data 仅规范化内容或稳定错误。HTTP 鉴权、幂等、派发及 SSE 编解码是后续网关职责。
+
 一切定义在 `chrome-plugin/src/shared/`。**这是唯一真相**——`background` 与 `content` 互不 import,只靠这里的类型对齐。
 
 > **页面级英文覆盖这条分支没有改任何协议**:16 条请求消息、8 条响应消息、端口推送、storage 键与 IntelliJ 桥消息全部原样——页面发现与排除全部发生在 content 侧的 `page-inventory`/`readable-dom-text` 内部,不新增 SW/JCEF 消息,也不把 DOM 元数据加进任何协议。变化只在 prompt/validator(`CORE_PROMPT_VERSION` 13、`DETAIL_PROMPT_VERSION` 7,`CORE_SCHEMA_VERSION` 3 未变)与缓存键(随提示词版本整体作废重取)。
