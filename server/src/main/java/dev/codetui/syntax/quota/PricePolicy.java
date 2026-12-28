@@ -13,10 +13,14 @@ record PricePolicy(long version, long siteLimit, long accountLimit, long chatLim
     record Cost(long micros, long points) {}
 
     Cost maximum(String rendered) {
+        return price(rendered.getBytes(UTF_8).length, outputMax, hiddenMax);
+    }
+
+    Cost price(long in, long out, long reasoning) {
         try {
-            long input = charge(rendered.getBytes(UTF_8).length, inputRate);
-            long output = charge(outputMax, outputRate);
-            long hidden = charge(hiddenMax, hiddenRate);
+            long input = charge(in, inputRate);
+            long output = charge(out, outputRate);
+            long hidden = charge(reasoning, hiddenRate);
             long micros = addExact(input, addExact(output, hidden));
             return new Cost(micros, ceilDiv(micros, microsPerPoint));
         } catch (ArithmeticException overflow) {

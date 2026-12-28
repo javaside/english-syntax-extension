@@ -61,10 +61,25 @@ public final class Ledger {
     private Optional<PricePolicy> policy() {
         return db.query("""
                 select p.* from quota_active a join quota_policy p using(version) for share of a
-                """, (r,i) -> new PricePolicy(r.getLong("version"), r.getLong("site_limit"),
+                """, Ledger::price).stream().findFirst();
+    }
+
+    static PricePolicy price(java.sql.ResultSet r, int i) throws java.sql.SQLException {
+        return new PricePolicy(r.getLong("version"), r.getLong("site_limit"),
                 r.getLong("account_limit"), r.getLong("chat_limit"), r.getLong("input_rate"),
                 r.getLong("output_rate"), r.getLong("hidden_rate"), r.getLong("output_max"),
-                r.getLong("hidden_max"), r.getLong("micros_per_point"))).stream().findFirst();
+                r.getLong("hidden_max"), r.getLong("micros_per_point"));
+    }
+
+    private ResponseStatusException gate(UUID account, String task) {
+        if (!db.queryForObject("""
+                select exists(select from quota_active where not paused and
+                (not preload_paused or ? not in ('DETAIL','SENTENCE_DETAILS')))
+                """,Boolean.class,task)) return paused();
+        if (db.queryForObject("select exists(select from quota_pause where account_id=? and until_at>?)",
+                Boolean.class,account,Timestamp.from(clock.instant())))
+            return new ResponseStatusException(TOO_MANY_REQUESTS,"ACCOUNT_PAUSED");
+        return null;
     }
 
     private static ResponseStatusException paused() {
@@ -118,13 +133,15 @@ public final class Ledger {
             // Unique insert arbitrates even across different UTC bucket locks. Check before limits.
             if (db.update("""
                     insert into quota_request(id,account_id,device_id,idem_key,task,template_version,digest,
-                        policy_version,reserved_day,created_at,micros,points) values (?,?,?,?,?,?,?,?,?,?,?,?)
+                        policy_version,reserved_day,created_at,micros,points,client) values (?,?,?,?,?,?,?,?,?,?,?,?,?)
                     on conflict(account_id,idem_key) do nothing
                     """, id,actor.accountId(),actor.deviceId(),key,job.task().name(),job.templateVersion(),hash,
-                    p.version(),day,Timestamp.from(clock.instant()),cost.micros(),cost.points()) == 0) {
+                    p.version(),day,Timestamp.from(clock.instant()),cost.micros(),cost.points(),job.client().name()) == 0) {
                 checkDuplicate(actor,key,job,hash);
                 throw paused();
             }
+            var failure = gate(actor.accountId(),job.task().name());
+            if (failure != null) throw failure;
             if (site.remaining(p.siteLimit()) < cost.micros()) throw paused();
             if (account.remaining(p.accountLimit()) < cost.points() || chat && sub.remaining(p.chatLimit()) < cost.points())
                 throw new ResponseStatusException(TOO_MANY_REQUESTS,"QUOTA_EXHAUSTED");
@@ -144,54 +161,82 @@ public final class Ledger {
                 (r,i) -> new Balance(r.getLong(1),r.getLong(2)),day,kind,owner);
     }
     private void adjust(UUID id, LocalDate day, String kind, UUID owner, long delta) {
-        if (db.update("update quota_bucket set reserved=reserved+? where day=? and kind=? and owner=?",
-                delta,day,kind,owner) != 1) throw new IllegalStateException();
-        db.update("insert into quota_entry(request_id,day,kind,owner,reserved_delta) values (?,?,?,?,?)",id,day,kind,owner,delta);
+        post(id,null,day,kind,owner,delta,0);
+    }
+    void post(UUID id, UUID attempt, LocalDate day, String kind, UUID owner, long delta, long used) {
+        if (db.update("update quota_bucket set reserved=reserved+?,used=used+? where day=? and kind=? and owner=?",
+                delta,used,day,kind,owner) != 1) throw new IllegalStateException();
+        db.update("insert into quota_entry(request_id,attempt_id,day,kind,owner,reserved_delta,used_delta) values (?,?,?,?,?,?,?)",
+                id,attempt,day,kind,owner,delta,used);
     }
 
-    private record Hold(LocalDate day, UUID account, boolean chat, long version, long micros, long points) {}
-    public UUID claim(UUID requestId) {
+    record Hold(UUID id, LocalDate day, UUID account, String task, long version, long micros, long points,
+                String status, Instant deadline) {}
+    Hold hold(UUID id) {
+        return db.query("select * from quota_request where id=? for update", (r,i) ->
+                new Hold(id,r.getObject("reserved_day",LocalDate.class),r.getObject("account_id",UUID.class),
+                        r.getString("task"),r.getLong("policy_version"),r.getLong("micros"),r.getLong("points"),
+                        r.getString("status"),r.getTimestamp("created_at").toInstant().plusSeconds(900)),id)
+                .stream().findFirst().orElseThrow(Ledger::claimed);
+    }
+    void complete(Hold h, UUID attempt, String status, long points) {
+        post(h.id,attempt,h.day,"ACCOUNT",h.account,-h.points,points);
+        if (h.task.equals("CHAT")) post(h.id,attempt,h.day,"CHAT",h.account,-h.points,points);
+        db.update("update quota_request set status=?,usage=? where id=?",status,points,h.id);
+    }
+    private record Decision(UUID attempt, ResponseStatusException failure) {}
+    public UUID claim(UUID id) { return claim(id,false); }
+    public UUID claimFallback(UUID id) { return claim(id,true); }
+    private UUID claim(UUID requestId, boolean fallback) {
         // Retry from scratch if midnight passes while waiting for any lock.
-        Optional<UUID> result;
+        Decision result;
         do {
             result = tx.execute(s -> {
                 var day = today();
-                var attempt = dispatch(requestId,day);
+                var attempt = dispatch(requestId,day,fallback);
                 if (!today().equals(day)) { s.setRollbackOnly(); return null; }
                 return attempt;
             });
         } while (result == null);
         // A refusal must commit the refund before reporting the error.
-        return result.orElseThrow(Ledger::paused);
+        if (result.failure != null) throw result.failure;
+        return result.attempt;
     }
 
-    private Optional<UUID> dispatch(UUID id, LocalDate day) {
+    private Decision dispatch(UUID id, LocalDate day, boolean fallback) {
         var active = policy();
-        var hold = db.query("select * from quota_request where id=? and status='RESERVED'", (r,i) ->
-                new Hold(r.getObject("reserved_day", LocalDate.class),r.getObject("account_id", UUID.class),
-                        "CHAT".equals(r.getString("task")),r.getLong("policy_version"),r.getLong("micros"),r.getLong("points")),id)
-                .stream().findFirst().orElseThrow(Ledger::claimed);
-        if (day.isBefore(hold.day)) lock(day,"SITE",SITE);
-        var old = lock(hold.day,"SITE",SITE);
-        boolean moved = !day.equals(hold.day);
-        var target = moved ? lock(day,"SITE",SITE) : old;
-        lock(hold.day,"ACCOUNT",hold.account);
-        if (hold.chat) lock(hold.day,"CHAT",hold.account);
-        boolean allowed = secret.length >= 32 && active.filter(p -> p.version() == hold.version
-                && (!moved || target.remaining(p.siteLimit()) >= hold.micros)).isPresent();
-        if (db.update("update quota_request set status=? where id=? and status='RESERVED'",
-                allowed ? "DISPATCHED" : "RELEASED",id) != 1) throw claimed();
-        if (moved || !allowed) adjust(id,hold.day,"SITE",SITE,-hold.micros);
-        if (!allowed) {
-            adjust(id,hold.day,"ACCOUNT",hold.account,-hold.points);
-            if (hold.chat) adjust(id,hold.day,"CHAT",hold.account,-hold.points);
-            return Optional.empty();
+        var h = hold(id);
+        if (!h.status.equals(fallback ? "FALLBACK" : "RESERVED")) throw claimed();
+        boolean fresh = fallback || !day.equals(h.day);
+        if (!fallback && h.day.isBefore(day)) lock(h.day,"SITE",SITE);
+        var target = lock(day,"SITE",SITE);
+        if (!fallback && h.day.isAfter(day)) lock(h.day,"SITE",SITE);
+        lock(h.day,"ACCOUNT",h.account);
+        if (h.task.equals("CHAT")) lock(h.day,"CHAT",h.account);
+        var failure = gate(h.account,h.task);
+        if (secret.length < 32 || active.filter(p -> p.version() == h.version &&
+                (fresh ? target.remaining(p.siteLimit()) >= h.micros : target.used <= p.siteLimit()-target.reserved)).isEmpty())
+            failure = paused();
+        if (failure == null && db.queryForList("""
+                select d.id from quota_request r join accounts a on a.public_id=r.account_id
+                join devices d on d.id=r.device_id and d.account_id=a.public_id
+                where r.id=? and lower(r.client)=d.client_id and not d.revoked and not a.disabled
+                and a.deleted_at is null and 'learning'=any(string_to_array(d.scopes,' '))
+                and least(d.access_end,d.expires_at)>? for share of a,d
+                """,UUID.class,id,Timestamp.from(clock.instant())).isEmpty())
+            failure = new ResponseStatusException(FORBIDDEN,"ACCESS_REVOKED");
+        if (!clock.instant().isBefore(h.deadline)) failure = paused();
+        if (!fallback && (fresh || failure != null)) adjust(id,h.day,"SITE",SITE,-h.micros);
+        if (failure != null) {
+            complete(h,null,"RELEASED",0);
+            return new Decision(null,failure);
         }
-        if (moved) adjust(id,day,"SITE",SITE,hold.micros);
         UUID attempt = UUID.randomUUID();
-        db.update("insert into quota_attempt(id,request_id,ordinal,dispatched_at,dispatch_day,micros) values (?,?,1,?,?,?)",
-                attempt,id,Timestamp.from(clock.instant()),day,hold.micros);
-        return Optional.of(attempt);
+        db.update("update quota_request set status='DISPATCHED' where id=?",id);
+        db.update("insert into quota_attempt(id,request_id,ordinal,dispatched_at,dispatch_day,micros) values (?,?,?,?,?,?)",
+                attempt,id,fallback ? 2 : 1,Timestamp.from(clock.instant()),day,h.micros);
+        if (fresh) post(id,attempt,day,"SITE",SITE,h.micros,0);
+        return new Decision(attempt,null);
     }
 
     private static ResponseStatusException claimed() {

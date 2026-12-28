@@ -69,6 +69,11 @@ class LedgerTest {
     @BeforeEach void reset() {
         now = now.plus(Duration.ofDays(2)).truncatedTo(java.time.temporal.ChronoUnit.DAYS).plusSeconds(86399);
         db.update("delete from quota_active");
+        var sessions = app.getBean(DeviceSessionService.class);
+        String token = randomUUID().toString();
+        sessions.issue(chrome.accountId(), "chrome", new OAuth2AccessToken(OAuth2AccessToken.TokenType.BEARER,
+                token,now,now.plusSeconds(600),Set.of("learning")),new OAuth2RefreshToken(randomUUID().toString(),now));
+        chrome = sessions.require(token,"learning");
     }
     private void policy(long site, long account, long chat, long input, long output) {
         db.update("insert into quota_policy(version,site_limit,account_limit,chat_limit,input_rate,output_rate,hidden_rate,output_max,hidden_max,micros_per_point) values (?,?,?,?,?,?,1000000,?,9,1)",

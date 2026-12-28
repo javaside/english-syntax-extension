@@ -1,0 +1,109 @@
+package dev.codetui.syntax.quota;
+
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.*;
+import java.sql.Timestamp;
+import java.time.*;
+import java.util.*;
+
+@Service
+@Transactional(propagation = Propagation.REQUIRES_NEW)
+public class Settlement {
+    public enum Kind { NOT_SENT, USED, CAPABILITY_REJECTED, CANCELLED, PLATFORM_ERROR, UNKNOWN }
+    public record Usage(long input, long output, long hidden) {
+        public Usage {
+            if (input < 0 || output < 0 || hidden < 0) throw new IllegalArgumentException();
+        }
+    }
+    /** Only provider-verified units. Null means unknown, never assume zero except NOT_SENT. */
+    public record Outcome(Kind kind, Usage usage, boolean emitted) {
+        public Outcome {
+            Objects.requireNonNull(kind);
+            if (kind == Kind.NOT_SENT && (emitted || usage != null)) throw new IllegalArgumentException();
+        }
+    }
+    private record Attempt(UUID id, LocalDate day, int ordinal, String outcome) {}
+    private static final UUID SITE = new UUID(0,0);
+    private static final System.Logger LOG = System.getLogger(Settlement.class.getName());
+    private final JdbcTemplate db;
+    private final Ledger ledger;
+    private final Clock clock;
+
+    Settlement(JdbcTemplate db, Ledger ledger, Optional<Clock> clock) {
+        this.db = db;
+        this.ledger = ledger;
+        this.clock = clock.orElseGet(Clock::systemUTC);
+    }
+
+    public void finish(UUID attemptId, Outcome outcome) {
+        UUID request = db.queryForObject("select request_id from quota_attempt where id=?",UUID.class,attemptId);
+        var h = ledger.hold(request);
+        settle(h,attemptId,outcome,clock.instant());
+    }
+
+    public void expire(UUID request, Instant now) {
+        var h = ledger.hold(request);
+        if (now.isBefore(h.deadline())) return;
+        switch (h.status()) {
+            case "DISPATCHED" -> settle(h,db.queryForObject("""
+                    select id from quota_attempt where request_id=? order by ordinal desc limit 1
+                    """,UUID.class,request),new Outcome(Kind.UNKNOWN,null,false),now);
+            case "RESERVED", "FALLBACK" -> {
+                if (h.status().equals("RESERVED")) ledger.post(request,null,h.day(),"SITE",SITE,-h.micros(),0);
+                ledger.complete(h,null,"RELEASED",0);
+            }
+        }
+    }
+
+    // All transitions serialize on the parent request, including callbacks for an older attempt.
+    private void settle(Ledger.Hold h, UUID id, Outcome o, Instant now) {
+        var a = db.queryForObject("select * from quota_attempt where id=?",(r,i) -> new Attempt(id,
+                r.getObject("dispatch_day",LocalDate.class),r.getInt("ordinal"),r.getString("outcome")),id);
+        boolean pending = "UNVERIFIED".equals(a.outcome);
+        if (a.outcome != null && !pending) return;
+        boolean expired = !now.isBefore(h.deadline());
+        boolean open = h.status().equals("DISPATCHED") && (a.ordinal == 2 || !db.queryForObject(
+                "select exists(select from quota_attempt where request_id=? and ordinal=2)",Boolean.class,h.id()));
+        var policy = db.queryForObject("select * from quota_policy where version=?",Ledger::price,h.version());
+        var u = o.usage;
+        var cost = o.kind == Kind.NOT_SENT ? new PricePolicy.Cost(0,0) :
+                u == null ? null : policy.price(u.input,u.output,u.hidden);
+        if (cost != null && cost.micros() > h.micros()) {
+            LOG.log(System.Logger.Level.ERROR,"Quota upper bound exceeded: {0}",id);
+            cost = null;
+            o = new Outcome(Kind.UNKNOWN,null,true);
+        }
+        boolean uncertain = cost == null;
+        if (pending && uncertain) {
+            if (open && expired) ledger.complete(h,id,"RELEASED",0);
+            return;
+        }
+        long charge = uncertain ? h.micros() : cost.micros();
+        ledger.post(h.id(),id,a.day,"SITE",SITE,pending ? 0 : -h.micros(),pending ? charge-h.micros() : charge);
+        db.update("update quota_attempt set outcome=?,charged=?,reconciled_at=? where id=?",
+                uncertain ? "UNVERIFIED" : o.kind.name(),charge,uncertain ? null : Timestamp.from(now),id);
+        if (uncertain) LOG.log(System.Logger.Level.WARNING,"Unverified site charge: {0}",id);
+        if (!open) return; // late verification can only correct the site's journal
+        boolean fallback = !expired && !pending && a.ordinal == 1 && !o.emitted
+                && o.kind == Kind.CAPABILITY_REJECTED && (u == null || u.output == 0);
+        if (fallback) db.update("update quota_request set status='FALLBACK' where id=?",h.id());
+        else if (!uncertain || expired || o.kind != Kind.UNKNOWN) {
+            boolean debit = !expired && !uncertain && (o.kind == Kind.USED || o.kind == Kind.CANCELLED);
+            ledger.complete(h,id,debit ? o.kind.name() : "RELEASED",debit ? cost.points() : 0);
+        }
+        if (!pending && (o.kind == Kind.UNKNOWN || o.kind == Kind.CANCELLED)) interrupt(h.account(),id,now);
+    }
+
+    private void interrupt(UUID account, UUID id, Instant now) {
+        db.update("insert into quota_pause values (?,?) on conflict do nothing",account,Timestamp.from(now));
+        db.queryForObject("select account_id from quota_pause where account_id=? for update",UUID.class,account);
+        db.update("update quota_attempt set interrupted_at=? where id=?",Timestamp.from(now),id);
+        if (db.queryForObject("""
+                select count(*) from quota_attempt a join quota_request r on a.request_id=r.id
+                where r.account_id=? and interrupted_at>?
+                """,Long.class,account,Timestamp.from(now.minusSeconds(3600))) >= 3)
+            db.update("update quota_pause set until_at=greatest(until_at,?) where account_id=?",
+                    Timestamp.from(now.plusSeconds(3600)),account);
+    }
+}
