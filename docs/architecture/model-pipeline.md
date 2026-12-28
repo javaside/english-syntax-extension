@@ -1,5 +1,13 @@
 # 后台模型链路
 
+## 官方日预算（尚未接通供应商）
+
+`quota_active` 指向不可变 `quota_policy`，迁移不填任何价格和预算。输入按完整模板 UTF-8 字节、输出和隐藏按各自上限分别乘每百万单位微货币价格并向上取整，合计再按每积分微货币数向上取整。费率必须能覆盖供应商封装等额外开销，未经核实不得启用。缺策略、缺 `quota.digest-key`（Base64 编码至少 32 随机字节）或运算溢出拒绝预留。
+
+`reserve` 以账号与幂等键去重，核对设备、任务、版本及含客户端和结构化载荷的 HMAC。冲突 409；重复以 `Ledger.AlreadySubmitted` 只交回 requestId、status、usage，不再认领。按 UTC 全站日期升序 → 原日账号 → 原日追问锁桶，已用和在途都占额度。请求、预留、流水同事务提交。账号或追问不足 429，全站暂停 503。
+
+`claim` 仅允许 RESERVED 首次转 DISPATCHED 并写入尝试；跨日仅迁移全站预留，等待锁时切日则回滚重试。新日已满或策略撤下、换版时，提交 RELEASED 和全部退款后才报 503。调用方必须在认领成功返回后才发网络请求。`LedgerTest` 在 PostgreSQL 并发核对余额与流水。
+
 ## 官方 v1 模板边界（尚未接通客户端）
 
 服务端 `processResources` 将 `shared-prompts/v1` 与 `shared-fixtures/contracts.json` 打入 jar。`Job` 从 contracts 取版本、角色与批量上限：detail、sentence-details 用 detailPromptVersion，其余用 corePromptVersion。`TemplateCatalog.render(Job)` 只扫描受信布局一次，用户文本中的 `{{core}}` 等按字面保留。句子仅投影 ID、原文和紧凑 token；邻段直排，缺省 `none`，空字符串不替换。直连构造器不改，`goldenParity` 用同一输入逐字比对，Chrome 纠正经真实分析服务的假 adapter 捕获。Chrome 有整句多焦点详解，IDEA 仅单焦点；直连 detail 的修复不代表官方开放通用修复。

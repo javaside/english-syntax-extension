@@ -9,7 +9,9 @@
 `server/settings.gradle` 和 `server/build.gradle` 自成工程，依赖版本锁在 `server/gradle.lockfile`，不加载根工程。Java 文件相对 `server/src/main/java/dev/codetui/syntax/`：
 
 - `Server.java`：Spring Boot 入口、空响应存活检查，不启用默认用户，默认关闭请求详情和 Web 调试日志。
-- `security/SecurityConfig.java`：网页白名单链启用会话、CSRF；无状态兜底链不接受网页 Cookie，放行 `GET /health/live` 和自行校验 Bearer 的 `GET /api/v1/me`，其余默认 401（含 `/login`、`/logout`）。
+- `security/SecurityConfig.java`：网页白名单链启用会话、CSRF；无状态兜底链不接受网页 Cookie，放行 `GET /health/live` 和自行校验 Bearer 的 `GET /api/v1/me`、`GET /api/v1/quota`，其余默认 401（含 `/login`、`/logout`）。
+- `quota/QuotaController.java`：只认 `quota.read` 设备令牌，返回当前账号 `{remaining,reserved,resetAt,policyVersion}`，重置时间为下一 UTC 午夜。
+- `quota/Ledger.java`、`quota/PricePolicy.java`、`db/migration/V4__ledger.sql`：版本化上界定价、全站/账号/追问日桶、幂等预留、首次派发认领与只追加流水；详见 model-pipeline。
 - `security/OAuthConfig.java`：Spring Security 7.1.3 授权服务器，仅 `/oauth2/authorize`（GET 发起、POST 确认或取消，独立 CSRF）、POST `/oauth2/token`、POST `/oauth2/revoke`。公开客户端 `idea` 限 `http://127.0.0.1:{1..65535}/oauth/callback`，`chrome` 限 `https://{oauth.chrome-id}.chromiumapp.org/oauth/callback`（按环境配置单个扩展 ID，缺省不注册 Chrome）；授权码及 S256 由框架签发校验，换码回调逐字一致。NONE 客户端刷新和撤销按 client_id 与令牌摘要绑定，不使用共享秘密。
 - `security/TokenStore.java`：单实例内存保存框架待确认请求（5 分钟）、一次性授权码摘要（60 秒）；合计上限 4096 条，按到期时间回收，满时拒绝新请求，已受理的确认不另占名额。重启中断的授权须重来，不影响已发设备。多实例上线前需共享短期授权状态或保证请求亲和。
 - `security/DeviceSessionService.java`、`db/migration/V3__devices.sql`：PostgreSQL 保存不透明令牌 SHA-256 摘要。`require(token,scope)` 逐请求验证账号、设备、期限和权限，返回内部 `Principal(accountId,deviceId)`。访问 10 分钟，刷新族绝对 30 天，轮换同时替换访问令牌；按设备锁行，旧刷新摘要命中先提交撤族再返回 invalid_grant。客户端须单飞，丢响应重新授权，不重试旧令牌。
