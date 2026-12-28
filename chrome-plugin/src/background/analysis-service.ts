@@ -514,6 +514,22 @@ function asModelRequestError(error: unknown): ModelRequestError {
   );
 }
 
+// Job.subset 和 Job.issues 分别限制组数和每份错误列表的长度。
+const OFFICIAL_REPAIR_LIMIT = 64;
+
+function officialRepairGroups(remaining: readonly InvalidCoreSentence[], raw: unknown) {
+  const groups = groupRepairErrors(remaining, raw);
+  // 每个失败句预留首组，避免前句大量重复实例挤掉后句。
+  const unseen = new Set(groups.map((group) => group.sentenceId));
+  const selected = [];
+  for (const group of groups) {
+    if (!unseen.delete(group.sentenceId) && selected.length + unseen.size >= OFFICIAL_REPAIR_LIMIT)
+      continue;
+    selected.push({ ...group, errors: group.errors.slice(0, OFFICIAL_REPAIR_LIMIT) });
+  }
+  return selected;
+}
+
 function invalidOutput(errors: readonly ValidationError[]): ModelRequestError {
   const summary = errors.map(({ path, message }) => `${path || "output"}: ${message}`).join("; ");
   return new ModelRequestError(
@@ -904,7 +920,7 @@ export class CachedAnalysisService implements AnalysisService {
                     previousRequestId: previous!.requestId,
                     sentences: previousBatch,
                     raw: previous!.text,
-                    groups: groupRepairErrors(remaining, invalidRaw),
+                    groups: officialRepairGroups(remaining, invalidRaw),
                   },
                 },
                 record,
@@ -1224,7 +1240,7 @@ export class CachedAnalysisService implements AnalysisService {
                   originalRequestId: parent!.requestId,
                   previousRequestId: parent!.requestId,
                   raw: parent!.text,
-                  errors: validation.errors,
+                  errors: validation.errors.slice(0, OFFICIAL_REPAIR_LIMIT),
                 },
               },
             }

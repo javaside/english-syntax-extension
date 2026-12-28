@@ -14,6 +14,65 @@ const sentence = {
 };
 const job: Job = { task: "core", payload: { sentences: [sentence] } };
 const origin = "https://gateway.invalid";
+it.each([64, 65])(
+  "bounds official repair lists at %i issues without dropping later sentences",
+  async (count) => {
+    const second = {
+      ...sentence,
+      sentenceId: "t",
+      text: "Do",
+      tokens: [{ ...sentence.tokens[0]!, text: "Do" }],
+    };
+    const bad = {
+      ...valid,
+      components: [...Array.from({ length: count }, () => null), ...valid.components],
+    };
+    const texts = [
+      [bad, ...Array.from({ length: count - 2 }, () => valid)],
+      [valid, { ...valid, sentenceId: "t" }],
+      [bad],
+      [valid],
+    ];
+    const repairs: { groups?: { sentenceId: string; errors: unknown[] }[]; errors?: unknown[] }[] =
+      [];
+    const official = new OfficialClient(origin, auth, (url, init) => {
+      if (String(url).endsWith("/repair"))
+        repairs.push(
+          (JSON.parse(init.body as string) as { payload: (typeof repairs)[number] }).payload,
+        );
+      return Promise.resolve(
+        Response.json({ requestId: id(), text: JSON.stringify({ sentences: texts.shift() }) }),
+      );
+    });
+    const service = new CachedAnalysisService({
+      cache: await AnalysisCache.open({ accountId: id() }),
+      official,
+      adapter: new OpenAiCompatibleAdapter(),
+      scheduler: { schedule: (r) => r.input.run(signal), cancelDocument: vi.fn() },
+    });
+    const input = { profile: officialProfile, documentId: "d" };
+    const { result } = await service.analyzeCore(
+      { ...input, sentences: [sentence, second] },
+      signal,
+    );
+    await service.reanalyzeWithFeedback(
+      {
+        ...input,
+        sentence,
+        core: result[0]!,
+        feedback: "检查",
+        pageUrl: "private",
+        sentenceInstanceId: "s",
+      },
+      signal,
+    );
+    const groups = repairs[0]!.groups!;
+    expect.soft(groups).toHaveLength(64);
+    expect.soft(groups[0]!.errors).toHaveLength(64);
+    expect.soft(groups.some((g) => g.sentenceId === "t")).toBe(true);
+    expect(repairs[1]!.errors).toHaveLength(64);
+  },
+);
 it("switchDuringStream: abort after a delta prevents any validated writes", async () => {
   const generation = new AbortController();
   const cache = await AnalysisCache.open({ accountId: id() });
