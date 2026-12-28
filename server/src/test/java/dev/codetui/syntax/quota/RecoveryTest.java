@@ -139,6 +139,66 @@ class RecoveryTest {
         reserve(); now=now.plusSeconds(900); recover();
         assertEquals(497,ledger.quota(actor).remaining()); assertEquals(10,siteCharged());
     }
+    @Test void cancelledUsageVerifiedBeforeDeadline() {
+        var id = ledger.claim(reserve());
+        settlement.finish(id,new Outcome(Kind.CANCELLED,null,true));
+        assertEquals(15,ledger.quota(actor).reserved());
+        assertEquals(maxCost,siteCharged());
+        now=now.plusSeconds(899);
+        var reads = new AtomicInteger();
+        var recovery = new Recovery(db,settlement,Optional.empty(),Optional.of(attempt -> {
+            if (!id.equals(attempt)) return Optional.empty();
+            reads.incrementAndGet();
+            return Optional.of(used.usage());
+        }));
+        recovery.reconcile(now); recovery.reconcile(now);
+        assertEquals(1,reads.get());
+        assertEquals(497,ledger.quota(actor).remaining());
+        assertEquals(0,ledger.quota(actor).reserved());
+        assertEquals(5,siteCharged());
+    }
+    @Test void staleClaimIsCheckedWithoutAssumingDelivery() {
+        var request=reserve(); var id=ledger.claim(request);
+        var calls=new AtomicInteger();
+        var recovery=new Recovery(db,settlement,Optional.empty(),Optional.of(a -> {
+            if (!a.equals(id)) return Optional.empty();
+            calls.incrementAndGet();
+            return Optional.of(used.usage());
+        }));
+        recovery.reconcile(now);
+        assertEquals(0,calls.get());
+        now=now.plusSeconds(850);
+        recovery.reconcile(now);
+        assertEquals(1,calls.get());
+        assertEquals(5,siteCharged());
+        assertEquals(500,ledger.quota(actor).remaining());
+        denied(409,()->ledger.claim(request));
+    }
+    @Test void lookupFailureAndLateVerificationNeverRedispatchOrDebit() {
+        var req=reserve(); var id=ledger.claim(req);
+        var cancelled=ledger.claim(reserve());
+        settlement.finish(cancelled,new Outcome(Kind.CANCELLED,null,false));
+        now=now.plusSeconds(900);
+        new Recovery(db,settlement,Optional.empty(),Optional.of(a -> { throw new IllegalStateException(); })).reconcile(now);
+        assertEquals(0,ledger.quota(actor).reserved());
+        assertEquals(2*maxCost,siteCharged());
+        new Recovery(db,settlement,Optional.empty(),Optional.of(a ->
+                a.equals(id)||a.equals(cancelled) ? Optional.of(used.usage()) : Optional.empty())).reconcile(now);
+        assertEquals(10,siteCharged());
+        assertEquals(500,ledger.quota(actor).remaining());
+        denied(409,()->ledger.claim(req));
+        denied(409,()->ledger.claimFallback(req));
+    }
+    @Test @Timeout(5) void leaseDeadlineCancelsAndRejectsFurtherDispatch() throws Exception {
+        var shortLease = new Admission(app.getBean(org.springframework.data.redis.core.StringRedisTemplate.class),
+                "10,10,100,1,2,10",Duration.ofSeconds(1));
+        var cancelled = new CountDownLatch(1);
+        try(var lease=shortLease.check(actor,job,"192.0.2.33")) {
+            lease.guard(cancelled::countDown);
+            cancelled.await();
+            denied(503,()->lease.guard(()->fail("expired")));
+        }
+    }
     @Test void interruptionsPauseAccount() {
         var pending = reserve();
         for(int i=0;i<3;i++) {

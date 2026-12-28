@@ -35,7 +35,17 @@ public final class Admission {
     private final StringRedisTemplate redis;
     private final List<String> limits;
 
+    static final java.time.Duration HARD_LIMIT = java.time.Duration.ofSeconds(840);
+    private final long timeoutNanos;
+
+    @org.springframework.beans.factory.annotation.Autowired
     Admission(StringRedisTemplate redis, @Value("${quota.limits:}") String limits) {
+        this(redis,limits,HARD_LIMIT);
+    }
+
+    Admission(StringRedisTemplate redis, String limits, java.time.Duration timeout) {
+        timeoutNanos = timeout.toNanos();
+        if (timeoutNanos <= 0 || timeoutNanos > HARD_LIMIT.toNanos()) throw new IllegalArgumentException();
         this.redis = redis;
         this.limits = List.of(limits.split(",",-1));
     }
@@ -57,12 +67,18 @@ public final class Admission {
         String id = UUID.randomUUID().toString();
         var args = new ArrayList<>(limits);
         args.add(id);
+        long deadline = System.nanoTime() + timeoutNanos;
         Long accepted;
         try { accepted = redis.execute(TAKE,keys,args.toArray()); }
         catch (RuntimeException unavailable) { throw paused(); }
         if (accepted == null) throw paused();
         if (accepted != 1) throw new ResponseStatusException(TOO_MANY_REQUESTS,"RATE_LIMITED");
-        return new Lease(keys.subList(3,6),id);
+        var lease = new Lease(keys.subList(3,6),id,deadline);
+        if (deadline - System.nanoTime() <= 0) {
+            lease.close();
+            throw paused();
+        }
+        return lease;
     }
 
     private static ResponseStatusException paused() {
@@ -72,8 +88,37 @@ public final class Admission {
     public final class Lease implements AutoCloseable {
         private final List<String> keys;
         private final String id;
-        private Lease(List<String> keys, String id) { this.keys = keys; this.id = id; }
+        private final long deadline;
+        private final Thread timer;
+        private Runnable cancel;
+        private boolean closed;
+
+        private Lease(List<String> keys, String id, long deadline) {
+            this.keys = keys;
+            this.id = id;
+            this.deadline = deadline;
+            cancel = Thread.currentThread()::interrupt;
+            timer = Thread.startVirtualThread(() -> {
+                try { java.util.concurrent.TimeUnit.NANOSECONDS.sleep(deadline - System.nanoTime()); }
+                catch (InterruptedException stopped) { return; }
+                synchronized (this) {
+                    if (!closed) cancel.run();
+                }
+            });
+        }
+
+        /** Bind a nonblocking, sticky cancellation before starting each transport. Never resets the deadline. */
+        public synchronized void guard(Runnable abort) {
+            if (closed || deadline - System.nanoTime() <= 0) throw paused();
+            cancel = Objects.requireNonNull(abort);
+        }
+
         @Override public void close() {
+            synchronized (this) {
+                if (closed) return;
+                closed = true;
+                timer.interrupt();
+            }
             try { redis.execute(RELEASE,keys,id); }
             catch (RuntimeException unavailable) {
                 System.getLogger(Admission.class.getName()).log(System.Logger.Level.WARNING,"Lease release deferred to TTL");

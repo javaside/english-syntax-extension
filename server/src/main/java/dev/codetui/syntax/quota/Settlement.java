@@ -60,7 +60,12 @@ public class Settlement {
     private void settle(Ledger.Hold h, UUID id, Outcome o, Instant now) {
         var a = db.queryForObject("select * from quota_attempt where id=?",(r,i) -> new Attempt(id,
                 r.getObject("dispatch_day",LocalDate.class),r.getInt("ordinal"),r.getString("outcome")),id);
-        boolean pending = "UNVERIFIED".equals(a.outcome);
+        boolean cancelled = "UNVERIFIED_CANCELLED".equals(a.outcome);
+        boolean returned = "UNVERIFIED_USED".equals(a.outcome);
+        boolean pending = cancelled || returned || "UNVERIFIED".equals(a.outcome);
+        // A billing lookup proves units, not delivery. Preserve the gateway's original evidence.
+        if (o.usage != null && (cancelled || returned))
+            o = new Outcome(cancelled ? Kind.CANCELLED : Kind.USED,o.usage,o.emitted);
         if (a.outcome != null && !pending) return;
         boolean expired = !now.isBefore(h.deadline());
         boolean open = h.status().equals("DISPATCHED") && (a.ordinal == 2 || !db.queryForObject(
@@ -72,7 +77,7 @@ public class Settlement {
         if (cost != null && cost.micros() > h.micros()) {
             LOG.log(System.Logger.Level.ERROR,"Quota upper bound exceeded: {0}",id);
             cost = null;
-            o = new Outcome(Kind.UNKNOWN,null,true);
+            if (o.kind != Kind.CANCELLED && o.kind != Kind.USED) o = new Outcome(Kind.UNKNOWN,null,true);
         }
         boolean uncertain = cost == null;
         if (pending && uncertain) {
@@ -81,15 +86,17 @@ public class Settlement {
         }
         long charge = uncertain ? h.micros() : cost.micros();
         ledger.post(h.id(),id,a.day,"SITE",SITE,pending ? 0 : -h.micros(),pending ? charge-h.micros() : charge);
+        boolean billable = o.kind == Kind.USED || o.kind == Kind.CANCELLED;
+        String unresolved = billable ? "UNVERIFIED_" + o.kind.name() : "UNVERIFIED";
         db.update("update quota_attempt set outcome=?,charged=?,reconciled_at=? where id=?",
-                uncertain ? "UNVERIFIED" : o.kind.name(),charge,uncertain ? null : Timestamp.from(now),id);
+                uncertain ? unresolved : o.kind.name(),charge,uncertain ? null : Timestamp.from(now),id);
         if (uncertain) LOG.log(System.Logger.Level.WARNING,"Unverified site charge: {0}",id);
         if (!open) return; // late verification can only correct the site's journal
         boolean fallback = !expired && !pending && a.ordinal == 1 && !o.emitted
                 && o.kind == Kind.CAPABILITY_REJECTED && (u == null || u.output == 0);
         if (fallback) db.update("update quota_request set status='FALLBACK' where id=?",h.id());
-        else if (!uncertain || expired || o.kind != Kind.UNKNOWN) {
-            boolean debit = !expired && !uncertain && (o.kind == Kind.USED || o.kind == Kind.CANCELLED);
+        else if (!uncertain || expired || (!billable && o.kind != Kind.UNKNOWN)) {
+            boolean debit = !expired && !uncertain && billable;
             ledger.complete(h,id,debit ? o.kind.name() : "RELEASED",debit ? cost.points() : 0);
         }
         if (!pending && (o.kind == Kind.UNKNOWN || o.kind == Kind.CANCELLED)) interrupt(h.account(),id,now);
