@@ -77,6 +77,13 @@ final class GatewayController {
             } catch(IOException e) { throw new UncheckedIOException(e); }
         }
         public void heartbeat() { flush(stream?": alive\n\n":" "); }
+        public void reject(int status,Gateway.Event error) {
+            if(response.isCommitted()) accept(error);
+            else {
+                try { json(response,status,error.data()); }
+                catch(IOException e) { throw new UncheckedIOException(e); }
+            }
+        }
         public void accept(Gateway.Event e) {
             if(stream) flush("data: "+Job.JSON.writeValueAsString(e)+"\n\n");
             else switch(e.type()) {

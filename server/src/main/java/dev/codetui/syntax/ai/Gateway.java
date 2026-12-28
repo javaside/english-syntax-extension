@@ -16,7 +16,10 @@ public final class Gateway {
     public record Event(UUID requestId,int seq,String type,Object data) {}
     record Delta(String content) {}
     record Failure(String code,Instant retryAt,boolean dispatched) {}
-    interface Connection extends Consumer<Event> { void heartbeat(); }
+    interface Connection extends Consumer<Event> {
+        void heartbeat();
+        void reject(int status,Event error);
+    }
     private final Admission admission;
     private final Ledger ledger;
     private final RepairChain chain;
@@ -42,14 +45,18 @@ public final class Gateway {
             var call = new Call(id,sink);
             UUID attempt = ledger.claim(id);
             boolean success = false;
+            ResponseStatusException refusal = null;
             try {
                 var outcome = call.run(lease,plan.attempt(),false);
                 settlement.finish(attempt,outcome);
                 if(outcome.kind()==Kind.CAPABILITY_REJECTED) {
-                    attempt = ledger.claimFallback(id);
-                    call = new Call(id,sink);
-                    outcome = call.run(lease,plan.attempt(),true);
-                    settlement.finish(attempt,outcome);
+                    try { attempt = ledger.claimFallback(id); }
+                    catch(ResponseStatusException denied) { refusal = denied; }
+                    if(refusal==null) {
+                        call = new Call(id,sink);
+                        outcome = call.run(lease,plan.attempt(),true);
+                        settlement.finish(attempt,outcome);
+                    }
                 }
                 if(outcome.kind()==Kind.USED) {
                     chain.returned(id,call.text.toString());
@@ -60,7 +67,12 @@ public final class Gateway {
                 System.getLogger(Gateway.class.getName()).log(System.Logger.Level.WARNING,"Gateway settlement uncertain: {0}",id);
             }
             if(!call.disconnected) {
-                if(success) call.send("done",Map.of());
+                if(refusal!=null) {
+                    // The first attempt was dispatched, even though the second was refused.
+                    var error = new Event(id,call.seq,"error",new Failure(refusal.getReason(),null,true));
+                    if(sink instanceof Connection c) c.reject(refusal.getStatusCode().value(),error);
+                    else sink.accept(error);
+                } else if(success) call.send("done",Map.of());
                 else call.send("error",new Failure("UPSTREAM_ERROR",null,true));
             }
         }

@@ -1,5 +1,7 @@
 # 不变量与陷阱
 
+官方降级：认领被拒不是结算不确定，不能改报 UPSTREAM_ERROR。首轮已派发，故 dispatched=true；未提交返回原业务码与状态（撤权 403、预算不足 503），心跳已提交则沿用原格式，SSE 只发一个 error。`GatewayTest.fallbackRevoked`、`fallbackBudget`、`fallbackAfterHeartbeat` 守护。
+
 官方出口：模板字节不是封装后输入上界，必须计入转义和服务器参数，两种传输形态取大，且每次派发单独认领。缺可靠模型上界不注册，禁止跟随重定向或用收到的错误文本决定重试。断流已收到可信 usage 时仍要交结算，否则误占全站满额；平台错误不扣用户。`ProviderTest.boundedOperations`、`fallbackOnlyOnce`、`truncatedAfterVerifiedUsageChargesOnlySite` 守护。
 
 官方修复：幂等判重必须先于消费父请求，条件更新父 ID 与独立预留同事务，否则同键重查被误拒、并行抢修可能多派或留下冻结。`GatewayTest.repairBoundToPreviousOutput`、`concurrentRepair` 用真实设备令牌、账本、Redis 和假模型调用数守护；断流不能跳过结算。

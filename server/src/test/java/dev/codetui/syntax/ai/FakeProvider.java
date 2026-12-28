@@ -6,6 +6,7 @@ import java.util.function.Consumer;
 
 final class FakeProvider implements Provider {
     final ConcurrentLinkedQueue<String> calls = new ConcurrentLinkedQueue<>();
+    volatile Runnable beforeReject;
     volatile String output;
     volatile boolean fail, wait;
     volatile CountDownLatch cancelled;
@@ -20,6 +21,11 @@ final class FakeProvider implements Provider {
 
     private Outcome invoke(String prompt, Consumer<String> delta) {
         calls.add(prompt);
+        var reject = beforeReject;
+        if(reject!=null) {
+            reject.run();
+            return new Outcome(Kind.CAPABILITY_REJECTED,null,false);
+        }
         delta.accept(" \n");
         if (fail) throw new IllegalStateException("private provider detail");
         if (wait) {

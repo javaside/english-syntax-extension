@@ -236,6 +236,47 @@ class GatewayTest {
         assertEquals("ACCESS_REVOKED",JSON.readTree(denied.body()).path("code").asString());
         assertTrue(fake.calls.isEmpty());
     }
+    @Test void fallbackRevoked() throws Exception { deniedFallback(true,false); }
+    @Test void fallbackBudget() throws Exception { deniedFallback(false,false); }
+    @Test void fallbackAfterHeartbeat() throws Exception { deniedFallback(true,true); }
+    void deniedFallback(boolean revoke,boolean committed) throws Exception {
+        var gate = new CountDownLatch(committed?1:0);
+        var key = randomUUID();
+        var req = request("core",body(new Core(List.of(a))),key,committed);
+        long used = db.queryForObject("select coalesce(sum(used),0) from quota_bucket where kind='SITE'",Long.class);
+        fake.beforeReject = ()->{
+            try { gate.await(); } catch(InterruptedException e) { throw new CancellationException(); }
+            if(revoke) db.update("update devices set revoked=true where account_id=?",account);
+            else db.update("update quota_bucket set used=100000000 where kind='SITE'");
+        };
+        try {
+            var response = http.send(req,HttpResponse.BodyHandlers.ofInputStream());
+            try(var in = new java.io.BufferedReader(new java.io.InputStreamReader(response.body()))) {
+                if(committed) {
+                    assertEquals(200,response.statusCode());
+                    assertEquals(": alive",in.readLine());
+                    gate.countDown();
+                } else assertEquals(revoke?403:503,response.statusCode());
+                var lines = in.lines().filter(s->!s.isBlank() && !s.startsWith(":")).toList();
+                assertEquals(1,lines.size());
+                var error = JSON.readTree(committed?lines.getFirst().substring(6):lines.getFirst());
+                if(committed) {
+                    assertTrue(lines.getFirst().startsWith("data: "));
+                    assertEquals("error",error.get("type").asString());
+                    assertEquals(0,error.get("seq").asInt());
+                    assertEquals(db.queryForObject("select id from quota_request where idem_key=?",UUID.class,key).toString(),error.get("requestId").asString());
+                    error = error.get("data");
+                }
+                assertEquals(revoke?"ACCESS_REVOKED":"QUOTA_PAUSED",error.get("code").asString());
+                assertTrue(error.get("dispatched").asBoolean());
+                assertEquals(1,fake.calls.size());
+                assertTrue(db.queryForObject("select status='RELEASED' and usage=0 from quota_request where idem_key=?",Boolean.class,key));
+            }
+        } finally {
+            gate.countDown(); fake.beforeReject=null;
+            if(!revoke) db.update("update quota_bucket set used=? where kind='SITE'",used);
+        }
+    }
     @Test void gates() throws Exception {
         var data = body(new Core(List.of(a)));
         for(String bad:List.of(data.replace("21","20"),data.replace("\"contract\"","\"model\":\"x\",\"contract\""),
