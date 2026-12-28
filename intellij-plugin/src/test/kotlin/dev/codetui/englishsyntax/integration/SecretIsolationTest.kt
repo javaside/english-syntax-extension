@@ -31,6 +31,11 @@ class SecretIsolationTest {
     val received = mutableListOf<JsonObject>()
     val panel = EnglishSyntaxPreviewPanel(transportOverride = HostMessageTransport { })
     panel.addPageMessageHandler { received += it }
+    for (field in listOf("access_token", "refresh_token", "code_verifier", "authorization")) {
+      panel.onPageMessage("""{"version":1,"type":"PREVIEW_READY","previewId":"p","generation":0,"$field":"$secret"}""")
+    }
+    val secretInBridge = received.any { secret in it.toString() }
+    assertFalse(secretInBridge)
     // 恶意页面尝试夹带凭据字段：协议层应整体丢弃。
     panel.onPageMessage("""{"version":1,"type":"PREVIEW_READY","previewId":"p","generation":0,"apiKey":"$secret"}""")
     panel.onPageMessage("""{"version":1,"type":"PREVIEW_READY","previewId":"p","generation":0}""")

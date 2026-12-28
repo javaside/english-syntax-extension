@@ -16,6 +16,9 @@ interface CredentialStore {
   suspend fun delete(profileId: String, field: String)
 
   companion object {
+    const val OFFICIAL_REFRESH = "official-refresh"
+    const val OFFICIAL_ACCOUNT = "official-account"
+    const val OFFICIAL_MODE = "official-mode"
     const val API_KEY_FIELD = "api-key"
   }
 }

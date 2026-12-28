@@ -239,8 +239,58 @@ class EnglishSyntaxConfigurable(
     resetForm()
   }
 
+  private var loginJob: kotlinx.coroutines.Job? = null
+  private var statusRevision = 0
+
+  override fun disposeUIResources() {
+    statusRevision++
+    loginJob?.cancel()
+    super.disposeUIResources()
+  }
+
   override fun createPanel() = panel {
     refreshCacheStatus()
+    repository.officialAuth?.let { auth ->
+      group("学习服务（立即生效）") {
+        row { label("授权范围：学习、读取本人额度。登录不会自动扫描。") }
+        row { label("分析文本及必要上下文将发送至官方及授权页列明的供应商。") }
+        row { label("每日积分与 Chrome 共享；退出默认保留本机缓存，不自动切换服务。") }
+        val status = javax.swing.JLabel("正在读取服务状态…")
+        row { cell(status) }
+        fun perform(login: Boolean = false, action: suspend () -> Unit) {
+          val revision = ++statusRevision
+          loginJob?.cancel()
+          val job = kotlinx.coroutines.Job()
+          loginJob = if (login) job else null
+          status.text = if (login) "请在系统浏览器中授权…" else "正在更新…"
+          background.dispatch {
+            val message = try {
+              runBlocking(job) {
+                action()
+                if (!auth.official()) return@runBlocking "自行配置模型"
+                val account = auth.accountId() ?: return@runBlocking "官方服务：未登录"
+                val quota = runCatching { auth.quota() }.getOrNull()
+                  ?: return@runBlocking "账号 $account：无法读取额度，请检查网络或重新登录"
+                val reset = quota.resetAt.atZone(java.time.ZoneId.systemDefault()).toLocalDateTime()
+                "账号 $account · 今日剩余 ${quota.remaining} 积分 · 本地时间 $reset 重置"
+              }
+            } catch (_: RemoteRevokeError) {
+              "本地已退出，远程撤权失败，请前往官网账号页撤销此设备。"
+            } catch (_: Exception) {
+              "操作失败，请检查回环端口、网络和密码保险箱后重试。退出失败请在官网撤销此设备。"
+            } finally { job.complete() }
+            javax.swing.SwingUtilities.invokeLater { if (revision == statusRevision) status.text = message }
+          }
+        }
+        row {
+          button("登录免费使用") { perform(login = true) { auth.login() } }
+          button("使用官方服务") { perform { auth.select(true) } }
+          button("自行配置模型") { perform { auth.select(false) } }
+          button("退出官方账号") { perform { auth.logout() } }
+        }
+        perform {}
+      }
+    }
     group(EnglishSyntaxBundle.message("settings.profile.group")) {
       row(EnglishSyntaxBundle.message("settings.profile.active")) {
         button(EnglishSyntaxBundle.message("settings.profile.new")) { newProfile() }

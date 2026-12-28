@@ -1,5 +1,11 @@
 # 协议与数据模型参考
 
+## IDEA 官方授权（构建默认关闭）
+
+`ProfileRepository.officialAuth` 为应用级共享实例，`OFFICIAL_ORIGIN=null` 时没有实例、设置入口或网络动作。启用仅接受固定 HTTPS 源，不跟随重定向。系统浏览器 GET `/oauth2/authorize`（idea、learning quota.read、S256），先独占 `http://127.0.0.1:<随机端口>/oauth/callback`，只收精确 Host、路径和唯一匹配 state 的单个 code。成功、取消、换代或 180 秒超时关闭。宿主 POST `/oauth2/token`，Bearer GET `/api/v1/me` 与 `/api/v1/quota`；不新增 JCEF 消息。
+
+服务选择、账号指针及按源与账号隔离的刷新凭据走 PasswordSafe，不写 profile XML。访问凭据只驻内存。并发轮换串行，派发前先删除旧刷新凭据，丢响应须重登。登录、切换、退出增加 generation，迟到结果不能提交；退出先封锁并本地删除再 POST `/oauth2/revoke`，失败提示网页撤权，不回退自配。任务分流及按账号清缓存另由会话层接入。
+
 ## Chrome 官方授权（构建默认关闭）
 
 `OFFICIAL_ACCOUNT` 只允许扩展自身顶层 `src/options/options.html`，四键 version/requestId/type/action，动作 status/login/logout/logoutClear/custom/official/partition。partition 不联网，只返回模式、登录态、当前分区账号及 SW 随机 generation，导入导出前后核对；官方文件带 officialAccount，不自动迁移。`officialPrefetch.v1` 独立默认关。禁止传授权码、地址或令牌。`OFFICIAL_STATUS` 仅含模式、登录态、可选账号 UUID、剩余积分与重置时间、撤权失败提示标志。本地清除失败回 `ERROR/AUTH_FAILED`，不再查状态；只有本地已清而远端撤权失败才标 `revokeFailed`。content 入站与回包均拒绝。`serviceMode.v1` 独立于 profile，缺省 custom；`officialGrant.v1` 仅 SW 读写（受限 local，绑定源、账号和轮换刷新凭据，退出置空）。

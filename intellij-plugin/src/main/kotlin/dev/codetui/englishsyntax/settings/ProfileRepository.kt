@@ -6,6 +6,11 @@ class ProfileRepository(
   private val profileState: ProfileState = com.intellij.openapi.components.service(),
   private val credentials: CredentialStore = PasswordSafeCredentialStore(),
 ) {
+  // Application service: every project/settings window shares the same rotation lock.
+  internal val officialAuth: OfficialAuth? by lazy { OFFICIAL_ORIGIN?.let { OfficialAuth(credentials, it) } }
+
+  internal suspend fun officialSelected() = credentials.get("service", CredentialStore.OFFICIAL_MODE) == "official"
+
   fun list(): List<ModelProfile> = profileState.state.profiles.map(::fromStored)
 
   suspend fun save(
@@ -34,7 +39,7 @@ class ProfileRepository(
       if (value.isBlank()) credentials.delete(validated.id, headerField(name))
       else credentials.put(validated.id, headerField(name), value)
     }
-    previous?.headers?.values
+    previous?.headers?.keys?.map(::headerField)
       ?.filterNot(stored.headers::containsValue)
       ?.forEach { credentials.delete(validated.id, it) }
   }
@@ -43,7 +48,10 @@ class ProfileRepository(
 
   suspend fun headerValues(profileId: String): Map<String, String> {
     val stored = profileState.state.profiles.firstOrNull { it.id == profileId } ?: return emptyMap()
-    return stored.headers.mapNotNull { (name, field) -> credentials.get(profileId, field)?.let { name to it } }.toMap()
+    // Imported settings cannot redirect a custom header to another PasswordSafe field.
+    return stored.headers.keys.mapNotNull { name ->
+      credentials.get(profileId, headerField(name))?.let { name to it }
+    }.toMap()
   }
 
   suspend fun delete(id: String) {
