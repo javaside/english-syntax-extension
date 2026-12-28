@@ -1,0 +1,35 @@
+# Nginx http-context EXAMPLE ONLY. Private drill listener, NOT production TLS.
+# After approval integrate into a dedicated HTTPS vhost; never replace the default.
+limit_req_zone $binary_remote_addr zone=syntax:1m rate=2r/s;
+log_format syntax_safe 'status=$status';
+server {
+    listen 8080;
+    server_name ai.invalid;
+    access_log /dev/stdout syntax_safe;
+    error_log /dev/null;
+    client_max_body_size 256k;
+    client_body_buffer_size 256k;
+    limit_req zone=syntax burst=10 nodelay;
+    limit_req_status 429;
+    location ^~ /admin { return 404; }
+    proxy_http_version 1.1;
+    proxy_set_header Connection '';
+    proxy_set_header Host $server_name;
+    proxy_set_header Forwarded '';
+    proxy_set_header X-Forwarded-Host $server_name;
+    proxy_set_header X-Forwarded-Port 443;
+    proxy_set_header X-Forwarded-Prefix '';
+    proxy_set_header X-Forwarded-Ssl '';
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header Accept-Encoding '';
+    proxy_cache off;
+    proxy_buffering off;
+    proxy_ignore_headers X-Accel-Buffering;
+    proxy_next_upstream off;
+    proxy_read_timeout 180s;
+    gzip off;
+    add_header Cache-Control no-store always;
+    location / { proxy_pass http://app:8080; }
+}

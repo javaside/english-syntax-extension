@@ -1,0 +1,101 @@
+# Disposable local exercise only. No host listeners or provider configuration.
+x-limits: &limits
+  cpus: 0.5
+  mem_limit: 192m
+  logging:
+    driver: json-file
+    options: {max-size: 2m, max-file: '2'}
+x-health: &health
+  interval: 2s
+  timeout: 3s
+  retries: 30
+services:
+  db:
+    <<: *limits
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: drill
+      POSTGRES_PASSWORD_FILE: /run/secrets/db
+    secrets: [db]
+    volumes: [pg:/var/lib/postgresql/data]
+    networks: [data]
+    healthcheck:
+      <<: *health
+      test: [CMD, pg_isready, -U, drill]
+  redis:
+    <<: *limits
+    image: redis:8-alpine
+    command: [redis-server, /run/secrets/cache]
+    volumes: [kv:/data]
+    networks: [data]
+    healthcheck:
+      <<: *health
+      test: [CMD-SHELL, 'REDISCLI_AUTH=$$(cat /run/secrets/password) redis-cli ping | grep -qx PONG']
+    # Separate file so the health check never puts credentials in argv.
+    secrets: [cache, password]
+  app:
+    <<: *limits
+    build: ../server
+    cpus: 1.5
+    mem_limit: 768m
+    read_only: true
+    tmpfs: [/tmp]
+    depends_on:
+      db: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    environment:
+      SPRING_CONFIG_IMPORT: configtree:/run/secrets/
+      SPRING_DATASOURCE_URL: jdbc:postgresql://db/drill
+      SPRING_DATASOURCE_USERNAME: drill
+      SPRING_DATA_REDIS_HOST: redis
+      SERVER_FORWARD_HEADERS_STRATEGY: framework
+      LOGGING_LEVEL_ROOT: OFF
+      LOGGING_LEVEL_ORG_SPRINGFRAMEWORK_WEB: OFF
+    secrets:
+      - {source: db, target: spring.datasource.password}
+      - {source: password, target: spring.data.redis.password}
+    networks: [data, edge]
+    healthcheck:
+      <<: *health
+      test: [CMD, wget, -qO-, 'http://127.0.0.1:8080/health/live']
+  probe:
+    <<: *limits
+    image: node:22-alpine
+    command: [node, -e, "require('http').createServer((req,res)=>res.end('direct')).listen(8080)"]
+    networks:
+      front: {aliases: [direct]}
+    healthcheck:
+      <<: *health
+      test: [CMD, node, -v]
+  proxy:
+    <<: *limits
+    image: nginx:1.28-alpine
+    depends_on:
+      app: {condition: service_healthy}
+      probe: {condition: service_healthy}
+    networks:
+      edge: {}
+      front: {aliases: [legacy]}
+    volumes: ['./proxy.conf.example:/example:ro']
+    entrypoint: [sh, -ec]
+    command:
+      - |
+        cd /etc/nginx/conf.d
+        printf '%s\n' 'server { listen 8080 default_server; return 404; }' \
+          'server { listen 8080; server_name legacy; return 200 $$host; }' > default.conf
+        sed 's/server_name ai.invalid;/server_name proxy; location = \/fixture { proxy_pass http:\/\/probe:9000; }/' /example > official.conf
+        exec nginx -g 'daemon off;'
+    healthcheck:
+      <<: *health
+      test: [CMD, nginx, -t]
+networks:
+  front: {internal: true}
+  edge: {internal: true}
+  data: {internal: true}
+volumes:
+  pg: {}
+  kv: {}
+secrets:
+  db: {file: '${DRILL_DIR:-./absent}/db'}
+  cache: {file: '${DRILL_DIR:-./absent}/cache'}
+  password: {file: '${DRILL_DIR:-./absent}/password'}
