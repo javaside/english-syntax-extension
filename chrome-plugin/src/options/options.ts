@@ -370,13 +370,13 @@ export async function createOptionsPage(
     status.setAttribute("role", "status");
     const clear = input("official-clear", "checkbox");
     const label = element("label");
-    label.append(clear, "退出时清除全部本机分析缓存（默认保留）");
+    label.append(clear, "退出时清除此官方账号的本机分析缓存（默认保留）");
     panel.append(
       element("h2", "options-page__section-title", "学习服务"),
       element(
         "p",
         undefined,
-        "官方模式将待分析文本及必要上下文发送至官方服务器及授权页列明的模型供应商，消耗每日共享积分。登录不会自动扫描或预载。刷新凭据仅保存在本机扩展存储，非加密保险箱。",
+        "官方模式将待分析文本及必要上下文发送至官方服务器及授权页列明的模型供应商，消耗每日共享积分。登录不会自动扫描或预载。官方模式不支持模型诊断解释和云朗读。开启详解预载将额外消耗积分。刷新凭据仅保存在本机扩展存储，非加密保险箱。",
       ),
       status,
       label,
@@ -393,13 +393,19 @@ export async function createOptionsPage(
         if (current !== revision) return;
         const result = await official.account(action);
         if (current !== revision) return;
+        prefetchInput.checked = await dependencies.getPrefetchDetail();
+        if (current !== revision) return;
+        if (action !== "status") void refreshStats();
         const quota = result.resetAt
           ? `今日剩余 ${result.remaining} 积分，${new Date(result.resetAt).toLocaleString()} 重置`
           : "额度暂不可用";
         status.textContent = `${result.mode === "custom" ? "自行配置模型" : "官方服务"} · ${result.accountId ?? "未登录"} ${result.mode === "official" && result.accountId ? quota : ""}${result.revokeFailed ? " 请前往官网账号页撤销设备授权。" : ""}`;
       } catch {
         if (current === revision)
-          status.textContent = "操作失败，请重试或前往官网账号页撤销设备授权。";
+          status.textContent =
+            action === "logout" || action === "logoutClear"
+              ? "退出清理失败，后台重启后本地凭据可能仍有效。请立即前往官网账号页撤销设备授权，并重试退出。"
+              : "操作失败，请重试或前往官网账号页撤销设备授权。";
       }
     };
     for (const [action, text] of [
@@ -835,16 +841,52 @@ function runtimeDependencies(): OptionsDependencies {
   const repository = new ConfigRepository();
   // 选项页与 service worker 同源同库(同 DATABASE_VERSION):直连读写,
   // 大文件不过消息通道;IndexedDB 事务自身保证与 SW 的并发安全。
-  // 打开失败不缓存 rejection:清空记忆化,让下次点击真正重试。
-  let cachePromise: Promise<AnalysisCache> | undefined;
-  const openCache = (): Promise<AnalysisCache> =>
-    (cachePromise ??= (async () =>
-      AnalysisCache.open({ limitBytes: await repository.getCacheLimitBytes() }))().catch(
-      (error: unknown) => {
-        cachePromise = undefined;
-        throw error;
-      },
-    ));
+  async function partition() {
+    if (!build) {
+      if ((await repository.serviceMode()) !== "custom") throw Error();
+      return { generation: "custom", accountId: undefined };
+    }
+    const id = requestId("partition");
+    const response = await send({
+      version: MESSAGE_VERSION,
+      type: "OFFICIAL_ACCOUNT",
+      action: "partition",
+      requestId: id,
+    });
+    if (
+      response.type !== "OFFICIAL_STATUS" ||
+      response.requestId !== id ||
+      !response.status.generation ||
+      (response.status.mode === "official" && !response.status.accountId)
+    )
+      throw Error();
+    return { generation: response.status.generation, accountId: response.status.accountId };
+  }
+  async function transfer<T>(operation: (cache: AnalysisCache) => Promise<T>) {
+    const controller = new AbortController();
+    const invalidate = () => controller.abort();
+    const listener = (changes: Record<string, unknown>) => {
+      if ("learningGeneration" in changes) invalidate();
+    };
+    chrome.storage.session.onChanged.addListener(listener);
+    try {
+      const start = await partition();
+      const cache = await AnalysisCache.open({
+        accountId: start.accountId,
+        signal: controller.signal,
+        limitBytes: await repository.getCacheLimitBytes(),
+      });
+      const result = await operation(cache);
+      const current = await partition();
+      controller.signal.throwIfAborted();
+      if (start.generation !== current.generation || start.accountId !== current.accountId)
+        throw Error();
+      return result;
+    } finally {
+      chrome.storage.session.onChanged.removeListener(listener);
+      invalidate();
+    }
+  }
   const send = (message: unknown): Promise<ResponseMessage> => chrome.runtime.sendMessage(message);
   const build = officialBuild(chrome.runtime.id);
   return {
@@ -914,8 +956,8 @@ function runtimeDependencies(): OptionsDependencies {
     getActiveProfileId: () => repository.getActiveProfileId(),
     setActiveProfile: (profileId) => repository.setActiveProfile(profileId),
     confirm: (message) => window.confirm(message),
-    exportCacheFile: async () => exportCacheFile(await openCache()),
-    importCacheFile: async (text) => importCacheFile(await openCache(), text),
+    exportCacheFile: () => transfer((cache) => exportCacheFile(cache)),
+    importCacheFile: (text) => transfer((cache) => importCacheFile(cache, text)),
     getPrefetchDetail: () => repository.getPrefetchDetail(),
     setPrefetchDetail: (enabled) => repository.setPrefetchDetail(enabled),
     getStreamRendering: () => repository.getStreamRendering(),

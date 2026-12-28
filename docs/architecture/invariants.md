@@ -1,5 +1,7 @@
 # 不变量与陷阱
 
+Chrome 官方修复：不能仅传失败句，也不能重新 stringify 模型输出，否则 RepairChain 摘要不匹配。传上一轮实际批次、逐字原文、原始和上轮 requestId，以 groups 表示本轮失败集。切换时须同时废弃在飞请求、缓存事务和停靠追问；否则旧流会写回。守护：`official-client.test.ts`、`official.spec.ts`。
+
 官方降级：认领被拒不是结算不确定，不能改报 UPSTREAM_ERROR。首轮已派发，故 dispatched=true；未提交返回原业务码与状态（撤权 403、预算不足 503），心跳已提交则沿用原格式，SSE 只发一个 error。`GatewayTest.fallbackRevoked`、`fallbackBudget`、`fallbackAfterHeartbeat` 守护。
 
 官方出口：模板字节不是封装后输入上界，必须计入转义和服务器参数，两种传输形态取大，且每次派发单独认领。缺可靠模型上界不注册，禁止跟随重定向或用收到的错误文本决定重试。断流已收到可信 usage 时仍要交结算，否则误占全站满额；平台错误不扣用户。`ProviderTest.boundedOperations`、`fallbackOnlyOnce`、`truncatedAfterVerifiedUsageChargesOnlySite` 守护。

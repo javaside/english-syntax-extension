@@ -38,7 +38,7 @@ export class OfficialAuth {
   private cached?: { value: string; expires: number };
   private flight?: Promise<string>;
   private writes = Promise.resolve();
-  private rotating?: string;
+  private rotating?: { refresh: string; accountId: string };
   constructor(
     private repo: ConfigRepository,
     private build: { origin: string; id: string },
@@ -190,7 +190,15 @@ export class OfficialAuth {
   mode() {
     return this.repo.serviceMode();
   }
-  access(): Promise<string> {
+  async accountId() {
+    const gen = this.generation;
+    await this.flight?.catch(() => undefined);
+    const grant = await this.grant();
+    check(!this.logoutBlocked && gen === this.generation && this.authorizing !== gen);
+    return grant?.accountId;
+  }
+  access(rejected?: string): Promise<string> {
+    if (rejected && this.cached?.value === rejected) this.cached = undefined;
     if (this.flight) return this.flight;
     const gen = this.generation;
     const pending = this.obtain(gen).finally(() => {
@@ -208,7 +216,7 @@ export class OfficialAuth {
     const grant = await this.commit(gen, async () => {
       const grant = await this.grant();
       check(grant);
-      this.rotating = grant.refresh;
+      this.rotating = grant;
       await this.repo.writeGrant(null);
       return grant;
     });
@@ -221,18 +229,19 @@ export class OfficialAuth {
         )
       ).value;
     } finally {
-      if (this.rotating === grant.refresh) this.rotating = undefined;
+      if (this.rotating === grant) this.rotating = undefined;
     }
   }
-  async logout(): Promise<void> {
+  async logout(onAccount?: (id: string) => void): Promise<void> {
     const gen = this.invalidate(),
       rotating = this.rotating;
     this.logoutBlocked = true;
     // FIFO erase must survive even a synchronous subsequent mode switch.
     const refresh = await this.commit("erase", async () => {
-      const grant = await this.grant();
+      const grant = (await this.grant()) ?? rotating;
+      if (grant) onAccount?.(grant.accountId);
       await this.repo.writeGrant(null);
-      return grant?.refresh ?? rotating;
+      return grant?.refresh;
     });
     if (!refresh) return;
     try {

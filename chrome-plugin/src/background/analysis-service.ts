@@ -42,7 +42,9 @@ import {
   serialize,
   serializeSentence,
 } from "./prompts";
-import type { StreamedComponent } from "./core-stream-parser";
+import type { Job, OfficialClient, Receipt } from "./official-client";
+import { DetailStreamParser } from "./detail-stream-parser";
+import { CoreStreamParser, type StreamedComponent } from "./core-stream-parser";
 import type { ScheduledRequest, SchedulerPriority } from "./request-scheduler";
 
 /**
@@ -253,7 +255,13 @@ export interface AnalysisService {
   chat(input: ChatInput, signal: AbortSignal): Promise<ChatOutcome>;
 }
 
+type Submission = { job: Job; record?: (result: Receipt) => void };
+function verified({ sentence, core }: { sentence: SentenceInput; core: CoreAnalysis }) {
+  return { sentence, core: { ...core, modelProfileId: "official" } };
+}
 export interface CachedAnalysisServiceOptions {
+  official?: OfficialClient;
+  generation?: AbortSignal;
   cache: AnalysisCachePort;
   adapter: AnalysisAdapter;
   scheduler: AnalysisScheduler;
@@ -784,7 +792,9 @@ export class CachedAnalysisService implements AnalysisService {
       };
     }
 
-    const perRequest = sentencesPerRequest(input.profile.baseUrl);
+    const perRequest = this.options.official
+      ? MAX_SENTENCES_PER_REQUEST
+      : sentencesPerRequest(input.profile.baseUrl);
     const chunks: Array<typeof missing> = [];
     for (let index = 0; index < missing.length; index += perRequest) {
       chunks.push(missing.slice(index, index + perRequest));
@@ -795,6 +805,7 @@ export class CachedAnalysisService implements AnalysisService {
     // 每块都失败时按原样抛出首个原因:单块(绝大多数)场景与分块前的行为完全一致。
     const firstRejection = settled.find((outcome) => outcome.status === "rejected");
     if (
+      (!this.options.official || resultsById.size === 0) &&
       firstRejection?.status === "rejected" &&
       !settled.some(({ status }) => status === "fulfilled")
     ) {
@@ -839,6 +850,12 @@ export class CachedAnalysisService implements AnalysisService {
   ): Promise<{ valid: CoreAnalysis[]; invalid: InvalidCoreSentence[] }> {
     const priority = input.priority ?? "visible-core";
     const chunkKey = chunk.map(({ key }) => key).join(":");
+    let previousBatch = chunk.map(({ sentence }) => sentence);
+    let originalRequestId: string | undefined, previous: Receipt | undefined;
+    const record = (receipt: Receipt) => {
+      originalRequestId ??= receipt.requestId;
+      previous = receipt;
+    };
     let firstRaw: unknown;
     try {
       firstRaw = await this.requestModel(
@@ -847,7 +864,9 @@ export class CachedAnalysisService implements AnalysisService {
         priority,
         chunkKey,
         chunk.length,
-        [{ role: "user", content: buildCorePrompt(chunk.map(({ sentence }) => sentence)) }],
+        this.options.official
+          ? { job: { task: "core", payload: { sentences: previousBatch } }, record }
+          : [{ role: "user", content: buildCorePrompt(previousBatch) }],
         CORE_SCHEMA,
         signal,
         false,
@@ -876,18 +895,32 @@ export class CachedAnalysisService implements AnalysisService {
           priority,
           `${chunkKey}:repair:${repairRound}`,
           remaining.length,
-          [
-            {
-              role: "user",
-              content: buildRepairPrompt(
-                remaining.map(({ sentence }) => sentence),
-                // 按 sentenceId 分组序列化:多句 repair 的错误各自可定位,
-                // 不再全部挤在 sentences[0] 下让模型猜是哪一句。
-                groupRepairErrors(remaining, invalidRaw),
-                invalidRawSubset(invalidRaw, failedIds),
-              ),
-            },
-          ],
+          this.options.official
+            ? {
+                job: {
+                  task: "repair",
+                  payload: {
+                    originalRequestId: originalRequestId!,
+                    previousRequestId: previous!.requestId,
+                    sentences: previousBatch,
+                    raw: previous!.text,
+                    groups: groupRepairErrors(remaining, invalidRaw),
+                  },
+                },
+                record,
+              }
+            : [
+                {
+                  role: "user",
+                  content: buildRepairPrompt(
+                    remaining.map(({ sentence }) => sentence),
+                    // 按 sentenceId 分组序列化:多句 repair 的错误各自可定位,
+                    // 不再全部挤在 sentences[0] 下让模型猜是哪一句。
+                    groupRepairErrors(remaining, invalidRaw),
+                    invalidRawSubset(invalidRaw, failedIds),
+                  ),
+                },
+              ],
           CORE_SCHEMA,
           signal,
           true,
@@ -902,6 +935,7 @@ export class CachedAnalysisService implements AnalysisService {
       }));
       const repaired = await this.validateAndCacheCore(input.profile, repairEntries, repairRaw);
       valid.push(...repaired.valid);
+      previousBatch = remaining.map(({ sentence }) => sentence);
       remaining = repaired.invalid;
       invalidRaw = repairRaw;
     }
@@ -962,7 +996,9 @@ export class CachedAnalysisService implements AnalysisService {
       "detail-click",
       key,
       1,
-      [{ role: "user", content: buildDetailPrompt(input.sentence, input.core, input.focus) }],
+      this.options.official
+        ? { job: { task: "detail", payload: { ...verified(input), focus: input.focus } } }
+        : [{ role: "user", content: buildDetailPrompt(input.sentence, input.core, input.focus) }],
       DETAIL_SCHEMA,
       signal,
       false,
@@ -976,7 +1012,7 @@ export class CachedAnalysisService implements AnalysisService {
         validation = validateDetail(sanitized, input.sentence, input.focus, input.profile.id);
       }
     }
-    if (!validation.ok) {
+    if (!validation.ok && !this.options.official) {
       const repairRaw = await this.requestModel(
         input.profile,
         input.documentId,
@@ -1050,23 +1086,30 @@ export class CachedAnalysisService implements AnalysisService {
       "prefetch-detail",
       cacheKey,
       1,
-      [
-        {
-          role: "user",
-          content: buildSentenceDetailsPrompt(
-            input.sentence,
-            input.core,
-            missing.map(({ focus }) => focus),
-          ),
-        },
-      ],
+      this.options.official
+        ? {
+            job: {
+              task: "sentence-details",
+              payload: { ...verified(input), focuses: missing.map(({ focus }) => focus) },
+            },
+          }
+        : [
+            {
+              role: "user",
+              content: buildSentenceDetailsPrompt(
+                input.sentence,
+                input.core,
+                missing.map(({ focus }) => focus),
+              ),
+            },
+          ],
       SENTENCE_DETAILS_SCHEMA,
       signal,
     );
     const firstPass = await this.validateAndCacheDetails(input, missing, raw);
     succeeded += firstPass.valid;
     missing = firstPass.invalid;
-    if (missing.length > 0) {
+    if (missing.length > 0 && !this.options.official) {
       const repairRaw = await this.requestModel(
         input.profile,
         input.documentId,
@@ -1145,13 +1188,22 @@ export class CachedAnalysisService implements AnalysisService {
     if (signal.aborted) throw cancellationError();
     if (cached !== undefined) return { result: cached, cacheHit: true };
 
+    let parent: Receipt | undefined;
+    const correction = { ...verified(input), feedback: input.feedback };
     const raw = await this.requestModel(
       input.profile,
       input.documentId,
       "user-retry",
       key,
       1,
-      [{ role: "user", content: correctionPrompt(input) }],
+      this.options.official
+        ? {
+            job: { task: "correction", payload: correction },
+            record: (r) => {
+              parent = r;
+            },
+          }
+        : [{ role: "user", content: correctionPrompt(input) }],
       CORE_SCHEMA,
       signal,
     );
@@ -1163,12 +1215,25 @@ export class CachedAnalysisService implements AnalysisService {
         "user-retry",
         `${key}:repair`,
         1,
-        [
-          {
-            role: "user",
-            content: correctionRepairPrompt(input, validation.errors, raw),
-          },
-        ],
+        this.options.official
+          ? {
+              job: {
+                task: "repair",
+                payload: {
+                  correction,
+                  originalRequestId: parent!.requestId,
+                  previousRequestId: parent!.requestId,
+                  raw: parent!.text,
+                  errors: validation.errors,
+                },
+              },
+            }
+          : [
+              {
+                role: "user",
+                content: correctionRepairPrompt(input, validation.errors, raw),
+              },
+            ],
         CORE_SCHEMA,
         signal,
         true,
@@ -1217,16 +1282,28 @@ export class CachedAnalysisService implements AnalysisService {
       "detail-click",
       `${input.conversationId}:${await cacheKeyOf(input.question)}`,
       1,
-      [
-        {
-          role: "user",
-          content: buildChatPrompt({
-            context: input.context,
-            history: input.history,
-            question: input.question,
-          }),
-        },
-      ],
+      this.options.official
+        ? {
+            job: {
+              task: "chat",
+              payload: {
+                ...verified(input.context),
+                surroundings: input.context.surroundings,
+                history: input.history,
+                question: input.question,
+              },
+            },
+          }
+        : [
+            {
+              role: "user",
+              content: buildChatPrompt({
+                context: input.context,
+                history: input.history,
+                question: input.question,
+              }),
+            },
+          ],
       undefined,
       signal,
       false,
@@ -1267,7 +1344,7 @@ export class CachedAnalysisService implements AnalysisService {
     priority: SchedulerPriority,
     cacheKey: string,
     sentenceCount: number,
-    messages: readonly ChatMessage[],
+    submission: readonly ChatMessage[] | Submission,
     // schema 默认 undefined 即纯文本请求(chat):自由文本不进 JSON 路径。
     schema: JsonSchemaSpec | undefined = undefined,
     signal: AbortSignal,
@@ -1277,12 +1354,34 @@ export class CachedAnalysisService implements AnalysisService {
     onText?: (text: string) => void,
   ): Promise<unknown> {
     if (signal.aborted) throw cancellationError();
+    if (this.options.generation) signal = AbortSignal.any([signal, this.options.generation]);
+    if (signal.aborted) throw cancellationError();
+    const messages = "job" in submission ? [] : submission;
     const work: AnalysisModelWork = {
       profile,
       messages,
       schema,
       requestedAt: this.now(),
       run: (schedulerSignal) => {
+        if ("job" in submission) {
+          const core = new CoreStreamParser(),
+            detail = new DetailStreamParser();
+          let answer = "";
+          return this.options.official!.execute(
+            submission.job,
+            AbortSignal.any([signal, schedulerSignal]),
+            (delta) => {
+              if (onComponent) for (const part of core.push(delta)) onComponent(part);
+              if (onStructure) for (const part of detail.push(delta)) onStructure(part);
+              if (onText) {
+                answer += delta;
+                onText(answer);
+              }
+            },
+            !!(onComponent || onStructure || onText),
+          );
+        }
+        if (this.options.official) throw cancellationError();
         if (onComponent !== undefined) {
           return this.options.adapter.completeJsonStreaming!(
             profile,
@@ -1324,14 +1423,30 @@ export class CachedAnalysisService implements AnalysisService {
     const onAbort = () => this.options.scheduler.cancelDocument(documentId);
     signal.addEventListener("abort", onAbort, { once: true });
     try {
-      return await this.options.scheduler.schedule({
-        cacheKey,
+      // Different sentence IDs or parent receipts must not share an in-flight response.
+      const scheduledKey =
+        "job" in submission
+          ? `${cacheKey}:${await cacheKeyOf(JSON.stringify(submission.job))}`
+          : cacheKey;
+      if (signal.aborted) throw cancellationError();
+      const result = await this.options.scheduler.schedule({
+        cacheKey: scheduledKey,
         documentId,
         priority,
         sentenceCount,
         input: work,
         ...(jumpQueue ? { jumpQueue: true as const } : {}),
       });
+      if (signal.aborted) throw cancellationError();
+      if (!("job" in submission)) return result;
+      const receipt = result as Receipt;
+      submission.record?.(receipt);
+      if (submission.job.task === "chat") return receipt.text;
+      try {
+        return JSON.parse(receipt.text) as unknown;
+      } catch {
+        return null;
+      }
     } finally {
       signal.removeEventListener("abort", onAbort);
     }

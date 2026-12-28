@@ -1,6 +1,6 @@
 # 后台模型链路
 
-Chrome 授权独立于模型适配器。构建固定 `VITE_OFFICIAL_ORIGIN`（规范 HTTPS 源，不带路径）和 `VITE_OFFICIAL_ID`；开发用 `VITE_DEV_OFFICIAL_ORIGIN`、`VITE_DEV_OFFICIAL_ID`。ID 不匹配、重复或配置缺失关闭入口。登录手势请求单源权限，SW 复核后经 identity 发起 chrome 客户端 S256 授权，回调只在当次调用消费，切换代次作废。`/oauth2/token` 后用 `/api/v1/me` 取账号，`/api/v1/quota` 读额度。访问凭据只在内存，刷新单飞、发送前删除旧值，响应丢失重新登录。退出先清本机后 `/oauth2/revoke`，仅远端失败提示网页撤权。本机清除失败返回 `AUTH_FAILED`，不查状态；当前 SW 禁止刷新直到重新登录成功。官方模型路由尚未开放，SW 独立读取服务模式，即使构建配置失效、授权实例缺席，官方模式也不回退直连。
+Chrome 授权独立于模型适配器。构建固定 `VITE_OFFICIAL_ORIGIN`（规范 HTTPS 源，不带路径）和 `VITE_OFFICIAL_ID`；开发用 `VITE_DEV_OFFICIAL_ORIGIN`、`VITE_DEV_OFFICIAL_ID`。ID 不匹配、重复或配置缺失关闭入口。登录手势请求单源权限，SW 复核后经 identity 发起 chrome 客户端 S256 授权，回调只在当次调用消费，切换代次作废。`/oauth2/token` 后用 `/api/v1/me` 取账号，`/api/v1/quota` 读额度。访问凭据只在内存，刷新单飞、发送前删除旧值，响应丢失重新登录。退出先清本机后 `/oauth2/revoke`，本地或远端失败均提示网页撤权。本机清除失败返回 `AUTH_FAILED`，不查状态；当前 SW 禁止刷新直到重新登录成功，内存锁不跨 SW 重启。官方模式在构造 prompt 前提交结构化 Job，core 每批至多六句；调度器不重试，只有明确未派发的 401 可同键刷新一次；分片复用原解析守卫，60 秒静默超时，断流提示可能扣费。repair 携带上轮完整输入、原文及本轮错误组，纠正携带完整 correction 和平铺错误。账号独立 IndexedDB，键不变；自配沿用原库。SW 独立读取服务模式，即使构建配置失效、授权实例缺席，官方模式也不回退直连。
 
 ## 官方日预算（尚未接通供应商）
 
@@ -24,7 +24,7 @@ HTTP 上游响应限 2 MiB；仅规范化非空 content 重置静默截止，注
 
 `repair_chain` 从 core 预留时起 15 分钟失效，分钟级清理。以 quota.digest-key 分域 HMAC-SHA256 绑定父 ID、有序逐句完整 DTO 和输出 UTF-8 字节（不 trim、不重排 JSON）。`Job.subset` 复核 missing/duplicate/invalid 和 rawOccurrence，保留原数组内成分下标，非 JSON 必须全集。失败 ID 并集决定新轮的输入，下轮重送这批原句；可相等不可扩大。不判断语法。每轮新键独立预留，最多两轮。纠正同样从首次预留起限 15 分钟，改绑完整 correction（含既有 core、反馈），只准原请求作父一次；详解与追问不建链。
 
-## 官方 v1 模板边界（尚未接通客户端）
+## 官方 v1 模板边界（Chrome 构建开关控制）
 
 服务端 `processResources` 将 `shared-prompts/v1` 与 `shared-fixtures/contracts.json` 打入 jar。`Job` 从 contracts 取版本、角色与批量上限：detail、sentence-details 用 detailPromptVersion，其余用 corePromptVersion。`TemplateCatalog.render(Job)` 只扫描受信布局一次，用户文本中的 `{{core}}` 等按字面保留。句子仅投影 ID、原文和紧凑 token；邻段直排，缺省 `none`，空字符串不替换。直连构造器不改，`goldenParity` 用同一输入逐字比对，Chrome 纠正经真实分析服务的假 adapter 捕获。Chrome 有整句多焦点详解，IDEA 仅单焦点；直连 detail 的修复不代表官方开放通用修复。
 

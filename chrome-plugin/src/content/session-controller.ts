@@ -1672,7 +1672,8 @@ export class SessionController {
         if (this.isStopped()) return;
         try {
           await this.options.transport.reconnect();
-          this.resumeUnfinishedAfterReconnect();
+          // 官方调用可能已记账；断线后只恢复端口，等待用户显式重试。
+          if (!this.documentId.startsWith("official:")) this.resumeUnfinishedAfterReconnect();
           return;
         } catch {
           // The bounded retry schedule handles transient worker startup races.

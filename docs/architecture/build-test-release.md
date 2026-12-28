@@ -1,5 +1,7 @@
 # 构建、测试与发布
 
+`official.spec.ts` 单独构建匹配临时扩展 ID 的假源，在真实 Chromium SW 内替换身份回调和 fetch 目的地，访问回环 `fake-official-server.ts`，按路径、令牌和流模式断言。`SYNTAX_OFFLINE_E2E=1` 仅供离线测试跳过 Vite 插件远程 manifest schema 下载，发布构建不得设置。
+
 详解预载 E2E 先等 `detailTotal > 0`，避免把初始 0/0 当完成，再验证全部就绪、零失败和假模型请求记录。
 
 ## 1. 门禁

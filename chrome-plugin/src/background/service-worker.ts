@@ -22,6 +22,7 @@ import type {
 } from "./analysis-service";
 import { hostPermissionPattern } from "./base-url";
 import { ConfigRepository, officialBuild } from "./config-repository";
+import { OfficialClient, officialProfile } from "./official-client";
 import { OfficialAuth, RemoteRevokeError } from "./official-auth";
 import type { ModelProfile } from "./config-repository";
 import { ModelRequestError, OpenAiCompatibleAdapter } from "./openai-compatible-adapter";
@@ -65,6 +66,7 @@ interface CachePort {
 
 export interface ServiceWorkerDependencies {
   officialAuth?: OfficialAuth;
+  scope?: (signal: AbortSignal, accountId?: string) => ReturnType<typeof createDefaultRuntime>;
   configRepository: ConfigPort;
   analysisService: AnalysisService;
   scheduler: SchedulerPort;
@@ -127,6 +129,7 @@ const ERROR_MESSAGES: Record<ExtensionErrorCode, string> = {
 async function synthesizeSpeech(
   source: { baseUrl: string; apiKey: string; model: string; voice: string },
   text: string,
+  generation: AbortSignal,
 ): Promise<{ audioBase64: string; mime: string }> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 10_000);
@@ -140,7 +143,7 @@ async function synthesizeSpeech(
         voice: `${source.model}:${source.voice}`,
         response_format: "mp3",
       }),
-      signal: controller.signal,
+      signal: AbortSignal.any([generation, controller.signal]),
     });
     if (!response.ok) {
       const detail = (await response.text()).slice(0, 200);
@@ -325,6 +328,11 @@ export function registerServiceWorker(
   dependencies: ServiceWorkerDependencies,
   chromeApi: typeof chrome = chrome,
 ): void {
+  let generation = new AbortController(),
+    epoch = crypto.randomUUID(),
+    switching = false;
+  const retired = new Set<string>();
+  const retiredKey = "retiredLearningDocuments";
   const activeTabs = new Map<number, ActiveDocument>();
   /**
    * MV3 的 service worker 空闲约 30 秒就被终止，内存里的 activeTabs 随之清空。
@@ -365,6 +373,10 @@ export function registerServiceWorker(
     if (sessionArea === undefined) return;
     try {
       const stored = await sessionArea.get(ACTIVE_TABS_KEY);
+      if (dependencies.officialAuth) {
+        const ids = (await sessionArea.get(retiredKey))[retiredKey];
+        if (Array.isArray(ids)) for (const id of ids) if (typeof id === "string") retired.add(id);
+      }
       const entries = stored[ACTIVE_TABS_KEY];
       if (!Array.isArray(entries)) return;
       let dropped = false;
@@ -469,6 +481,17 @@ export function registerServiceWorker(
     return chromeApi.tabs.sendMessage(tabId, message);
   };
 
+  // Mark paid sessions so content cannot automatically replay on SW reconnect.
+  const freshId = (tabId: number, official: boolean, id?: string) =>
+    official
+      ? `official:${generatedDocumentId(tabId)}`
+      : id && !retired.has(id)
+        ? id
+        : generatedDocumentId(tabId);
+  const activeProfile = async () =>
+    (await dependencies.configRepository.serviceMode()) === "official"
+      ? officialProfile
+      : dependencies.configRepository.getActiveProfile();
   const profileFor = async (tabId: number): Promise<ModelProfile | undefined> => {
     const selectedId = activeTabs.get(tabId)?.status.profileId;
     if (selectedId === undefined) return dependencies.configRepository.getActiveProfile();
@@ -501,6 +524,8 @@ export function registerServiceWorker(
       if (sender.tab?.id !== request.tabId && !trustedExtensionUi) {
         return errorResponse(request.requestId, "UNSUPPORTED_PAGE");
       }
+      if (sender.tab && retired.has(request.documentId))
+        return errorResponse(request.requestId, "REQUEST_CANCELLED");
       const active = activeTabs.get(request.tabId);
       if (
         active !== undefined &&
@@ -523,48 +548,130 @@ export function registerServiceWorker(
         return errorResponse(request.requestId, "UNSUPPORTED_PAGE");
       const { action } = request;
       try {
-        if (action !== "status") for (const tabId of activeTabs.keys()) cancelTab(tabId, true);
-        let revokeFailed = false;
-        if (action === "login") await auth.login();
-        if (action === "custom" || action === "official") await auth.select(action);
-        if (action === "logout" || action === "logoutClear") {
-          try {
-            await auth.logout();
-          } catch (error) {
-            if (!(error instanceof RemoteRevokeError)) throw error;
-            revokeFailed = true;
-          } finally {
-            if (action === "logoutClear") await dependencies.cache.clear();
-          }
+        if (action === "partition") {
+          if (switching) throw Error();
+          const mode = await auth.mode(),
+            accountId = mode === "official" ? await auth.accountId() : undefined;
+          return {
+            type: "OFFICIAL_STATUS",
+            requestId: request.requestId,
+            version: MESSAGE_VERSION,
+            status: {
+              mode,
+              accountId,
+              state: accountId ? "signedIn" : "signedOut",
+              generation: epoch,
+            },
+          };
         }
-        const status = await auth.status();
-        if (revokeFailed) status.revokeFailed = true;
-        return {
-          type: "OFFICIAL_STATUS",
-          version: MESSAGE_VERSION,
-          requestId: request.requestId,
-          status,
-        };
+        if (action !== "status") {
+          switching = true;
+          generation.abort();
+          generation = new AbortController();
+          epoch = crypto.randomUUID();
+          for (const [tabId, active] of activeTabs) {
+            retired.add(active.documentId);
+            cancelTab(tabId, true);
+          }
+          for (const [doc, port] of documentPorts) {
+            if (!retired.has(doc) && port.sender?.tab?.id !== undefined)
+              notifyPageStopped(port.sender.tab.id, doc);
+            retired.add(doc);
+          }
+          void sessionArea
+            ?.set({ [retiredKey]: [...retired], learningGeneration: epoch })
+            .catch(() => undefined);
+          diagnosisDocumentIds.clear();
+          documentPorts.clear();
+          pausedProfiles.clear();
+        }
+        const current = generation;
+        try {
+          let revokeFailed = false;
+          if (action === "login") await auth.login();
+          if (action === "custom" || action === "official") await auth.select(action);
+          if (action === "logout" || action === "logoutClear") {
+            let accountId: string | undefined;
+            try {
+              await auth.logout((id) => {
+                accountId = id;
+              });
+            } catch (error) {
+              if (!(error instanceof RemoteRevokeError)) throw error;
+              revokeFailed = true;
+            } finally {
+              if (action === "logoutClear" && accountId)
+                await (await AnalysisCache.open({ accountId })).clear();
+            }
+          }
+          current.signal.throwIfAborted();
+          const status = await auth.status();
+          current.signal.throwIfAborted();
+          if (revokeFailed) status.revokeFailed = true;
+          return {
+            type: "OFFICIAL_STATUS",
+            version: MESSAGE_VERSION,
+            requestId: request.requestId,
+            status,
+          };
+        } finally {
+          if (action !== "status" && current === generation) switching = false;
+        }
       } catch {
         return errorResponse(request.requestId, "AUTH_FAILED");
       }
     }
-    // Until gateway routing is available, never use a custom endpoint in official mode.
+    const { signal } = generation;
+    if (switching) return errorResponse(request.requestId, "REQUEST_CANCELLED");
+    const official = (await dependencies.configRepository.serviceMode()) === "official";
     if (
-      "tabId" in request &&
-      !["STOP_SESSION", "PAUSE_SESSION", "GET_SESSION_STATUS"].includes(request.type) &&
-      (await dependencies.configRepository.serviceMode()) !== "custom"
+      official &&
+      ["EXPLAIN_DIAGNOSIS", "TTS_SYNTHESIZE", "SWITCH_PROFILE", "TEST_PROFILE"].includes(
+        request.type,
+      )
     )
-      return errorResponse(request.requestId, "AUTH_FAILED");
+      return errorResponse(
+        request.requestId,
+        "CONFIG_MISSING",
+        undefined,
+        "官方服务不支持模型诊断、云朗读或自配模型操作",
+      );
+    const control = ["STOP_SESSION", "PAUSE_SESSION", "GET_SESSION_STATUS"].includes(request.type);
+    const accountId =
+      official && !control ? await auth?.accountId().catch(() => undefined) : undefined;
+    if (official && !control && (!accountId || !dependencies.scope)) {
+      if (request.type === "GET_CACHE_STATS")
+        return {
+          type: "CACHE_STATS",
+          requestId: request.requestId,
+          version: MESSAGE_VERSION,
+          stats: { entries: 0, estimatedBytes: 0, limitBytes: 0 },
+        };
+      return errorResponse(request.requestId, "AUTH_FAILED", undefined, "请登录官方账号");
+    }
+    const runtime = control
+      ? dependencies
+      : ((await dependencies.scope?.(signal, accountId)) ?? dependencies);
+    signal.throwIfAborted();
+    const selected = (tabId: number) =>
+      official ? Promise.resolve(officialProfile) : profileFor(tabId);
+    const failed = (error: unknown) => {
+      const response = errorResponse(request.requestId, errorCode(error));
+      if (official && error instanceof ModelRequestError) {
+        response.error.message = error.message;
+        response.error.retryable = false;
+      }
+      return response;
+    };
     try {
       switch (request.type) {
         case "ANALYZE_CORE": {
-          const profile = await profileFor(request.tabId);
+          const profile = await selected(request.tabId);
           const streamSink =
             (documentId: string, activeProfile: ModelProfile): StreamedComponentSink =>
             (sentenceId, components) => {
               const port = documentPorts.get(documentId);
-              if (port === undefined) return;
+              if (signal.aborted || port === undefined) return;
               const push: CoreStreamPush = {
                 version: MESSAGE_VERSION,
                 type: "CORE_STREAM",
@@ -587,7 +694,7 @@ export function registerServiceWorker(
             };
           if (profile === undefined) {
             // 纯缓存查看:只回命中,未命中句子由 content 侧保持原文;无 key 可脱敏,直接返回。
-            const analyses = await dependencies.analysisService.lookupCore(request.sentences);
+            const analyses = await runtime.analysisService.lookupCore(request.sentences);
             return {
               version: MESSAGE_VERSION,
               requestId: request.requestId,
@@ -602,7 +709,7 @@ export function registerServiceWorker(
             version: MESSAGE_VERSION,
             requestId: request.requestId,
             type: "CORE_RESULT",
-            analyses: (await dependencies.analysisService.lookupCore(request.sentences)).map(
+            analyses: (await runtime.analysisService.lookupCore(request.sentences)).map(
               (analysis) => sanitizeCore(analysis, profile),
             ),
             error: errorResponse(request.requestId, "AUTH_FAILED").error,
@@ -612,7 +719,7 @@ export function registerServiceWorker(
             documentPorts.has(request.documentId) &&
             (await dependencies.configRepository.getStreamRendering());
           try {
-            const outcome = await dependencies.analysisService.analyzeCore(
+            const outcome = await runtime.analysisService.analyzeCore(
               {
                 profile,
                 documentId: request.documentId,
@@ -623,13 +730,13 @@ export function registerServiceWorker(
                   ? { onStreamedComponent: streamSink(request.documentId, profile) }
                   : {}),
               },
-              new AbortController().signal,
+              signal,
             );
             const authenticationFailure = outcome.failures.find(
               ({ error }) => error.code === "AUTH_FAILED",
             );
             if (authenticationFailure !== undefined) {
-              pauseProfile(profile);
+              if (!signal.aborted) pauseProfile(profile);
               return {
                 version: MESSAGE_VERSION,
                 requestId: request.requestId,
@@ -661,16 +768,16 @@ export function registerServiceWorker(
           } catch (error) {
             const code = errorCode(error);
             if (code === "AUTH_FAILED") {
-              pauseProfile(profile);
+              if (!signal.aborted) pauseProfile(profile);
               return cacheWithAuthError();
             }
-            return errorResponse(request.requestId, code);
+            return failed(error);
           }
         }
         case "ANALYZE_DETAIL": {
-          const profile = await profileFor(request.tabId);
+          const profile = await selected(request.tabId);
           if (profile === undefined) {
-            const analysis = await dependencies.analysisService.lookupDetail({
+            const analysis = await runtime.analysisService.lookupDetail({
               sentence: request.sentence,
               focus: request.focus,
             });
@@ -685,7 +792,7 @@ export function registerServiceWorker(
           }
           if (isProfilePaused(profile)) {
             // 暂停期间详解也先查缓存：命中直接返回，未命中才报鉴权失败。
-            const cached = await dependencies.analysisService.lookupDetail({
+            const cached = await runtime.analysisService.lookupDetail({
               sentence: request.sentence,
               focus: request.focus,
             });
@@ -700,7 +807,7 @@ export function registerServiceWorker(
           }
           const detailSink: StreamedStructureSink = (sentenceId, focus, structures) => {
             const port = documentPorts.get(request.documentId);
-            if (port === undefined) return;
+            if (signal.aborted || port === undefined) return;
             const push: DetailStreamPush = {
               version: MESSAGE_VERSION,
               type: "DETAIL_STREAM",
@@ -728,7 +835,7 @@ export function registerServiceWorker(
             documentPorts.has(request.documentId) &&
             (await dependencies.configRepository.getStreamRendering());
           try {
-            const outcome = await dependencies.analysisService.analyzeDetail(
+            const outcome = await runtime.analysisService.analyzeDetail(
               {
                 profile,
                 documentId: request.documentId,
@@ -737,7 +844,7 @@ export function registerServiceWorker(
                 focus: request.focus,
                 ...(detailStreaming ? { onStreamedStructure: detailSink } : {}),
               },
-              new AbortController().signal,
+              signal,
             );
             return {
               version: MESSAGE_VERSION,
@@ -747,7 +854,7 @@ export function registerServiceWorker(
             };
           } catch (error) {
             const code = errorCode(error);
-            if (code === "AUTH_FAILED") pauseProfile(profile);
+            if (code === "AUTH_FAILED" && !signal.aborted) pauseProfile(profile);
             if (code === "INVALID_MODEL_OUTPUT" && error instanceof ModelRequestError) {
               return errorResponse(
                 request.requestId,
@@ -756,7 +863,7 @@ export function registerServiceWorker(
                 redactProfileSecrets(error.message, profile),
               );
             }
-            return errorResponse(request.requestId, code);
+            return failed(error);
           }
         }
         case "TTS_SYNTHESIZE": {
@@ -766,7 +873,8 @@ export function registerServiceWorker(
             return errorResponse(request.requestId, "CONFIG_MISSING");
           }
           try {
-            const audio = await synthesizeSpeech(ttsSource, request.text);
+            signal.throwIfAborted();
+            const audio = await synthesizeSpeech(ttsSource, request.text, signal);
             return {
               version: MESSAGE_VERSION,
               requestId: request.requestId,
@@ -800,13 +908,13 @@ export function registerServiceWorker(
           ) {
             return errorResponse(request.requestId, "MALFORMED_MESSAGE");
           }
-          const profile = await profileFor(request.tabId);
+          const profile = await selected(request.tabId);
           // chat 没有缓存兜底语义:无 profile 即配置缺失,不回落任何本地数据。
           if (profile === undefined) return errorResponse(request.requestId, "CONFIG_MISSING");
           if (isProfilePaused(profile)) return errorResponse(request.requestId, "AUTH_FAILED");
           const chatSink = (text: string): void => {
             const port = documentPorts.get(request.documentId);
-            if (port === undefined) return;
+            if (signal.aborted || port === undefined) return;
             const push: ChatStreamPush = {
               version: MESSAGE_VERSION,
               type: "CHAT_STREAM",
@@ -826,7 +934,7 @@ export function registerServiceWorker(
             documentPorts.has(request.documentId) &&
             (await dependencies.configRepository.getStreamRendering());
           try {
-            const outcome = await dependencies.analysisService.chat(
+            const outcome = await runtime.analysisService.chat(
               {
                 profile,
                 // documentId 原样下发:`${documentId}:chat` 调度命名空间由 service
@@ -838,7 +946,7 @@ export function registerServiceWorker(
                 question,
                 ...(chatStreaming ? { onStreamedText: chatSink } : {}),
               },
-              new AbortController().signal,
+              signal,
             );
             return {
               version: MESSAGE_VERSION,
@@ -849,23 +957,23 @@ export function registerServiceWorker(
             };
           } catch (error) {
             const code = errorCode(error);
-            if (code === "AUTH_FAILED") pauseProfile(profile);
-            return errorResponse(request.requestId, code);
+            if (code === "AUTH_FAILED" && !signal.aborted) pauseProfile(profile);
+            return failed(error);
           }
         }
         case "PREFETCH_SENTENCE_DETAILS": {
-          const profile = await profileFor(request.tabId);
+          const profile = await selected(request.tabId);
           if (profile === undefined) return errorResponse(request.requestId, "CONFIG_MISSING");
           if (isProfilePaused(profile)) return errorResponse(request.requestId, "AUTH_FAILED");
           try {
-            const outcome = await dependencies.analysisService.analyzeSentenceDetails(
+            const outcome = await runtime.analysisService.analyzeSentenceDetails(
               {
                 profile,
                 documentId: request.documentId,
                 sentence: request.sentence,
                 core: request.core,
               },
-              new AbortController().signal,
+              signal,
             );
             return {
               version: MESSAGE_VERSION,
@@ -876,16 +984,16 @@ export function registerServiceWorker(
             };
           } catch (error) {
             const code = errorCode(error);
-            if (code === "AUTH_FAILED") pauseProfile(profile);
-            return errorResponse(request.requestId, code);
+            if (code === "AUTH_FAILED" && !signal.aborted) pauseProfile(profile);
+            return failed(error);
           }
         }
         case "REANALYZE_WITH_FEEDBACK": {
-          const profile = await profileFor(request.tabId);
+          const profile = await selected(request.tabId);
           if (profile === undefined) return errorResponse(request.requestId, "CONFIG_MISSING");
           if (isProfilePaused(profile)) return errorResponse(request.requestId, "AUTH_FAILED");
           try {
-            const outcome = await dependencies.analysisService.reanalyzeWithFeedback(
+            const outcome = await runtime.analysisService.reanalyzeWithFeedback(
               {
                 profile,
                 documentId: request.documentId,
@@ -895,7 +1003,7 @@ export function registerServiceWorker(
                 pageUrl: sender.tab?.url ?? "",
                 sentenceInstanceId: request.sentence.sentenceId,
               },
-              new AbortController().signal,
+              signal,
             );
             return {
               version: MESSAGE_VERSION,
@@ -905,8 +1013,8 @@ export function registerServiceWorker(
             };
           } catch (error) {
             const code = errorCode(error);
-            if (code === "AUTH_FAILED") pauseProfile(profile);
-            return errorResponse(request.requestId, code);
+            if (code === "AUTH_FAILED" && !signal.aborted) pauseProfile(profile);
+            return failed(error);
           }
         }
         case "SWITCH_PROFILE": {
@@ -937,19 +1045,23 @@ export function registerServiceWorker(
           if (!trustedExtensionUi) return errorResponse(request.requestId, "UNSUPPORTED_PAGE");
           const previous = activeTabs.get(request.tabId);
           const documentId =
-            trustedExtensionUi && previous !== undefined ? previous.documentId : request.documentId;
+            trustedExtensionUi && previous !== undefined
+              ? previous.documentId
+              : freshId(request.tabId, official, request.documentId);
           if (previous !== undefined && previous.documentId !== documentId) {
             dependencies.scheduler.cancelDocument(previous.documentId);
           }
           await inject(request.tabId);
-          const profile = await dependencies.configRepository.getActiveProfile();
+          const profile = await activeProfile();
           const prefetchDetail =
             profile !== undefined && (await dependencies.configRepository.getPrefetchDetail());
           const status = emptyStatus("running", profile?.id);
+          signal.throwIfAborted();
           activeTabs.set(request.tabId, { documentId, status });
           persistActiveTabs();
           const ttsEnabled =
-            (await dependencies.configRepository.loadTtsSource())?.enabled === true;
+            !official && (await dependencies.configRepository.loadTtsSource())?.enabled === true;
+          signal.throwIfAborted();
           await sendPageCommand(request.tabId, documentId, {
             type: "START_SESSION",
             ...(prefetchDetail ? { prefetchDetail: true } : {}),
@@ -967,12 +1079,14 @@ export function registerServiceWorker(
           if (!trustedExtensionUi) return errorResponse(request.requestId, "UNSUPPORTED_PAGE");
           await inject(request.tabId);
           const previous = activeTabs.get(request.tabId);
-          const documentId = previous?.documentId ?? request.documentId;
+          const documentId =
+            previous?.documentId ?? freshId(request.tabId, official, request.documentId);
           await chromeApi.tabs.sendMessage(request.tabId, { ...request, documentId });
           const status = {
             ...(previous?.status ?? emptyStatus("stopped")),
             state: request.type === "PAUSE_SESSION" ? "paused" : "stopped",
           } satisfies SessionStatus;
+          signal.throwIfAborted();
           activeTabs.set(request.tabId, { documentId, status });
           persistActiveTabs();
           if (request.type === "STOP_SESSION") dependencies.scheduler.cancelDocument(documentId);
@@ -1007,9 +1121,10 @@ export function registerServiceWorker(
           // 扩展页面只会送来占位 documentId(popup-tab-N):照它下发,页面就按这个 id 再建
           // 一个 controller——同一个标签页两套会话,卡片与上游调用都翻倍,而它的状态中继
           // 还会因为与 activeTabs 里的 documentId 不符被判 REQUEST_CANCELLED。
-          const documentId = previous?.documentId ?? request.documentId;
+          const documentId =
+            previous?.documentId ?? freshId(request.tabId, official, request.documentId);
           await inject(request.tabId);
-          const profile = await dependencies.configRepository.getActiveProfile();
+          const profile = await activeProfile();
           // 这两个手势在会话未启动时由页面侧自行轻量冷启动,所以「停止」要翻成「进行中」;
           // 已在跑 / 已暂停的原样保留——清零会抹掉真实计数,还会把暂停谎报成进行中。
           // 不落这一笔,SW 眼里这个标签页始终是停止:弹窗回落成「开始学习」,
@@ -1018,6 +1133,7 @@ export function registerServiceWorker(
             previous === undefined || previous.status.state === "stopped"
               ? emptyStatus("running", profile?.id)
               : previous.status;
+          signal.throwIfAborted();
           activeTabs.set(request.tabId, { documentId, status });
           persistActiveTabs();
           await chromeApi.tabs.sendMessage(request.tabId, { ...request, documentId });
@@ -1058,10 +1174,7 @@ export function registerServiceWorker(
           // 成功即解除暂停，用户修好服务端后无需重载扩展即可恢复解析。
           const startedAt = Date.now();
           try {
-            const jsonSchemaSupport = await dependencies.profileProbe(
-              profile,
-              new AbortController().signal,
-            );
+            const jsonSchemaSupport = await dependencies.profileProbe(profile, signal);
             resumeProfile(profile);
             return {
               version: MESSAGE_VERSION,
@@ -1074,7 +1187,7 @@ export function registerServiceWorker(
             };
           } catch (error) {
             const code = errorCode(error);
-            if (code === "AUTH_FAILED") pauseProfile(profile);
+            if (code === "AUTH_FAILED" && !signal.aborted) pauseProfile(profile);
             // Surface the provider's status and message so the options page
             // can show an actionable failure instead of a generic one.
             const providerDetails =
@@ -1098,7 +1211,7 @@ export function registerServiceWorker(
           }
         }
         case "EXPLAIN_DIAGNOSIS": {
-          const profile = await profileFor(request.tabId);
+          const profile = await selected(request.tabId);
           // 错误嵌在 modelError 里而不是整包 ERROR:本地采集的诊断证据始终可用,
           // 模型解释只是渐进增强(spec D4)。
           const base = {
@@ -1117,9 +1230,9 @@ export function registerServiceWorker(
             return { ...base, modelError: errorResponse(request.requestId, "AUTH_FAILED").error };
           }
           try {
-            const model = await dependencies.analysisService.explainDiagnosis(
+            const model = await runtime.analysisService.explainDiagnosis(
               { profile, documentId: request.documentId, diagnosis: request.diagnosis },
-              new AbortController().signal,
+              signal,
             );
             return {
               ...base,
@@ -1132,7 +1245,7 @@ export function registerServiceWorker(
             // NETWORK_ERROR,违反 spec D4「不符就丢 modelError: INVALID_MODEL_OUTPUT」。
             const code =
               error instanceof ModelRequestError ? errorCode(error) : "INVALID_MODEL_OUTPUT";
-            if (code === "AUTH_FAILED") pauseProfile(profile);
+            if (code === "AUTH_FAILED" && !signal.aborted) pauseProfile(profile);
             return { ...base, modelError: errorResponse(request.requestId, code).error };
           }
         }
@@ -1145,10 +1258,10 @@ export function registerServiceWorker(
             version: MESSAGE_VERSION,
             requestId: request.requestId,
             type: "CACHE_STATS",
-            stats: await dependencies.cache.stats(),
+            stats: await runtime.cache.stats(),
           };
         case "CLEAR_CACHE":
-          await dependencies.cache.clear();
+          await runtime.cache.clear();
           return {
             version: MESSAGE_VERSION,
             requestId: request.requestId,
@@ -1202,11 +1315,16 @@ export function registerServiceWorker(
     const tabId = tab.id;
     void (async () => {
       await hydrated;
-      const documentId = activeTabs.get(tabId)?.documentId ?? generatedDocumentId(tabId);
+      const current = generation;
+      if (switching) return;
       await inject(tabId);
-      const profile = await dependencies.configRepository.getActiveProfile();
+      const profile = await activeProfile();
+      if (current !== generation) return;
+      const documentId =
+        activeTabs.get(tabId)?.documentId ?? freshId(tabId, profile === officialProfile);
       const prefetchDetail =
         profile !== undefined && (await dependencies.configRepository.getPrefetchDetail());
+      if (current !== generation) return;
       activeTabs.set(tabId, {
         documentId,
         status: emptyStatus("running", profile?.id),
@@ -1225,9 +1343,13 @@ export function registerServiceWorker(
     if (tabId === undefined) return;
     void (async () => {
       await hydrated;
-      const documentId = activeTabs.get(tabId)?.documentId ?? generatedDocumentId(tabId);
+      const current = generation;
+      if (switching) return;
       await inject(tabId);
-      const profile = await dependencies.configRepository.getActiveProfile();
+      const profile = await activeProfile();
+      if (current !== generation) return;
+      const documentId =
+        activeTabs.get(tabId)?.documentId ?? freshId(tabId, profile === officialProfile);
       activeTabs.set(tabId, {
         documentId,
         status: emptyStatus("running", profile?.id),
@@ -1245,9 +1367,13 @@ export function registerServiceWorker(
     if (info.menuItemId === SELECTION_MENU_ID) {
       void (async () => {
         await hydrated;
-        const documentId = activeTabs.get(tabId)?.documentId ?? generatedDocumentId(tabId);
+        const current = generation;
+        if (switching) return;
         await inject(tabId);
-        const profile = await dependencies.configRepository.getActiveProfile();
+        const profile = await activeProfile();
+        if (current !== generation) return;
+        const documentId =
+          activeTabs.get(tabId)?.documentId ?? freshId(tabId, profile === officialProfile);
         activeTabs.set(tabId, {
           documentId,
           status: emptyStatus("running", profile?.id),
@@ -1307,7 +1433,13 @@ export function registerServiceWorker(
       if (isStatusRelay(value)) {
         const tabId = value.tabId ?? sender.tab?.id;
         const documentId = relayDocumentId(value);
-        if (tabId === undefined || sender.tab?.id !== tabId || documentId === undefined) {
+        if (
+          tabId === undefined ||
+          sender.tab?.id !== tabId ||
+          documentId === undefined ||
+          retired.has(documentId) ||
+          switching
+        ) {
           return errorResponse(value.requestId, "UNSUPPORTED_PAGE");
         }
         const active = activeTabs.get(tabId);
@@ -1326,7 +1458,14 @@ export function registerServiceWorker(
       if (!isRequestMessage(value)) {
         return errorResponse(requestIdOf(value), "MALFORMED_MESSAGE");
       }
-      return route(value, sender);
+      const current = generation;
+      if ("documentId" in value && retired.has(value.documentId) && sender.tab)
+        return errorResponse(value.requestId, "REQUEST_CANCELLED");
+      const response = await route(value, sender);
+      return current !== generation &&
+        !(value.type === "OFFICIAL_ACCOUNT" && !["partition", "status"].includes(value.action))
+        ? errorResponse(value.requestId, "REQUEST_CANCELLED")
+        : response;
       // 返回 true 后必须回包，否则发送方会报 "message channel closed"；
       // route 内部已兜底，这里再兜一层防御意外拒绝。
     })().then(sendResponse, () => sendResponse(errorResponse(requestIdOf(value), "NETWORK_ERROR")));
@@ -1338,6 +1477,10 @@ export function registerServiceWorker(
     if (tabId === undefined || !port.name.startsWith("syntax-learning:")) return;
     const documentId = port.name.slice("syntax-learning:".length);
     if (documentId.length === 0) return;
+    if (retired.has(documentId) || switching) {
+      notifyPageStopped(tabId, documentId);
+      return;
+    }
     // 挂端口与断开监听必须同步做完:await 之后再挂会漏掉这中间发生的断开事件。
     documentPorts.set(documentId, port);
     port.onDisconnect.addListener(() => {
@@ -1366,6 +1509,10 @@ export function registerServiceWorker(
       await hydrated;
       // 这条记录归谁不由端口说了算:已有记录(不论 documentId 是否相同)一律照旧,
       // 状态由 SESSION_STATUS 中继与各启动路径维护。
+      if (retired.has(documentId)) {
+        notifyPageStopped(tabId, documentId);
+        return;
+      }
       if (activeTabs.get(tabId) !== undefined) return;
       activeTabs.set(tabId, { documentId, status: emptyStatus("stopped") });
       persistActiveTabs();
@@ -1433,11 +1580,17 @@ export function createProfileCapabilityWriters(configRepository: ProfileCapabili
   };
 }
 
-async function createDefaultRuntime(): Promise<
+async function createDefaultRuntime(
+  generation?: AbortSignal,
+  accountId?: string,
+  official?: OfficialClient,
+): Promise<
   Pick<ServiceWorkerDependencies, "analysisService" | "scheduler" | "cache" | "profileProbe">
 > {
   const configRepository = new ConfigRepository();
   const cache = await AnalysisCache.open({
+    accountId,
+    signal: generation,
     limitBytes: await configRepository.getCacheLimitBytes(),
   });
   const adapter = new OpenAiCompatibleAdapter(createProfileCapabilityWriters(configRepository));
@@ -1445,7 +1598,7 @@ async function createDefaultRuntime(): Promise<
   return {
     cache,
     scheduler,
-    analysisService: new CachedAnalysisService({ cache, adapter, scheduler }),
+    analysisService: new CachedAnalysisService({ cache, adapter, scheduler, official, generation }),
     profileProbe: (profile, signal) => adapter.probeJsonCapability(profile, signal),
   };
 }
@@ -1455,8 +1608,20 @@ function defaultDependencies(): ServiceWorkerDependencies {
   let runtime: ReturnType<typeof createDefaultRuntime> | undefined;
   const getRuntime = () => (runtime ??= createDefaultRuntime());
   const build = officialBuild(chrome.runtime.id);
+  const officialAuth = build ? new OfficialAuth(configRepository, build) : undefined;
+  let owner: AbortSignal | undefined, partition: string | undefined;
   return {
-    officialAuth: build ? new OfficialAuth(configRepository, build) : undefined,
+    officialAuth,
+    scope(signal, accountId) {
+      signal.throwIfAborted();
+      if (owner !== signal || partition !== accountId) {
+        owner = signal;
+        partition = accountId;
+        const client = accountId ? new OfficialClient(build!.origin, officialAuth!) : undefined;
+        runtime = createDefaultRuntime(signal, accountId, client);
+      }
+      return getRuntime();
+    },
     configRepository,
     analysisService: {
       analyzeCore: async (...arguments_) =>

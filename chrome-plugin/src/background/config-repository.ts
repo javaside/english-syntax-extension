@@ -258,11 +258,15 @@ export class ConfigRepository {
 
   /** 「预载成分详解」全局开关;非 true 的任何存量值一律按 false。 */
   async getPrefetchDetail(): Promise<boolean> {
-    return (await this.storage.get(PREFETCH_DETAIL_KEY))[PREFETCH_DETAIL_KEY] === true;
+    const key =
+      (await this.serviceMode()) === "official" ? "officialPrefetch.v1" : PREFETCH_DETAIL_KEY;
+    return (await this.storage.get(key))[key] === true;
   }
 
   async setPrefetchDetail(enabled: boolean): Promise<void> {
-    await this.storage.set({ [PREFETCH_DETAIL_KEY]: enabled === true });
+    const key =
+      (await this.serviceMode()) === "official" ? "officialPrefetch.v1" : PREFETCH_DETAIL_KEY;
+    await this.storage.set({ [key]: enabled === true });
   }
 
   /** 「流式渲染」开关;默认开,只有显式存过 false 才关(provider 异常时的退路)。 */

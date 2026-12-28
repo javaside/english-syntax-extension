@@ -2,9 +2,13 @@
 
 ## Chrome 官方授权（构建默认关闭）
 
-`OFFICIAL_ACCOUNT` 只允许扩展自身顶层 `src/options/options.html`，四键 version/requestId/type/action，动作 status/login/logout/logoutClear/custom/official。禁止传授权码、地址或令牌。`OFFICIAL_STATUS` 仅含模式、登录态、可选账号 UUID、剩余积分与重置时间、撤权失败提示标志。本地清除失败回 `ERROR/AUTH_FAILED`，不再查状态；只有本地已清而远端撤权失败才标 `revokeFailed`。content 入站与回包均拒绝。`serviceMode.v1` 独立于 profile，缺省 custom；`officialGrant.v1` 仅 SW 读写（受限 local，绑定源、账号和轮换刷新凭据，退出置空）。
+`OFFICIAL_ACCOUNT` 只允许扩展自身顶层 `src/options/options.html`，四键 version/requestId/type/action，动作 status/login/logout/logoutClear/custom/official/partition。partition 不联网，只返回模式、登录态、当前分区账号及 SW 随机 generation，导入导出前后核对；官方文件带 officialAccount，不自动迁移。`officialPrefetch.v1` 独立默认关。禁止传授权码、地址或令牌。`OFFICIAL_STATUS` 仅含模式、登录态、可选账号 UUID、剩余积分与重置时间、撤权失败提示标志。本地清除失败回 `ERROR/AUTH_FAILED`，不再查状态；只有本地已清而远端撤权失败才标 `revokeFailed`。content 入站与回包均拒绝。`serviceMode.v1` 独立于 profile，缺省 custom；`officialGrant.v1` 仅 SW 读写（受限 local，绑定源、账号和轮换刷新凭据，退出置空）。
 
-## 官方任务 v1（契约冻结，尚未开放派发）
+`learningGeneration` 在 session 层通知选项页中止传输（避免订阅携带刷新凭据的 local 事件）；`retiredLearningDocuments` 在 session 层记录切换时作废的文档，防止旧端口重连。退出可清当前官方账号库；本地清除失败也必须提示网页撤权，内存封锁不跨 SW 重启。
+
+## 官方任务 v1（生产默认关闭）
+
+Java Gateway.Event 的序号字段为 `seq`（0 起），done.data 为空对象。Chrome 亦接受向量的 `sequence`，只拼 delta，不重复追加 done。
 
 `POST /api/v1/ai/{task}`，`Authorization: Bearer …`、`Idempotency-Key: UUID`，JSON 严格为 `{contract:1,templateVersion,payload}`。`Job.parse(client, route, 原始请求体)` 的 client 从认证设备取，非请求字段。大小上限 262144 UTF-8 字节，树深 ≤16、每容器 ≤1024 项；拒绝重复键、额外字段、隐式类型转换、显式 null 和版本错配。长度按 UTF-16。具体字段、示例头、SSE 及错误见 `shared-fixtures/official-ai-v1.json`。
 

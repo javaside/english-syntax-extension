@@ -209,6 +209,7 @@ export function cloudSpeakerFor(
 ): (hooks: import("./speech").SpeakerHooks) => import("./speech").Speaker | null {
   if (cloudSpeakerSingleton === null) {
     const synth = async (text: string): Promise<import("./speech").CloudSynthesisResult> => {
+      if (documentId.startsWith("official:")) return { error: "官方模式不支持云朗读" };
       const response = (await controller.transport.send({
         version: 1,
         requestId: `tts:${crypto.randomUUID()}`,
@@ -379,6 +380,12 @@ export class ChromeRuntimeTransport implements RuntimeTransport {
       // Service Worker 被回收或消息通道未回包即关闭（"listener indicated an
       // asynchronous response…"）：转成可重试错误走既有失败/重试路径，
       // 而不是让拒绝沿调用链冒成页面里的未捕获异常。
+      if (this.documentId.startsWith("official:"))
+        return errorResponse(message.requestId, {
+          code: "NETWORK_ERROR",
+          message: "官方请求中断，可能已扣费，请确认余额后手动重试",
+          retryable: false,
+        });
       return channelError(message.requestId);
     }
     if (!isRuntimeResponse(response, message.requestId)) {
@@ -562,6 +569,8 @@ export class ContentScriptRouter {
           return statusResponse(request.requestId, controller.status);
         case "STOP_SESSION":
           controller.stop();
+          // The cloud synth closure captures the old document and its transport.
+          cloudSpeakerSingleton = null;
           this.controllers.delete(request.documentId);
           return statusResponse(request.requestId, controller.status);
         case "GET_SESSION_STATUS":

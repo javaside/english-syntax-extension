@@ -7,6 +7,7 @@ export const CACHE_FILE_FORMAT_VERSION = 1;
 export const IMPORTED_PROFILE_ID = "imported";
 
 export interface CacheTransferPort {
+  readonly accountId?: string;
   exportEntries(storeName: TransferStoreName): Promise<TransferEntry[]>;
   importEntries(
     storeName: TransferStoreName,
@@ -16,6 +17,7 @@ export interface CacheTransferPort {
 }
 
 export interface CacheExportFile {
+  officialAccount?: string;
   format: typeof CACHE_FILE_FORMAT;
   formatVersion: typeof CACHE_FILE_FORMAT_VERSION;
   schemaVersion: number;
@@ -50,6 +52,7 @@ export async function exportCacheFile(
   now: () => Date = () => new Date(),
 ): Promise<CacheExportFile> {
   return {
+    ...(cache.accountId ? { officialAccount: cache.accountId } : {}),
     format: CACHE_FILE_FORMAT,
     formatVersion: CACHE_FILE_FORMAT_VERSION,
     schemaVersion: CORE_SCHEMA_VERSION,
@@ -71,6 +74,7 @@ export async function importCacheFile(
   }
   if (
     !isRecord(parsed) ||
+    parsed.officialAccount !== cache.accountId ||
     parsed.format !== CACHE_FILE_FORMAT ||
     parsed.formatVersion !== CACHE_FILE_FORMAT_VERSION ||
     !Array.isArray(parsed.core) ||

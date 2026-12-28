@@ -18,6 +18,8 @@ export interface CacheRecord<T> {
 }
 
 export interface AnalysisCacheOptions {
+  accountId?: string;
+  signal?: AbortSignal;
   limitBytes?: number;
   now?: () => number;
 }
@@ -102,7 +104,7 @@ function requestResult<T>(request: IDBRequest): Promise<T> {
 }
 
 function transactionDone(transaction: IDBTransaction): Promise<void> {
-  return new Promise((resolve, reject) => {
+  const done = new Promise<void>((resolve, reject) => {
     transaction.addEventListener("complete", () => resolve(), { once: true });
     transaction.addEventListener(
       "abort",
@@ -115,15 +117,21 @@ function transactionDone(transaction: IDBTransaction): Promise<void> {
       { once: true },
     );
   });
+  // A generation abort can reject an individual request before its caller awaits done.
+  void done.catch(() => undefined);
+  return done;
 }
 
 function estimateBytes(value: unknown): number {
   return new TextEncoder().encode(JSON.stringify(value)).byteLength + 256;
 }
 
-function openDatabase(): Promise<IDBDatabase> {
+function openDatabase(accountId?: string): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DATABASE_NAME, DATABASE_VERSION);
+    const request = indexedDB.open(
+      accountId === undefined ? DATABASE_NAME : `${DATABASE_NAME}:official:${accountId}`,
+      DATABASE_VERSION,
+    );
     request.addEventListener(
       "upgradeneeded",
       () => {
@@ -162,14 +170,42 @@ export class AnalysisCache {
     private readonly database: IDBDatabase,
     private readonly limitBytes: number,
     private readonly now: () => number,
+    readonly accountId?: string,
+    private signal?: AbortSignal,
   ) {}
+  private transaction(stores: string | readonly string[], mode: IDBTransactionMode) {
+    this.signal?.throwIfAborted();
+    const tx = this.database.transaction(stores, mode);
+    const abort = () => {
+      try {
+        tx.abort();
+      } catch {
+        /* already committed */
+      }
+    };
+    this.signal?.addEventListener("abort", abort);
+    const release = () => this.signal?.removeEventListener("abort", abort);
+    tx.addEventListener("complete", release);
+    tx.addEventListener("abort", release);
+    return tx;
+  }
 
   static async open(options: AnalysisCacheOptions = {}): Promise<AnalysisCache> {
     const limitBytes = options.limitBytes ?? DEFAULT_LIMIT_BYTES;
     if (!Number.isSafeInteger(limitBytes) || limitBytes < 0) {
       throw new Error("Cache byte limit must be a non-negative safe integer");
     }
-    return new AnalysisCache(await openDatabase(), limitBytes, options.now ?? Date.now);
+    const db = await openDatabase(options.accountId);
+    if (options.signal?.aborted) db.close();
+    options.signal?.throwIfAborted();
+    options.signal?.addEventListener("abort", () => db.close(), { once: true });
+    return new AnalysisCache(
+      db,
+      limitBytes,
+      options.now ?? Date.now,
+      options.accountId,
+      options.signal,
+    );
   }
 
   getCore<T>(key: string): Promise<T | undefined> {
@@ -197,7 +233,7 @@ export class AnalysisCache {
   }
 
   async exportEntries(storeName: TransferStoreName): Promise<TransferEntry[]> {
-    const transaction = this.database.transaction(storeName, "readonly");
+    const transaction = this.transaction(storeName, "readonly");
     const done = transactionDone(transaction);
     const records = await requestResult<CacheRecord<unknown>[]>(
       transaction.objectStore(storeName).getAll(),
@@ -212,7 +248,7 @@ export class AnalysisCache {
     entries: readonly TransferEntry[],
     profileId: string,
   ): Promise<ImportOutcome> {
-    const transaction = this.database.transaction(storeName, "readwrite");
+    const transaction = this.transaction(storeName, "readwrite");
     const done = transactionDone(transaction);
     const store = transaction.objectStore(storeName);
     let added = 0;
@@ -237,7 +273,7 @@ export class AnalysisCache {
   }
 
   async stats(): Promise<CacheStats> {
-    const transaction = this.database.transaction(STORE_NAMES, "readonly");
+    const transaction = this.transaction(STORE_NAMES, "readonly");
     const done = transactionDone(transaction);
     const records = await Promise.all(
       STORE_NAMES.map((storeName) =>
@@ -253,7 +289,7 @@ export class AnalysisCache {
   }
 
   async clear(): Promise<void> {
-    const transaction = this.database.transaction(STORE_NAMES, "readwrite");
+    const transaction = this.transaction(STORE_NAMES, "readwrite");
     const done = transactionDone(transaction);
     for (const storeName of STORE_NAMES) {
       transaction.objectStore(storeName).clear();
@@ -262,7 +298,7 @@ export class AnalysisCache {
   }
 
   async enforceLimit(): Promise<void> {
-    const transaction = this.database.transaction(STORE_NAMES, "readwrite");
+    const transaction = this.transaction(STORE_NAMES, "readwrite");
     const done = transactionDone(transaction);
     const recordsByStore = await Promise.all(
       STORE_NAMES.map(async (storeName) => ({
@@ -289,7 +325,7 @@ export class AnalysisCache {
   }
 
   private async get<T>(storeName: StoreName, key: string): Promise<T | undefined> {
-    const transaction = this.database.transaction(storeName, "readwrite");
+    const transaction = this.transaction(storeName, "readwrite");
     const done = transactionDone(transaction);
     const store = transaction.objectStore(storeName);
     const record = await requestResult<CacheRecord<T> | undefined>(store.get(key));
@@ -311,7 +347,7 @@ export class AnalysisCache {
       lastAccessedAt: timestamp,
       estimatedBytes: estimateBytes(value),
     };
-    const transaction = this.database.transaction(storeName, "readwrite");
+    const transaction = this.transaction(storeName, "readwrite");
     const done = transactionDone(transaction);
     transaction.objectStore(storeName).put(record);
     await done;

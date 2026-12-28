@@ -202,8 +202,23 @@ export async function createPopupPage(
 export function runtimeDependencies(): PopupDependencies {
   const repository = new ConfigRepository();
   return {
-    listProfiles: () => repository.listPublicProfiles(),
-    getActiveProfileId: () => repository.getActiveProfileId(),
+    listProfiles: async () =>
+      (await repository.serviceMode()) === "official"
+        ? [
+            {
+              id: "official",
+              name: "官方服务",
+              model: "共享积分",
+              baseUrl: "",
+              timeoutMs: 60000,
+              jsonSchemaSupport: "unknown",
+            },
+          ]
+        : repository.listPublicProfiles(),
+    getActiveProfileId: async () =>
+      (await repository.serviceMode()) === "official"
+        ? "official"
+        : repository.getActiveProfileId(),
     getActiveTab: async () => {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
       return { id: tab?.id, url: tab?.url };
