@@ -125,7 +125,7 @@ class PreviewSessionManagerService {
     dev.codetui.englishsyntax.session.PreviewSessionManager(
       scope = scope,
       analysis = null,
-      binding = { kotlinx.coroutines.runBlocking(Dispatchers.IO) { service<AnalysisServiceService>().routes.binding() } },
+      binding = { service<AnalysisServiceService>().routes.binding() },
       profileProvider = { repository.active() },
       pauseRegistry = pauseRegistry,
     ).also { repository.officialAuth?.onInvalidate = it::invalidateSessions }

@@ -1,5 +1,7 @@
 # 构建、测试与发布
 
+`OfficialSessionTest` 用回环 SSE 分片回显轮换前后令牌，检查逐次回调；用挂起探针验证绑定尚未完成时 EDT 已返回，解锁后才在 EDT 启动预览。
+
 `OfficialSessionTest` 使用临时 SQLite、回环 HTTP 假网关和 `official-ai-v1.json` IDEA 向量，覆盖任务、换代与缓存。Gradle 2025.1 基线门禁不等于 2025.1 或 2026 GUI 沙箱验收。
 
 IDEA `OfficialAuthTest` 使用真实 IPv4 回环套接字、注入的浏览器和假授权传输，不访问官网或真实 PasswordSafe。`SecretIsolationTest` 同时拒绝页面夹带 OAuth 字段。`OFFICIAL_ORIGIN` 保持 null，授权单测不代表真实浏览器、系统密码库或供应商联调已验收。

@@ -1,5 +1,7 @@
 # 后台模型链路
 
+IDEA 整篇启动和悬停解析在 IO 协程读取 PasswordSafe、绑定 `ServiceRoutes`，回到 EDT 核对代次与面板存活后才接线，不同步等待。官方 SSE 只暂存可能匹配当前或刚被拒令牌前缀的最长后缀，正常终态校验后补发，命中回显或中断则丢弃暂存。
+
 IDEA 按预览绑定 `ServiceRoutes`，官方在创建 prompt 前走结构化任务，不用自配凭据、能力降级或模型重试。core 每批至多 6 句，原文回执驱动最多两轮修复；纠正最多一轮；详解只作本地结构修正，追问无修复。SSE 静默 60 秒中止；仅 401 且 dispatched=false 同键刷新一次。自配保留 analysis-cache.sqlite，官方按账号 UUID 分库，分区内键不变，命中重绑临时句 ID 后重验。导出带 officialAccount（自配省略），导入拒绝跨区；缓存发布与模式切换在同一把锁下核对代次，退出可选清库。
 
 IDEA 宿主授权层（默认关闭）独立于自配连接。`ProfileRepository.officialSelected()` 独立于授权实例与源读取选择，供分流使用；官方实例缺失不能视为选择自配。`OfficialAuth.access(rejected)` 仅在被拒值仍为当前值时舍弃内存令牌，串行轮换前先消费旧凭据；退出清除失败时当前实例封锁刷新并提示网页撤权，封锁不跨 IDE 重启。自配头名重新派生 PasswordSafe 字段，不能通过导入配置指向官方凭据。

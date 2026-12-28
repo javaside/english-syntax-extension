@@ -32,13 +32,13 @@ object PreviewSessionConnector {
    * Start Action 的完整接线：注册消息分发器 + 启动会话 + 触发首轮扫描。
    * 顺序不可拆——会话初始为 STOPPED，先于 start 到达的 VISIBLE_BLOCKS 会被丢弃。
    */
-  fun start(panel: EnglishSyntaxPreviewPanel, manager: PreviewSessionManager) {
-    val session = connect(panel, manager)
-    synchronized(manager) {
-      if (manager.session(panel.previewId) !== session) return
+  fun start(panel: EnglishSyntaxPreviewPanel, manager: PreviewSessionManager,
+            failed: () -> Unit = {}, started: () -> Unit = {}) {
+    connect(panel, manager, failed) { session ->
       panel.autoScan = true
       manager.setActive(panel.previewId)
       session.start()
+      started()
     }
   }
 
@@ -49,15 +49,24 @@ object PreviewSessionConnector {
    * **不碰 [EnglishSyntaxPreviewPanel.autoScan]**——保持手动模式，除非已有整篇会话把它置过 true。
    * 会话是否已启动也不用管：[PreviewSession.parseExplicitBlock] 会在 STOPPED 时轻量启动。
    */
-  fun parseHovered(panel: EnglishSyntaxPreviewPanel, manager: PreviewSessionManager) {
-    connect(panel, manager)
-    panel.requestParseHoveredBlock()
-    LOGGER.info("parseHovered: requested for previewId=${panel.previewId}")
+  fun parseHovered(panel: EnglishSyntaxPreviewPanel, manager: PreviewSessionManager, failed: () -> Unit = {}) {
+    connect(panel, manager, failed) {
+      panel.requestParseHoveredBlock()
+      LOGGER.info("parseHovered: requested for previewId=${panel.previewId}")
+    }
   }
 
-  fun connect(panel: EnglishSyntaxPreviewPanel, manager: PreviewSessionManager): PreviewSession {
+  fun connect(panel: EnglishSyntaxPreviewPanel, manager: PreviewSessionManager,
+              failed: () -> Unit = {}, connected: (PreviewSession) -> Unit = {}) {
+    manager.withBinding({ route ->
+      if (!panel.isDisposed()) connected(wire(panel, manager, route))
+    }, { if (!panel.isDisposed()) failed() })
+  }
+
+  private fun wire(panel: EnglishSyntaxPreviewPanel, manager: PreviewSessionManager,
+                   route: PreviewSessionManager.Binding?): PreviewSession {
     val sender = HostSender { json -> panel.send(json) }
-    val session = manager.obtain(panel.previewId, sender) { panel.requestScan() }
+    val session = manager.obtainBound(panel.previewId, sender, route) { panel.requestScan() }
     manager.attachReset(panel.previewId, session, panel::resetService)
     if (session.generation < panel.generation) session.onGenerationChanged(panel.generation)
     panel.onGenerationChanged = { generation -> manager.onGenerationChanged(panel.previewId, generation) }

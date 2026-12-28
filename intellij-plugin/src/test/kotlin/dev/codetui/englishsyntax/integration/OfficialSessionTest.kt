@@ -83,6 +83,55 @@ class OfficialSessionTest {
     assertEquals(13, calls.size); assertEquals(1, rotations)
   }
 
+  @Test fun splitEchoNeverReleasesPrefixToChat() = runBlocking {
+    fun stream(vararg parts: String) = parts.mapIndexed { index, part ->
+      "data: {\"requestId\":\"$id\",\"seq\":$index,\"type\":\"delta\",\"data\":{\"content\":\"$part\"}}\n\n"
+    }.joinToString("") + "data: {\"requestId\":\"$id\",\"seq\":${parts.size},\"type\":\"done\",\"data\":{}}\n\n"
+    val job = Job("chat", buildJsonObject {})
+    val seen = mutableListOf<String>()
+    replies.add(401 to """{"dispatched":false}""")
+    for (suffix in listOf("0", "1")) {
+      replies.add(200 to stream("安全ac", "cess", suffix))
+      assertFailsWith<ExtensionFailure> { client.execute(job) { seen.add(it) } }
+      assertEquals(listOf("安全"), seen)
+      seen.clear()
+    }
+    replies.add(200 to stream("安全ac", "tionac"))
+    assertEquals("安全actionac", client.execute(job) { seen.add(it) }.text)
+    assertEquals("安全actionac", seen.joinToString(""))
+  }
+
+  @Test fun bindingDoesNotRunOnEdt() = runBlocking {
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val observed = CompletableDeferred<Boolean>()
+    val allowBinding = CompletableDeferred<Unit>()
+    val started = CompletableDeferred<Boolean>()
+    val service = AnalysisService(OpenAiCompatibleClient(), partitions.open(id), scheduler, official = client)
+    val manager = PreviewSessionManager(scope, null, { null }, binding = {
+      observed.complete(javax.swing.SwingUtilities.isEventDispatchThread())
+      withTimeout(5000) { allowBinding.await() }
+      PreviewSessionManager.Binding(service, true) { true }
+    })
+    val panel = dev.codetui.englishsyntax.markdown.EnglishSyntaxPreviewPanel(transportOverride = dev.codetui.englishsyntax.markdown.HostMessageTransport {})
+    try {
+      val returned = CompletableDeferred<Unit>()
+      javax.swing.SwingUtilities.invokeLater {
+        PreviewSessionConnector.start(panel, manager) { started.complete(javax.swing.SwingUtilities.isEventDispatchThread()) }
+        returned.complete(Unit)
+      }
+      withTimeout(3000) {
+        assertFalse(observed.await())
+        returned.await()
+        assertNull(manager.session(panel.previewId))
+        allowBinding.complete(Unit)
+        assertTrue(started.await())
+      }
+    } finally {
+      manager.invalidateSessions()
+      scope.cancel()
+    }
+  }
+
   @Test fun echoedAccessNeverReachesCallbacksOrCache() = runBlocking {
     val service = AnalysisService(OpenAiCompatibleClient(), partitions.open(id), scheduler, official = client)
     val seen = mutableListOf<String>()
@@ -191,7 +240,7 @@ class OfficialSessionTest {
       OfficialClient(origin, { "access0" }, current)
     }
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    val manager = PreviewSessionManager(scope,null,{ null },binding = { runBlocking { routes.binding() } })
+    val manager = PreviewSessionManager(scope,null,{ null },binding = routes::binding)
     auth.onInvalidate = manager::invalidateSessions
     val ready = CompletableDeferred<Unit>()
     val scripts = CopyOnWriteArrayList<String>()
@@ -199,7 +248,9 @@ class OfficialSessionTest {
       scripts.add(it)
       if ("CORE_RESULT" in it) ready.complete(Unit)
     })
-    PreviewSessionConnector.start(panel,manager)
+    val started = CompletableDeferred<Unit>()
+    PreviewSessionConnector.start(panel,manager) { started.complete(Unit) }
+    withTimeout(3000) { started.await() }
     manager.refreshProfile()
     assertSame(officialProfile,manager.session(panel.previewId)?.currentProfile)
     val page = """{"version":1,"type":"PARSE_BLOCK","previewId":"${panel.previewId}","generation":0,"blockId":"b","text":"Go!"}"""
@@ -214,7 +265,9 @@ class OfficialSessionTest {
     assertTrue(scripts.any { "RESTORE_ALL" in it })
     assertContains(scripts.last(),", false);")
     assertFalse(scripts.toString().contains("access0"))
-    PreviewSessionConnector.connect(panel,manager)
+    val connected = CompletableDeferred<Unit>()
+    PreviewSessionConnector.connect(panel,manager) { connected.complete(Unit) }
+    withTimeout(3000) { connected.await() }
     panel.onPageMessage(page)
     assertTrue(manager.session(panel.previewId)!!.sentences.isEmpty())
     var published = false

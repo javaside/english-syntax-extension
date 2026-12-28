@@ -98,12 +98,21 @@ class OfficialClient internal constructor(
         val result = exchange(request, rejected == null) { part ->
           val joined = tail + part
           check(secrets.none(joined::contains))
-          tail = joined.takeLast(secrets.maxOf { it.length })
-          onDelta(part)
+          // Only withhold the longest suffix that could still complete either bearer.
+          val pending = secrets.maxOf { secret ->
+            (minOf(joined.length, secret.length - 1) downTo 1).firstOrNull { size ->
+              joined.regionMatches(joined.length - size, secret, 0, size)
+            } ?: 0
+          }
+          tail = joined.takeLast(pending)
+          if (joined.length > pending) onDelta(joined.dropLast(pending))
         }
         guard()
-        if (result != null) check(secrets.none(result.text::contains))
-        if (result != null) return@withContext result
+        if (result != null) {
+          check(secrets.none(result.text::contains))
+          if (tail.isNotEmpty()) onDelta(tail)
+          return@withContext result
+        }
         rejected = token
       } catch (e: ExtensionFailure) { throw e }
       catch (_: Exception) { guard(); throw failure() }

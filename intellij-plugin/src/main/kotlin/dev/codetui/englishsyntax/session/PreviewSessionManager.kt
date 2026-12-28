@@ -17,7 +17,7 @@ class PreviewSessionManager(
   private val pauseRegistry: ProfilePauseRegistry = ProfilePauseRegistry { null },
   /** 云端朗读语音源仓库;null=用时才构造(默认构造走 service(),无平台测试环境会 NPE)。 */
   private val ttsRepository: dev.codetui.englishsyntax.settings.TtsSourceRepository? = null,
-  private val binding: (() -> Binding)? = null,
+  private val binding: (suspend () -> Binding)? = null,
 ) {
   class Binding(val port: AnalysisServicePort, val official: Boolean, val current: () -> Boolean)
   private val resets = mutableMapOf<String, () -> Unit>()
@@ -48,13 +48,33 @@ class PreviewSessionManager(
   @Volatile
   var activePreviewId: String? = null
 
-  fun obtain(
+  /** Capture epoch before dispatch: a pending gesture must never start under another account. */
+  internal fun withBinding(ready: (Binding?) -> Unit, failed: () -> Unit) {
+    val resolve = binding ?: return ready(null)
+    val captured = epoch
+    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+      val route = try { resolve() } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+      } catch (_: Exception) { null }
+      javax.swing.SwingUtilities.invokeLater {
+        synchronized(this@PreviewSessionManager) {
+          if (scope.coroutineContext[Job]?.isActive == false || epoch != captured) return@invokeLater
+          if (route == null) failed() else if (route.current()) ready(route)
+        }
+      }
+    }
+  }
+
+  fun obtain(previewId: String, sender: HostSender, blockRequester: BlockRequester): PreviewSession =
+    obtainBound(previewId, sender, null, blockRequester)
+
+  internal fun obtainBound(
     previewId: String,
     sender: HostSender,
+    route: Binding?,
     blockRequester: BlockRequester,
   ): PreviewSession {
     val captured = epoch
-    val route = binding?.invoke()
     return synchronized(this) {
       check(captured == epoch && route?.current?.invoke() != false)
       sessions.getOrPut(previewId) {

@@ -1,5 +1,7 @@
 # 不变量与陷阱
 
+IDEA 官方链路（`OfficialSessionTest`）：跨片检查不能先把候选令牌前缀交给追问桥，后续报错无法撤回已发内容；保留可能匹配的尾部，其余即时发送。EDT 不得用 `runBlocking(IO)` 等待 PasswordSafe，凭据交互可能反过来等待 EDT；用挂起绑定并异步返回。
+
 IDEA 官方修复与下述 Chrome 同限。调度去重必须原子登记且共享完整回执；断流后可见块重报不得自动派发 FAILED 句，避免重复扣费。缓存按文本命中后需重绑临时句 ID 再验证，否则换块离线不可用。守护：`OfficialSessionTest`，`render.test.ts` 保证扣费提示不被通用网络错误吞掉。
 
 Chrome 官方修复：不能仅传失败句，也不能重新 stringify 模型输出，否则 RepairChain 摘要不匹配。传上一轮实际批次、逐字原文、原始和上轮 requestId，以 groups 表示本轮失败集。groups 和每份 errors 各限 64，否则 Job 拒收；截组时须为每个失败句保留一组，不能让前句重复实例挤掉后句。切换时须同时废弃在飞请求、缓存事务和停靠追问；否则旧流会写回。守护：`official-client.test.ts`、`official.spec.ts`。
