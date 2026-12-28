@@ -2,7 +2,6 @@ package dev.codetui.syntax.security;
 
 import java.time.*;
 import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
 import org.springframework.security.oauth2.core.*;
 import org.springframework.security.oauth2.server.authorization.*;
 import org.springframework.stereotype.Component;
@@ -10,8 +9,13 @@ import org.springframework.stereotype.Component;
 // Transient framework grants only. A restart requires re-authorization, not re-login of issued devices.
 @Component
 final class TokenStore implements OAuth2AuthorizationService {
-    private record Pending(OAuth2Authorization grant, Instant until) {}
-    private final Map<String, Pending> grants = new ConcurrentHashMap<>();
+    private static final int CAPACITY = 4096;
+    private record Pending(String hash, OAuth2Authorization grant, Instant until) {}
+    // One monitor protects all three indexes, including the state -> code transition.
+    private final Map<String, Pending> byHash = new HashMap<>();
+    private final Map<String, Pending> byId = new HashMap<>();
+    private final SortedSet<Pending> expiry = new TreeSet<>(Comparator.comparing(Pending::until)
+            .thenComparing(Pending::hash));
     private final Clock clock;
     TokenStore(DeviceSessionService devices) { clock = devices.clock(); }
 
@@ -19,24 +23,44 @@ final class TokenStore implements OAuth2AuthorizationService {
         return HexFormat.of().formatHex(DeviceSessionService.digest(value));
     }
 
+    private void discard(Pending pending) {
+        byHash.remove(pending.hash);
+        byId.remove(pending.grant.getId());
+        expiry.remove(pending);
+    }
+
+    private void add(Pending pending) {
+        byHash.put(pending.hash, pending);
+        byId.put(pending.grant.getId(), pending);
+        expiry.add(pending);
+    }
+
     @Override public synchronized void save(OAuth2Authorization grant) {
         Instant now = clock.instant();
-        grants.values().removeIf(p -> !now.isBefore(p.until));
+        while (!expiry.isEmpty() && !now.isBefore(expiry.first().until)) discard(expiry.first());
+        var previous = byId.get(grant.getId());
         var code = grant.getToken(OAuth2AuthorizationCode.class);
         if (code == null) {
             String state = grant.getAttribute("state");
-            if (state == null) throw invalid();
-            grants.put(key(state), new Pending(grant, now.plusSeconds(300)));
+            if (state == null || previous != null) throw invalid();
+            String hash = key(state);
+            if (byHash.containsKey(hash)) throw invalid();
+            if (byId.size() >= CAPACITY) throw new OAuth2AuthenticationException("temporarily_unavailable");
+            add(new Pending(hash, grant, now.plusSeconds(300)));
             return;
         }
+        if (previous == null) throw invalid();
         String hash = key(code.getToken().getTokenValue());
+        boolean wasCode = previous.grant.getToken(OAuth2AuthorizationCode.class) != null;
         if (code.isInvalidated() || grant.getAccessToken() != null) {
-            // Only one successful framework exchange can consume this code.
-            if (grants.remove(hash) == null) throw invalid();
+            if (!wasCode || !previous.hash.equals(hash)) throw invalid();
+            discard(previous);
             return;
         }
-        if (!grants.values().removeIf(p -> p.grant.getId().equals(grant.getId()))) throw invalid();
-        grants.put(hash, new Pending(withCode(grant, hash), now.plusSeconds(60)));
+        if (wasCode || byHash.containsKey(hash)) throw invalid();
+        var next = new Pending(hash, withCode(grant, hash), now.plusSeconds(60));
+        discard(previous);
+        add(next);
     }
 
     private OAuth2AuthenticationException invalid() {
@@ -49,15 +73,16 @@ final class TokenStore implements OAuth2AuthorizationService {
                 code.getIssuedAt(), code.getExpiresAt())).build();
     }
 
-    @Override public void remove(OAuth2Authorization grant) {
-        grants.values().removeIf(p -> p.grant.getId().equals(grant.getId()));
+    @Override public synchronized void remove(OAuth2Authorization grant) {
+        var pending = byId.get(grant.getId());
+        if (pending != null) discard(pending);
     }
-    @Override public OAuth2Authorization findById(String id) {
-        return grants.values().stream().filter(p -> p.grant.getId().equals(id) && clock.instant().isBefore(p.until))
-                .map(Pending::grant).findFirst().orElse(null);
+    @Override public synchronized OAuth2Authorization findById(String id) {
+        var pending = byId.get(id);
+        return pending != null && clock.instant().isBefore(pending.until) ? pending.grant : null;
     }
-    @Override public OAuth2Authorization findByToken(String token, OAuth2TokenType type) {
-        var pending = grants.get(key(token));
+    @Override public synchronized OAuth2Authorization findByToken(String token, OAuth2TokenType type) {
+        var pending = byHash.get(key(token));
         if (pending == null || !clock.instant().isBefore(pending.until)) return null;
         boolean code = pending.grant.getToken(OAuth2AuthorizationCode.class) != null;
         if (type != null && !(code ? "code" : "state").equals(type.getValue())) return null;

@@ -71,6 +71,33 @@ class LoginTest {
         jdbc = app.getBean(JdbcTemplate.class);
     }
 
+    @Test void bindingWaitsForDeletionAndRechecksAccount() throws Exception {
+        var identities = app.getBean(IdentityService.class);
+        var devices = app.getBean(dev.codetui.syntax.security.DeviceSessionService.class);
+        var account = identities.resolve("test", "original");
+        var tx = app.getBean(org.springframework.transaction.support.TransactionTemplate.class);
+        try (var pool = java.util.concurrent.Executors.newSingleThreadExecutor()) {
+            var binding = tx.execute(status -> {
+                devices.delete(account);
+                var attempt = pool.submit(() -> identities.bind(account, "test", "late"));
+                // Hold the real deletion open until PostgreSQL reports a waiter (or an unsafe insert finishes).
+                long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+                while (!attempt.isDone() && !jdbc.queryForObject("""
+                        select exists(select from pg_locks where not granted and pg_backend_pid()=any(pg_blocking_pids(pid)))
+                        """, Boolean.class)) {
+                    assertTrue(System.nanoTime() < deadline, "no binding query reached the lock");
+                }
+                return attempt;
+            });
+            assertFalse(binding.get(5, java.util.concurrent.TimeUnit.SECONDS));
+        }
+        assertNull(identities.owner("test", "late"));
+        var fresh = identities.resolve("test", "late");
+        assertNotEquals(account, fresh);
+        jdbc.update("update accounts set disabled=true where public_id=?", fresh);
+        assertFalse(identities.bind(fresh, "test", "disabled"));
+    }
+
     @AfterAll void stop() {
         if (app != null) app.close();
         if (github != null) github.stop(0);

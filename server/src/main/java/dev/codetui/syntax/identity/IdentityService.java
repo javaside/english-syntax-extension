@@ -32,7 +32,8 @@ public class IdentityService {
     boolean bind(UUID account, String provider, String subject) {
         return db.update("""
                 insert into identities(account_id,provider,subject)
-                select id,?,? from accounts where public_id=? on conflict do nothing
+                select id,?,? from accounts where public_id=? and not disabled and deleted_at is null
+                for share on conflict do nothing
                 """, provider, subject, account) == 1;
     }
 }

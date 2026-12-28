@@ -21,6 +21,8 @@ import org.springframework.mock.web.MockServletContext;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.oauth2.core.AuthorizationGrantType;
+import org.springframework.security.oauth2.server.authorization.OAuth2Authorization;
+import org.springframework.security.oauth2.server.authorization.OAuth2AuthorizationCode;
 import org.springframework.security.oauth2.core.ClientAuthenticationMethod;
 import org.springframework.security.oauth2.server.authorization.client.InMemoryRegisteredClientRepository;
 import org.springframework.security.oauth2.server.authorization.client.RegisteredClient;
@@ -147,6 +149,38 @@ class DeviceGrantTest {
                 return pair(results.stream().filter(r -> r.getStatus() == 200).findFirst().orElseThrow());
             }
         }
+        @Test void boundedGrantsReclaimEarliestExpiry() {
+            var store = new TokenStore(app.getBean(DeviceSessionService.class));
+            var client = app.getBean(RegisteredClientRepository.class).findByClientId("idea");
+            java.util.function.IntFunction<OAuth2Authorization> state =
+                    i -> OAuth2Authorization.withRegisteredClient(client)
+                            .principalName(account).authorizationGrantType(AuthorizationGrantType.AUTHORIZATION_CODE)
+                            .attribute("state", "pending-" + i).build();
+            for (int i = 0; i < 4096; i++) store.save(state.apply(i));
+            var extra = state.apply(4096);
+            assertThrows(org.springframework.security.oauth2.core.OAuth2AuthenticationException.class, () -> store.save(extra));
+            var last = store.findByToken("pending-4095", null);
+            var code = new OAuth2AuthorizationCode("short", now, now.plusSeconds(60));
+            var approved = OAuth2Authorization.from(last).token(code).build();
+            store.save(approved);
+            assertNull(store.findByToken("pending-4095", null));
+            assertThrows(org.springframework.security.oauth2.core.OAuth2AuthenticationException.class, () -> store.save(approved));
+            now = now.plusSeconds(59);
+            assertNotNull(store.findByToken("short", null));
+            assertThrows(org.springframework.security.oauth2.core.OAuth2AuthenticationException.class, () -> store.save(extra));
+            now = now.plusSeconds(1);
+            store.save(extra);
+            assertNull(store.findById(last.getId()));
+            assertNull(store.findByToken("short", null));
+            now = now.plusSeconds(239);
+            assertNotNull(store.findByToken("pending-0", null));
+            now = now.plusSeconds(1);
+            assertNull(store.findByToken("pending-0", null));
+            assertNotNull(store.findById(extra.getId()));
+            store.remove(extra);
+            assertNull(store.findByToken("pending-4096", null));
+        }
+
         @Test void grantBoundToDevice() throws Exception {
             String code = code("idea", CALLBACK, true);
             Pair idea = race(() -> exchange("idea", CALLBACK, code, VERIFIER));

@@ -4,6 +4,11 @@
 
 > `AGENTS.md` 是这份清单的权威简版(一页读完)。**两处冲突时以 `AGENTS.md` 为准**,并把这里改掉。
 
+## 服务端授权
+
+- 短期授权按摘要、授权 ID 和到期时间同步维护索引，限容且只回收到期项，否则积压的确认会耗尽内存并拖慢每次写入。守护：`boundedGrantsReclaimEarliestExpiry`。
+- 绑定须在插入语句内对有效账号 `FOR SHARE`，与注销事务先更新账号再删身份的顺序配合。普通快照可能读到注销前的状态，导致身份在清理后重新挂回已注销账号。守护：`bindingWaitsForDeletionAndRechecksAccount`。
+
 ## 跨层协议
 
 ### I-1 协议三层校验必须同步
