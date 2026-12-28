@@ -1,5 +1,7 @@
 # 页面渲染链路
 
+官方账号操作不作为页面命令，不触发扫描。切换服务或账号、退出时后台取消已登记会话并通知页面停止；设置页只显示账号状态和本地时间的额度重置提示。
+
 content script 世界里发生的一切:怎么认出段落、怎么切句、什么时候发请求、卡片长什么样、怎么可逆地换回去。涉及文件都在 `chrome-plugin/src/content/` 与 `chrome-plugin/src/language/`(文件名不再逐个带前缀)。
 
 ## 1. 认段落(`page-inventory.ts` + `document-scanner.ts`)

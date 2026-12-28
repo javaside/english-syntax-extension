@@ -44,7 +44,17 @@ export interface SentenceInput {
   tokens: Token[];
 }
 
+export type AccountAction = "login" | "logout" | "logoutClear" | "custom" | "official" | "status";
+export interface OfficialStatus {
+  mode: "custom" | "official";
+  state: "signedOut" | "signedIn";
+  accountId?: string;
+  remaining?: number;
+  resetAt?: string;
+  revokeFailed?: boolean;
+}
 export type RequestMessage =
+  | (MessageBase & { type: "OFFICIAL_ACCOUNT"; action: AccountAction })
   | (PageRequestBase & { type: "START_SESSION"; prefetchDetail?: true; tts?: true })
   | (PageRequestBase & { type: "TTS_SYNTHESIZE"; text: string })
   | (PageRequestBase & { type: "PAUSE_SESSION" })
@@ -340,6 +350,7 @@ export function isChatStreamPush(value: unknown): value is ChatStreamPush {
 }
 
 export type ResponseMessage =
+  | (MessageBase & { type: "OFFICIAL_STATUS"; status: OfficialStatus })
   | (MessageBase & { type: "ACK"; acknowledgedType: RequestMessage["type"] })
   | (MessageBase & { type: "TTS_AUDIO"; audioBase64: string; mime: string })
   | (MessageBase & { type: "SESSION_STATUS"; status: SessionStatus })
@@ -554,6 +565,12 @@ export function isRequestMessage(value: unknown): value is RequestMessage {
   }
 
   switch (value.type) {
+    case "OFFICIAL_ACCOUNT":
+      return (
+        Object.keys(value).length === 4 &&
+        typeof value.action === "string" &&
+        ["login", "logout", "logoutClear", "custom", "official", "status"].includes(value.action)
+      );
     case "PAUSE_SESSION":
     case "STOP_SESSION":
     case "GET_SESSION_STATUS":

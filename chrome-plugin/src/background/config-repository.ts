@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 import { normalizeBaseUrl } from "./base-url";
 
 export interface ModelProfile {
@@ -119,7 +120,39 @@ export interface TtsSourceConfig {
   voice: string;
 }
 
+export function officialBuild(runtimeId: string) {
+  const env = import.meta.env;
+  const origin: unknown = env.PROD ? env.VITE_OFFICIAL_ORIGIN : env.VITE_DEV_OFFICIAL_ORIGIN;
+  const id: unknown = env.PROD ? env.VITE_OFFICIAL_ID : env.VITE_DEV_OFFICIAL_ID;
+  if (
+    typeof origin !== "string" ||
+    !/^https:\/\/[a-z0-9.-]+$/.test(origin) ||
+    id !== runtimeId ||
+    !/^[a-p]{32}$/.test(runtimeId) ||
+    env.VITE_OFFICIAL_ID === env.VITE_DEV_OFFICIAL_ID
+  )
+    return undefined;
+  try {
+    if (new URL(origin).origin === origin) return { origin, id: runtimeId };
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+const MODE_KEY = "serviceMode.v1";
 export class ConfigRepository {
+  async serviceMode(): Promise<"custom" | "official"> {
+    return (await this.storage.get(MODE_KEY))[MODE_KEY] === "official" ? "official" : "custom";
+  }
+  setServiceMode(mode: "official" | "custom") {
+    return this.storage.set({ [MODE_KEY]: mode });
+  }
+  async readGrant(): Promise<unknown> {
+    return (await this.storage.get("officialGrant.v1"))["officialGrant.v1"];
+  }
+  writeGrant(grant: { origin: string; accountId: string; refresh: string } | null) {
+    return this.storage.set({ "officialGrant.v1": grant });
+  }
   constructor(private readonly storage: StorageArea = chrome.storage.local) {}
 
   async loadTtsSource(): Promise<TtsSourceConfig | undefined> {

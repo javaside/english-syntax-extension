@@ -17,7 +17,7 @@ MV3 把扩展拆成互不共享内存的几个世界。**每个模块能做什�
 
 | 项                          | 值                                                          | 为什么                                                                                                         |
 | --------------------------- | ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `permissions`               | `activeTab` / `scripting` / `storage` / `contextMenus`      | `scripting` 用于按需注入 content script(**没有 `content_scripts` 静态声明**,不点就不注入)                      |
+| `permissions`               | `activeTab` / `scripting` / `storage` / `contextMenus` / `identity`（仅用于用户发起的官方登录）      | `scripting` 用于按需注入 content script(**没有 `content_scripts` 静态声明**,不点就不注入)                      |
 | `optional_host_permissions` | `https://*/*` / `http://localhost/*` / `http://127.0.0.1/*` | **可选而非必需**——安装时不弹全站权限警告,首次向用户自填的端点发请求时才申请。两个 localhost 是给本地 Ollama 的 |
 | `commands`                  | `parse-hovered-block` = `Alt+T`                             | 唯一快捷键                                                                                                     |
 | `action`                    | `default_popup` = `popup.html`                              | 无 popup 时才走 `action.onClicked`                                                                             |

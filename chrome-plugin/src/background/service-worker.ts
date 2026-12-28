@@ -21,7 +21,8 @@ import type {
   StreamedStructureSink,
 } from "./analysis-service";
 import { hostPermissionPattern } from "./base-url";
-import { ConfigRepository } from "./config-repository";
+import { ConfigRepository, officialBuild } from "./config-repository";
+import { OfficialAuth } from "./official-auth";
 import type { ModelProfile } from "./config-repository";
 import { ModelRequestError, OpenAiCompatibleAdapter } from "./openai-compatible-adapter";
 import { RequestScheduler } from "./request-scheduler";
@@ -62,6 +63,7 @@ interface CachePort {
 }
 
 export interface ServiceWorkerDependencies {
+  officialAuth?: OfficialAuth;
   configRepository: ConfigPort;
   analysisService: AnalysisService;
   scheduler: SchedulerPort;
@@ -509,6 +511,49 @@ export function registerServiceWorker(
       }
     }
 
+    const auth = dependencies.officialAuth;
+    if (request.type === "OFFICIAL_ACCOUNT") {
+      if (
+        !auth ||
+        sender.id !== chromeApi.runtime.id ||
+        sender.url !== `chrome-extension://${chromeApi.runtime.id}/src/options/options.html` ||
+        (sender.frameId !== undefined && sender.frameId !== 0)
+      )
+        return errorResponse(request.requestId, "UNSUPPORTED_PAGE");
+      const { action } = request;
+      try {
+        if (action !== "status") for (const tabId of activeTabs.keys()) cancelTab(tabId, true);
+        let revokeFailed = false;
+        if (action === "login") await auth.login();
+        if (action === "custom" || action === "official") await auth.select(action);
+        if (action === "logout" || action === "logoutClear") {
+          try {
+            await auth.logout();
+          } catch {
+            revokeFailed = true;
+          }
+          if (action === "logoutClear") await dependencies.cache.clear();
+        }
+        const status = await auth.status();
+        if (revokeFailed) status.revokeFailed = true;
+        return {
+          type: "OFFICIAL_STATUS",
+          version: MESSAGE_VERSION,
+          requestId: request.requestId,
+          status,
+        };
+      } catch {
+        return errorResponse(request.requestId, "AUTH_FAILED");
+      }
+    }
+    // Until gateway routing is available, never use a custom endpoint in official mode.
+    if (
+      auth &&
+      "tabId" in request &&
+      !["STOP_SESSION", "PAUSE_SESSION", "GET_SESSION_STATUS"].includes(request.type) &&
+      (await auth.mode()) === "official"
+    )
+      return errorResponse(request.requestId, "AUTH_FAILED");
     try {
       switch (request.type) {
         case "ANALYZE_CORE": {
@@ -1407,7 +1452,9 @@ function defaultDependencies(): ServiceWorkerDependencies {
   const configRepository = new ConfigRepository();
   let runtime: ReturnType<typeof createDefaultRuntime> | undefined;
   const getRuntime = () => (runtime ??= createDefaultRuntime());
+  const build = officialBuild(chrome.runtime.id);
   return {
+    officialAuth: build ? new OfficialAuth(configRepository, build) : undefined,
     configRepository,
     analysisService: {
       analyzeCore: async (...arguments_) =>

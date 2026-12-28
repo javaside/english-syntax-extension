@@ -1,0 +1,182 @@
+import { expect, it, vi } from "vitest";
+import { OfficialAuth } from "./official-auth";
+import { ConfigRepository } from "./config-repository";
+import { registerServiceWorker, type ServiceWorkerDependencies } from "./service-worker";
+import { isRequestMessage } from "../shared/protocol";
+import { MESSAGE_VERSION } from "../shared/versions";
+const id = "a".repeat(32),
+  origin = "https://fake.invalid",
+  callback = `https://${id}.chromiumapp.org/oauth/callback`,
+  accountId = crypto.randomUUID();
+it("logout cannot be superseded by a mode change before local erase", async () => {
+  const f = fake();
+  await f.auth.login();
+  await Promise.allSettled([f.auth.logout(), f.auth.select("custom")]);
+  expect((await f.restart().status()).state).toBe("signedOut");
+});
+it("does not rotate the previous account while authorizing its replacement", async () => {
+  const f = fake();
+  await f.auth.login();
+  const auth = f.restart();
+  let finish!: (value: string) => void;
+  f.launch.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const login = auth.login();
+  await vi.waitFor(() => expect(f.launch).toHaveBeenCalledTimes(2));
+  await expect(auth.access()).rejects.toThrow();
+  expect(f.count()).toBe(0);
+  finish(callback + "?error=cancelled");
+  await expect(login).rejects.toThrow();
+});
+function fake() {
+  const data: Record<string, unknown> = {};
+  const repo = new ConfigRepository({
+    get: () => Promise.resolve(data),
+    set: (patch) => {
+      Object.assign(data, patch);
+      return Promise.resolve();
+    },
+  });
+  const launch = vi.fn((url: string) =>
+    Promise.resolve(callback + "?code=once&state=" + new URL(url).searchParams.get("state")),
+  );
+  const allowed = vi.fn((pattern: string) => Promise.resolve(pattern === origin + "/*"));
+  let refreshCalls = 0;
+  const http = vi.fn(async (url: string, init: RequestInit) => {
+    expect(init).toMatchObject({ redirect: "error", credentials: "omit" });
+    if (url === origin + "/oauth2/token") {
+      if (!(init.body instanceof URLSearchParams)) throw Error("expected form");
+      const form = init.body;
+      expect(form.get("client_id")).toBe("chrome");
+      if (form.get("grant_type") === "refresh_token") {
+        expect(form.get("refresh_token")).toBe("refresh0");
+        refreshCalls++;
+      } else {
+        expect(form.get("redirect_uri")).toBe(callback);
+        const verifier = form.get("code_verifier");
+        expect(verifier).toHaveLength(43);
+        const digest = await crypto.subtle.digest(
+          "SHA-256",
+          new TextEncoder().encode(verifier ?? ""),
+        );
+        expect(new URL(launch.mock.calls.at(-1)![0]).searchParams.get("code_challenge")).toBe(
+          Buffer.from(digest).toString("base64url"),
+        );
+        expect(new URL(launch.mock.calls[0]![0]).searchParams.get("code_challenge_method")).toBe(
+          "S256",
+        );
+      }
+      return Response.json({
+        access_token: "access" + refreshCalls,
+        refresh_token: "refresh" + refreshCalls,
+        expires_in: 600,
+        token_type: "Bearer",
+      });
+    }
+    if (url === origin + "/api/v1/me")
+      return Response.json({ accountId, deviceId: crypto.randomUUID() });
+    if (url === origin + "/api/v1/quota")
+      return Response.json({ remaining: 9, resetAt: new Date().toISOString(), secret: "hidden" });
+    if (url === origin + "/oauth2/revoke") return new Response(null, { status: 200 });
+    throw Error("unexpected request");
+  });
+  const restart = () => new OfficialAuth(repo, { origin, id }, { launch, allowed, http });
+  return { restart, auth: restart(), launch, allowed, http, data, count: () => refreshCalls };
+}
+it("staleCallbackAndSingleFlight", async () => {
+  const f = fake();
+  expect(await f.auth.login()).toBe(accountId);
+  expect(JSON.stringify(f.data)).not.toContain("access0");
+  const auth = f.restart();
+  expect(await Promise.all([auth.access(), auth.access()])).toEqual(["access1", "access1"]);
+  const refreshCalls = f.count();
+  expect(refreshCalls).toBe(1);
+  await auth.logout();
+  let finish!: (value: string) => void;
+  f.launch.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const pending = auth.login();
+  await vi.waitFor(() => expect(f.launch).toHaveBeenCalledTimes(2));
+  await auth.logout();
+  finish(
+    callback + "?code=late&state=" + new URL(f.launch.mock.calls[1]![0]).searchParams.get("state"),
+  );
+  await expect(pending).rejects.toThrow();
+  const stateAfterLateCallback = (await f.restart().status()).state;
+  expect(stateAfterLateCallback).toBe("signedOut");
+  await expect(auth.access()).rejects.toThrow();
+});
+it("rejects denied origin, bad state and callback injection after restart", async () => {
+  const f = fake();
+  f.allowed.mockResolvedValueOnce(false);
+  await expect(f.auth.login()).rejects.toThrow();
+  expect(f.launch).not.toHaveBeenCalled();
+  f.launch.mockResolvedValueOnce(callback + "?code=x&state=wrong");
+  await expect(f.auth.login()).rejects.toThrow();
+  expect(f.http).not.toHaveBeenCalled();
+  await expect(f.restart().access()).rejects.toThrow();
+  expect(
+    isRequestMessage({
+      version: MESSAGE_VERSION,
+      requestId: "r",
+      type: "OFFICIAL_ACCOUNT",
+      action: "login",
+      code: "x",
+    }),
+  ).toBe(false);
+});
+it("does not replay a lost rotation; offline logout erases local credentials first", async () => {
+  const f = fake();
+  await f.auth.login();
+  f.http.mockRejectedValueOnce(Error("refresh0"));
+  await expect(f.restart().access()).rejects.toThrow();
+  await expect(f.restart().access()).rejects.toThrow();
+  expect(f.http).toHaveBeenCalledTimes(3);
+  await f.auth.login();
+  f.http.mockRejectedValueOnce(Error("offline"));
+  await expect(f.auth.logout()).rejects.toThrow();
+  expect(JSON.stringify(f.data)).not.toContain("refresh0");
+});
+it("only the options tab gets a safe account summary", async () => {
+  const { auth } = fake();
+  let listener!: Parameters<typeof chrome.runtime.onMessage.addListener>[0];
+  registerServiceWorker(
+    { officialAuth: auth } as ServiceWorkerDependencies,
+    {
+      runtime: {
+        id,
+        onMessage: {
+          addListener: (fn: typeof listener) => {
+            listener = fn;
+          },
+        },
+      },
+    } as unknown as typeof chrome,
+  );
+  const send = (url: string) =>
+    new Promise((resolve) =>
+      listener(
+        { version: MESSAGE_VERSION, type: "OFFICIAL_ACCOUNT", requestId: "r", action: "login" },
+        { id, url, frameId: 0, tab: { id: 1 } as chrome.tabs.Tab },
+        resolve,
+      ),
+    );
+  const page = await send(origin);
+  expect(page).toMatchObject({ type: "ERROR" });
+  const contentReceivedSecrets = /access0|refresh0/.test(JSON.stringify(page));
+  expect(contentReceivedSecrets).toBe(false);
+  const result = await send(`chrome-extension://${id}/src/options/options.html`);
+  expect(result).toMatchObject({
+    type: "OFFICIAL_STATUS",
+    status: { accountId, remaining: 9, mode: "official" },
+  });
+  expect(JSON.stringify(result)).not.toMatch(/access0|refresh0|hidden/);
+});

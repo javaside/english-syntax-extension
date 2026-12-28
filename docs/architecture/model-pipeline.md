@@ -1,5 +1,7 @@
 # 后台模型链路
 
+Chrome 授权独立于模型适配器。构建固定 `VITE_OFFICIAL_ORIGIN`（规范 HTTPS 源，不带路径）和 `VITE_OFFICIAL_ID`；开发用 `VITE_DEV_OFFICIAL_ORIGIN`、`VITE_DEV_OFFICIAL_ID`。ID 不匹配、重复或配置缺失关闭入口。登录手势请求单源权限，SW 复核后经 identity 发起 chrome 客户端 S256 授权，回调只在当次调用消费，切换代次作废。`/oauth2/token` 后用 `/api/v1/me` 取账号，`/api/v1/quota` 读额度。访问凭据只在内存，刷新单飞、发送前删除旧值，响应丢失重新登录。退出先清本机后 `/oauth2/revoke`，失败提示网页撤权。官方模型路由尚未开放，不回退直连。
+
 ## 官方日预算（尚未接通供应商）
 
 `quota_active` 指向不可变 `quota_policy`，迁移不填任何价格和预算。输入按完整模板 UTF-8 字节、输出和隐藏按各自上限分别乘每百万单位微货币价格并向上取整，合计再按每积分微货币数向上取整。费率必须能覆盖供应商封装等额外开销，未经核实不得启用。缺策略、缺 `quota.digest-key`（Base64 编码至少 32 随机字节）或运算溢出拒绝预留。

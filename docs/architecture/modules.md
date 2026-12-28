@@ -60,6 +60,7 @@
 | `openai-compatible-adapter.ts` | HTTP 层:请求体构造、鉴权头、超时(流式为静默超时)、HTTP 错误映射、**三种能力降级**、流式读取                                                                             |
 | `request-scheduler.ts`         | 通用优先级调度器:5 档优先级、`concurrency` / `backgroundConcurrency`、同 key 去重、可重试错误的指数退避、按 `documentId` 批量取消                                       |
 | `analysis-cache.ts`            | IndexedDB(`english-syntax-learning-v1`,v2,三个 store:core/detail/correction)+ LRU 限额 + 导入导出;缓存键工厂 `createCoreCacheKey` / `createCorrectionCacheKey`          |
+| `official-auth.ts` | SW 专用浏览器授权、账号和额度查询、刷新单飞与撤权；`official-auth.test.ts` 用假服务验证 |
 | `config-repository.ts`         | `chrome.storage.local` 里的 profile 与全局开关的读写与校验;`ModelProfile` 类型定义在这里                                                                                |
 | `prompts.ts`                   | 全部提示词的构造与**序列化策略**(紧凑 JSON、精简 Token 载荷)                                                                                                            |
 | `base-url.ts`                  | `normalizeBaseUrl`(强制 HTTPS,localhost 例外)/ `chatCompletionsUrl` / `hostPermissionPattern` / `isLoopbackBaseUrl`                                                     |

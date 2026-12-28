@@ -7,9 +7,13 @@ import packageJson from "../../package.json";
 describe("manifest", () => {
   it("uses temporary page access and optional model hosts", () => {
     expect(manifest.manifest_version).toBe(3);
-    expect(manifest.permissions).toEqual(
-      expect.arrayContaining(["activeTab", "scripting", "storage", "contextMenus"]),
-    );
+    expect(manifest.permissions).toEqual([
+      "activeTab",
+      "scripting",
+      "storage",
+      "contextMenus",
+      "identity",
+    ]);
     expect(manifest).not.toHaveProperty("host_permissions");
     expect(manifest.optional_host_permissions).toEqual([
       "https://*/*",

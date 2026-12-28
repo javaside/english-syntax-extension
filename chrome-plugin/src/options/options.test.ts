@@ -79,6 +79,22 @@ function fillRequiredProfile(): void {
 }
 
 describe("Options page", () => {
+  it("requests only the pinned origin on login and stops if denied", async () => {
+    const account = vi.fn(() =>
+      Promise.resolve({ mode: "custom" as const, state: "signedOut" as const }),
+    );
+    const requestPermission = vi.fn(() => Promise.resolve(false));
+    const node = root();
+    await createOptionsPage(
+      node,
+      dependencies({ official: { origin: "https://fake.invalid", account }, requestPermission }),
+    );
+    expect(node.textContent).toContain("积分");
+    node.querySelector<HTMLButtonElement>("#official-login")!.click();
+    await vi.waitFor(() => expect(node.textContent).toContain("未授权"));
+    expect(requestPermission).toHaveBeenCalledWith("https://fake.invalid/*");
+    expect(account.mock.calls).toEqual([["status"]]);
+  });
   beforeEach(() => {
     vi.restoreAllMocks();
   });

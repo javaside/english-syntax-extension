@@ -1,5 +1,6 @@
 import {
   ConfigRepository,
+  officialBuild,
   type ModelProfile,
   type PublicModelProfile,
   type TtsSourceConfig,
@@ -40,7 +41,13 @@ export interface ProfileTestResult {
   detail?: string;
 }
 
+import type { AccountAction, OfficialStatus } from "../shared/protocol";
+interface OfficialPanel {
+  origin: string;
+  account: (action: AccountAction) => Promise<OfficialStatus>;
+}
 export interface OptionsDependencies {
+  official?: OfficialPanel;
   listProfiles: () => Promise<PublicModelProfile[]>;
   getProfile: (profileId: string) => Promise<ModelProfile | undefined>;
   saveProfile: (profile: ModelProfile) => Promise<void>;
@@ -356,6 +363,63 @@ export async function createOptionsPage(
     clearStatus,
   );
   root.append(heading, intro, warning, profileSection, ttsSection, cacheSection);
+  const official = dependencies.official;
+  if (official) {
+    const panel = element("section", "options-page__panel");
+    const status = element("p");
+    status.setAttribute("role", "status");
+    const clear = input("official-clear", "checkbox");
+    const label = element("label");
+    label.append(clear, "退出时清除全部本机分析缓存（默认保留）");
+    panel.append(
+      element("h2", "options-page__section-title", "学习服务"),
+      element(
+        "p",
+        undefined,
+        "官方模式将待分析文本及必要上下文发送至官方服务器及授权页列明的模型供应商，消耗每日共享积分。登录不会自动扫描或预载。刷新凭据仅保存在本机扩展存储，非加密保险箱。",
+      ),
+      status,
+      label,
+    );
+    let revision = 0;
+    const run = async (action: AccountAction) => {
+      const current = ++revision;
+      status.textContent = "处理中…";
+      try {
+        if (action === "login" && !(await dependencies.requestPermission(official.origin + "/*"))) {
+          if (current === revision) status.textContent = "未授权访问官方服务";
+          return;
+        }
+        if (current !== revision) return;
+        const result = await official.account(action);
+        if (current !== revision) return;
+        const quota = result.resetAt
+          ? `今日剩余 ${result.remaining} 积分，${new Date(result.resetAt).toLocaleString()} 重置`
+          : "额度暂不可用";
+        status.textContent = `${result.mode === "custom" ? "自行配置模型" : "官方服务"} · ${result.accountId ?? "未登录"} ${result.mode === "official" && result.accountId ? quota : ""}${result.revokeFailed ? " 请前往官网账号页撤销设备授权。" : ""}`;
+      } catch {
+        if (current === revision)
+          status.textContent = "操作失败，请重试或前往官网账号页撤销设备授权。";
+      }
+    };
+    for (const [action, text] of [
+      ["login", "登录免费使用"],
+      ["official", "使用官方服务"],
+      ["custom", "自行配置模型"],
+      ["status", "刷新额度"],
+      ["logout", "退出登录"],
+    ] as const) {
+      const button = element("button", "options-page__button", text);
+      button.id = "official-" + action;
+      button.addEventListener(
+        "click",
+        () => void run(action === "logout" && clear.checked ? "logoutClear" : action),
+      );
+      panel.append(button);
+    }
+    profileSection.before(panel);
+    void run("status");
+  }
 
   const addHeaderRow = (name = "", value = ""): void => {
     const row = element("div", "options-page__header-row");
@@ -782,7 +846,25 @@ function runtimeDependencies(): OptionsDependencies {
       },
     ));
   const send = (message: unknown): Promise<ResponseMessage> => chrome.runtime.sendMessage(message);
+  const build = officialBuild(chrome.runtime.id);
   return {
+    official: build
+      ? {
+          origin: build.origin,
+          account: async (action) => {
+            const id = requestId("account");
+            const response = await send({
+              type: "OFFICIAL_ACCOUNT",
+              version: MESSAGE_VERSION,
+              requestId: id,
+              action,
+            });
+            if (response.type !== "OFFICIAL_STATUS" || response.requestId !== id)
+              throw Error("Account action failed");
+            return response.status;
+          },
+        }
+      : undefined,
     listProfiles: () => repository.listPublicProfiles(),
     getProfile: (profileId) => repository.getProfile(profileId),
     saveProfile: (profile) => repository.saveProfile(profile),

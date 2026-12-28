@@ -258,6 +258,8 @@ export function isRuntimeResponse(value: unknown, requestId: string): value is R
     return false;
   }
   switch (value.type) {
+    case "OFFICIAL_STATUS":
+      return false; // 设置页专用
     case "ACK":
       return typeof value.acknowledgedType === "string";
     case "TTS_AUDIO":
@@ -518,7 +520,12 @@ export class ContentScriptRouter {
   }
 
   async route(value: unknown): Promise<ResponseMessage> {
-    if (!isRequestMessage(value) || !("documentId" in value) || !("tabId" in value)) {
+    if (
+      !isRequestMessage(value) ||
+      value.type === "OFFICIAL_ACCOUNT" ||
+      !("documentId" in value) ||
+      !("tabId" in value)
+    ) {
       const requestId =
         typeof value === "object" &&
         value !== null &&
