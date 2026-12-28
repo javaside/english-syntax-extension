@@ -207,11 +207,17 @@ public final class Job {
 
     static JsonNode modelResult(String raw) {
         text(raw, 131072);
-        JsonNode result;
-        try { result = JSON.readTree(raw); }
-        catch (tools.jackson.core.exc.StreamReadException e) { return null; }
-        bounds(result, 0);
-        return result;
+        // Only model output may contain multiple roots. Check each before falling back to raw.
+        var reader = JSON.reader().without(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+        try (var parser = JSON.createParser(raw)) {
+            JsonNode result = reader.readTree(parser);
+            bounds(result, 0);
+            while (parser.nextToken() != null) {
+                bounds(reader.readTree(parser), 0);
+                result = null;
+            }
+            return result;
+        } catch (tools.jackson.core.exc.StreamReadException e) { return null; }
     }
 
     // Only extract from the previous response. Ownership and digest checks belong to the ledger.

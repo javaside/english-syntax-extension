@@ -59,16 +59,30 @@ class TemplateTest {
     }
 
     @Test void nonJsonRequiresEntirePreviousBatch() throws Exception {
+        checkWholeBatch("<invalid> {{sentences}} $0");
+        checkWholeBatch("{\"sentences\":[]}\n{\"other\":1}");
+    }
+
+    private void checkWholeBatch(String raw) throws Exception {
         var root = request("repair");
         var p = (tools.jackson.databind.node.ObjectNode) root.get("payload");
-        p.put("raw", "<invalid> {{sentences}} $0");
+        p.put("raw", raw);
         var groups = p.putArray("groups");
         for (String id : new String[]{"s1", "s2", "s3"}) {
             groups.addObject().put("sentenceId", id).put("kind", "missing").putArray("errors")
                     .addObject().put("path", "").put("message", "missing");
             if (!id.equals("s3")) reject("repair", root.toString());
         }
-        assertTrue(catalog.render(Job.parse(Job.Client.CHROME, "repair", root.toString())).endsWith("<invalid> {{sentences}} $0"));
+        for (var client : Job.Client.values()) {
+            assertTrue(catalog.render(Job.parse(client, "repair", root.toString())).endsWith("Invalid JSON:\n\n" + raw));
+        }
+        for (String unsafe : new String[]{"x".repeat(131073), "[".repeat(18) + "]".repeat(18),
+                "[" + "0,".repeat(1024) + "0]", "[".repeat(600) + "]".repeat(600)}) {
+            p.put("raw", unsafe);
+            reject("repair", root.toString());
+            p.put("raw", "{}\n" + unsafe);
+            reject("repair", root.toString());
+        }
     }
 
     @Test void missingArrayVariants() throws Exception {
