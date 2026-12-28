@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="zh"><meta charset="utf-8"><meta name="referrer" content="no-referrer">
+<title>登录与绑定</title>
+<h1>登录与绑定</h1>
+<p th:if="${account != null}" th:attr="data-account=${account}" th:text="|当前账号：${account}|"></p>
+<p th:if="${step != null}" th:text="|请重新验证：${step}|"></p>
+<form method="post" th:action="@{/login/email/start}">
+<label>邮箱 <input type="email" name="email" required></label><button>发送验证码</button></form>
+<form method="post" th:action="@{/login/email/verify}">
+<label>邮箱 <input type="email" name="email" required></label>
+<label>验证码 <input name="code" autocomplete="one-time-code" required></label><button>验证邮箱</button></form>
+<form method="post" th:action="@{/login/github}"><button>通过 GitHub 验证</button></form>
+<form method="post" th:action="@{/login/bind}" th:if="${account != null}"><button>绑定另一身份（先验证当前身份，再验证新身份）</button></form>
+</html>

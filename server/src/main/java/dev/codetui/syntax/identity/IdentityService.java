@@ -1,0 +1,38 @@
+package dev.codetui.syntax.identity;
+
+import java.util.UUID;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class IdentityService {
+    private final JdbcTemplate db;
+
+    IdentityService(JdbcTemplate db) { this.db = db; }
+
+    UUID owner(String provider, String subject) {
+        return db.queryForList("""
+                select public_id from identities join accounts on accounts.id=account_id
+                where provider=? and subject=?
+                """, UUID.class, provider, subject).stream().findFirst().orElse(null);
+    }
+
+    // Only called with a verified subject. A racing insert must not leave an orphan account.
+    @Transactional
+    public UUID resolve(String provider, String subject) {
+        UUID existing = owner(provider, subject);
+        if (existing != null) return existing;
+        UUID created = db.queryForObject("insert into accounts default values returning public_id", UUID.class);
+        if (bind(created, provider, subject)) return created;
+        db.update("delete from accounts where public_id=?", created);
+        return owner(provider, subject);
+    }
+
+    boolean bind(UUID account, String provider, String subject) {
+        return db.update("""
+                insert into identities(account_id,provider,subject)
+                select id,?,? from accounts where public_id=? on conflict do nothing
+                """, provider, subject, account) == 1;
+    }
+}

@@ -154,6 +154,8 @@ node .superpowers/acceptance/run-core-gold-evaluation.mjs \
 
 ## 5. CI(`.github/workflows/ci.yml`)
 
+`LoginTest` 使用 PostgreSQL 17、进程内假邮件和 127.0.0.1 假 GitHub，通过真实 HTTP 校验会话轮换、CSRF、state、绑定与发码成本保护。测试客户端在回环 HTTP 上手动回送并检查 Secure Cookie，不降低服务器 Cookie 安全配置；禁止接入真实邮件或身份方。
+
 `server` 在仓库根运行 `./gradlew -p server test`（Java 21、Gradle 9.0.0、Spring Boot 4.1.3）。本地完整门禁 `./gradlew -p server clean test bootJar`，有意升级依赖时追加 `--write-locks` 并审查锁文件。需要 Docker，BootstrapTest 通过 Testcontainers 启动 PostgreSQL 17，验证匿名拒绝、空库迁移、重启与冲突时启动失败；不注入生产秘密。
 
 push 到 main 与所有 PR 触发,四个 job:`server`(独立 Java 服务)、`chrome`(Node 22,`chrome-plugin/` 里跑全部前端门禁)、`intellij`(JDK21 + Gradle,先在 `intellij-plugin/` 里 `npm ci && npm test` 跑 web 测试)、`contracts`(契约向量)。chrome job 主链:

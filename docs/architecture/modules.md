@@ -9,7 +9,13 @@
 `server/settings.gradle` 和 `server/build.gradle` 自成工程，依赖版本锁在 `server/gradle.lockfile`，不加载根工程。Java 文件相对 `server/src/main/java/dev/codetui/syntax/`：
 
 - `Server.java`：Spring Boot 入口、空响应存活检查，不启用默认用户，默认关闭请求详情和 Web 调试日志。
-- `security/SecurityConfig.java`：无状态过滤链，只放行 `GET /health/live`，其余请求默认拒绝，匿名返回 401。
+- `security/SecurityConfig.java`：网页白名单链启用会话、CSRF；无状态兜底链不接受网页 Cookie，只放行 `GET /health/live`，其余默认 401（含 `/login`、`/logout`）。
+- `identity/LoginController.java`、`templates/login.html`：GET `/login/page`；POST `/login/email/start` 统一跳转，POST `/login/email/verify` 验证。已登录 POST `/login/bind` 开始 5 分钟绑定流程，先重验原身份，再验另一方。开始绑定及每次成功验证均换会话 ID，验证码不能跨步骤复用。`application.properties` 限本站 Secure、HttpOnly、SameSite=Lax、仅 Cookie 跟踪。
+- `identity/GithubLogin.java`：POST `/login/github`，GET `/login/github/callback`，Spring Security 授权码 + PKCE、会话单次 state，无额外 scope；取数字 ID 即丢弃令牌。`login.github.{id,secret,authorize,token,user,callback}` 缺一禁用，地址仅可信配置，HTTP 仅限 127.0.0.1 测试。
+- `identity/IdentityService.java`：按已验证的供应方和 subject 解析内部账号 UUID，不按 GitHub 邮箱合并，绑定冲突拒绝。
+- `identity/MailSender.java`：仅配置 Spring Mail 通道、`login.from`、`login.key`（至少 32 字符随机秘密）、正数 `login.budget`（每日封数）才发；SMTP 要求 STARTTLS。
+- `identity/LoginLimits.java`：PostgreSQL 事务先占额度，发送失败不退；UTC 日邮箱/IP/全站发送 10/30/min(预算,10000)，尝试 50/150/100000，IP 取直接来源。60 秒重发，六位码只存会话与邮箱绑定的 HMAC，5 分钟、5 错失效，行锁消费。
+- `db/migration/V2__login.sql`：保留原 bigint 外键，增加唯一 UUID、验证码与每日计数表。
 - `server/src/main/resources/db/migration/V1__identity.sql`：账号与身份绑定，`(provider, subject)` 联合主键，账号外键。
 
 ## chrome-plugin/src/shared —— 两侧共用的契约
