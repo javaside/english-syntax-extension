@@ -914,6 +914,7 @@ test("enabling detail prefetch caches every component and a click needs no model
         const status = response.status ?? {};
         return (
           status.detailTotal !== undefined &&
+          status.detailTotal > 0 &&
           (status.detailReady ?? 0) + (status.detailFailed ?? 0) >= status.detailTotal
         );
       },

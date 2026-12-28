@@ -22,7 +22,7 @@ import type {
 } from "./analysis-service";
 import { hostPermissionPattern } from "./base-url";
 import { ConfigRepository, officialBuild } from "./config-repository";
-import { OfficialAuth } from "./official-auth";
+import { OfficialAuth, RemoteRevokeError } from "./official-auth";
 import type { ModelProfile } from "./config-repository";
 import { ModelRequestError, OpenAiCompatibleAdapter } from "./openai-compatible-adapter";
 import { RequestScheduler } from "./request-scheduler";
@@ -45,6 +45,7 @@ const CHAT_HISTORY_MAX_TURNS = 6;
 const CHAT_HISTORY_MAX_CHARACTERS = 8000;
 
 interface ConfigPort {
+  serviceMode(): Promise<"custom" | "official">;
   getProfile(profileId: string): Promise<ModelProfile | undefined>;
   getActiveProfile(): Promise<ModelProfile | undefined>;
   setActiveProfile(profileId: string): Promise<void>;
@@ -529,10 +530,12 @@ export function registerServiceWorker(
         if (action === "logout" || action === "logoutClear") {
           try {
             await auth.logout();
-          } catch {
+          } catch (error) {
+            if (!(error instanceof RemoteRevokeError)) throw error;
             revokeFailed = true;
+          } finally {
+            if (action === "logoutClear") await dependencies.cache.clear();
           }
-          if (action === "logoutClear") await dependencies.cache.clear();
         }
         const status = await auth.status();
         if (revokeFailed) status.revokeFailed = true;
@@ -548,10 +551,9 @@ export function registerServiceWorker(
     }
     // Until gateway routing is available, never use a custom endpoint in official mode.
     if (
-      auth &&
       "tabId" in request &&
       !["STOP_SESSION", "PAUSE_SESSION", "GET_SESSION_STATUS"].includes(request.type) &&
-      (await auth.mode()) === "official"
+      (await dependencies.configRepository.serviceMode()) !== "custom"
     )
       return errorResponse(request.requestId, "AUTH_FAILED");
     try {

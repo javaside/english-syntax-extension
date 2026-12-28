@@ -2,7 +2,7 @@
 
 ## Chrome 官方授权（构建默认关闭）
 
-`OFFICIAL_ACCOUNT` 只允许扩展自身顶层 `src/options/options.html`，四键 version/requestId/type/action，动作 status/login/logout/logoutClear/custom/official。禁止传授权码、地址或令牌。`OFFICIAL_STATUS` 仅含模式、登录态、可选账号 UUID、剩余积分与重置时间、撤权失败提示标志。content 入站与回包均拒绝。`serviceMode.v1` 独立于 profile，缺省 custom；`officialGrant.v1` 仅 SW 读写（受限 local，绑定源、账号和轮换刷新凭据，退出置空）。
+`OFFICIAL_ACCOUNT` 只允许扩展自身顶层 `src/options/options.html`，四键 version/requestId/type/action，动作 status/login/logout/logoutClear/custom/official。禁止传授权码、地址或令牌。`OFFICIAL_STATUS` 仅含模式、登录态、可选账号 UUID、剩余积分与重置时间、撤权失败提示标志。本地清除失败回 `ERROR/AUTH_FAILED`，不再查状态；只有本地已清而远端撤权失败才标 `revokeFailed`。content 入站与回包均拒绝。`serviceMode.v1` 独立于 profile，缺省 custom；`officialGrant.v1` 仅 SW 读写（受限 local，绑定源、账号和轮换刷新凭据，退出置空）。
 
 ## 官方任务 v1（契约冻结，尚未开放派发）
 

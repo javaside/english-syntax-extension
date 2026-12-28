@@ -85,7 +85,7 @@ function fake() {
     throw Error("unexpected request");
   });
   const restart = () => new OfficialAuth(repo, { origin, id }, { launch, allowed, http });
-  return { restart, auth: restart(), launch, allowed, http, data, count: () => refreshCalls };
+  return { repo, restart, auth: restart(), launch, allowed, http, data, count: () => refreshCalls };
 }
 it("staleCallbackAndSingleFlight", async () => {
   const f = fake();
@@ -145,8 +145,22 @@ it("does not replay a lost rotation; offline logout erases local credentials fir
   await expect(f.auth.logout()).rejects.toThrow();
   expect(JSON.stringify(f.data)).not.toContain("refresh0");
 });
-it("only the options tab gets a safe account summary", async () => {
-  const { auth } = fake();
+it("failed local logout never refreshes the surviving grant", async () => {
+  const f = fake();
+  await f.auth.login();
+  vi.spyOn(f.repo, "writeGrant").mockRejectedValueOnce(Error("storage"));
+  const status = vi.spyOn(f.auth, "status");
+  const send = accountSender(f.auth, "logout");
+  const result = await send(`chrome-extension://${id}/src/options/options.html`);
+  expect(status).not.toHaveBeenCalled();
+  expect(f.count()).toBe(0);
+  expect(result).toMatchObject({ type: "ERROR", error: { code: "AUTH_FAILED" } });
+  await expect(f.auth.access()).rejects.toThrow();
+  expect(f.count()).toBe(0);
+  await f.auth.logout();
+  expect((await f.restart().status()).state).toBe("signedOut");
+});
+function accountSender(auth: OfficialAuth, action: "login" | "logout") {
   let listener!: Parameters<typeof chrome.runtime.onMessage.addListener>[0];
   registerServiceWorker(
     { officialAuth: auth } as ServiceWorkerDependencies,
@@ -161,14 +175,17 @@ it("only the options tab gets a safe account summary", async () => {
       },
     } as unknown as typeof chrome,
   );
-  const send = (url: string) =>
+  return (url: string) =>
     new Promise((resolve) =>
       listener(
-        { version: MESSAGE_VERSION, type: "OFFICIAL_ACCOUNT", requestId: "r", action: "login" },
+        { version: MESSAGE_VERSION, type: "OFFICIAL_ACCOUNT", requestId: "r", action },
         { id, url, frameId: 0, tab: { id: 1 } as chrome.tabs.Tab },
         resolve,
       ),
     );
+}
+it("only the options tab gets a safe account summary", async () => {
+  const send = accountSender(fake().auth, "login");
   const page = await send(origin);
   expect(page).toMatchObject({ type: "ERROR" });
   const contentReceivedSecrets = /access0|refresh0/.test(JSON.stringify(page));

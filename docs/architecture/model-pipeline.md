@@ -1,6 +1,6 @@
 # 后台模型链路
 
-Chrome 授权独立于模型适配器。构建固定 `VITE_OFFICIAL_ORIGIN`（规范 HTTPS 源，不带路径）和 `VITE_OFFICIAL_ID`；开发用 `VITE_DEV_OFFICIAL_ORIGIN`、`VITE_DEV_OFFICIAL_ID`。ID 不匹配、重复或配置缺失关闭入口。登录手势请求单源权限，SW 复核后经 identity 发起 chrome 客户端 S256 授权，回调只在当次调用消费，切换代次作废。`/oauth2/token` 后用 `/api/v1/me` 取账号，`/api/v1/quota` 读额度。访问凭据只在内存，刷新单飞、发送前删除旧值，响应丢失重新登录。退出先清本机后 `/oauth2/revoke`，失败提示网页撤权。官方模型路由尚未开放，不回退直连。
+Chrome 授权独立于模型适配器。构建固定 `VITE_OFFICIAL_ORIGIN`（规范 HTTPS 源，不带路径）和 `VITE_OFFICIAL_ID`；开发用 `VITE_DEV_OFFICIAL_ORIGIN`、`VITE_DEV_OFFICIAL_ID`。ID 不匹配、重复或配置缺失关闭入口。登录手势请求单源权限，SW 复核后经 identity 发起 chrome 客户端 S256 授权，回调只在当次调用消费，切换代次作废。`/oauth2/token` 后用 `/api/v1/me` 取账号，`/api/v1/quota` 读额度。访问凭据只在内存，刷新单飞、发送前删除旧值，响应丢失重新登录。退出先清本机后 `/oauth2/revoke`，仅远端失败提示网页撤权。本机清除失败返回 `AUTH_FAILED`，不查状态；当前 SW 禁止刷新直到重新登录成功。官方模型路由尚未开放，SW 独立读取服务模式，即使构建配置失效、授权实例缺席，官方模式也不回退直连。
 
 ## 官方日预算（尚未接通供应商）
 

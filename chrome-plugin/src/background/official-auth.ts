@@ -30,7 +30,10 @@ function token(value: unknown): value is string {
   return typeof value === "string" && /^[a-zA-Z0-9._~+/-]+=*$/.test(value);
 }
 
+export class RemoteRevokeError extends Error {}
+
 export class OfficialAuth {
+  private logoutBlocked = false;
   private generation = 0;
   private cached?: { value: string; expires: number };
   private flight?: Promise<string>;
@@ -177,6 +180,7 @@ export class OfficialAuth {
     });
     await this.commit(gen, () => this.repo.setServiceMode("official"));
     check(gen === this.generation);
+    this.logoutBlocked = false;
     return accountId;
   }
   async select(mode: "custom" | "official") {
@@ -196,7 +200,7 @@ export class OfficialAuth {
     return pending;
   }
   private async obtain(gen: number) {
-    check(this.authorizing !== gen);
+    check(!this.logoutBlocked && this.authorizing !== gen);
     check((await this.mode()) === "official");
     await this.permit(gen);
     if (this.cached && Date.now() < this.cached.expires) return this.cached.value;
@@ -223,17 +227,22 @@ export class OfficialAuth {
   async logout(): Promise<void> {
     const gen = this.invalidate(),
       rotating = this.rotating;
+    this.logoutBlocked = true;
     // FIFO erase must survive even a synchronous subsequent mode switch.
     const refresh = await this.commit("erase", async () => {
       const grant = await this.grant();
       await this.repo.writeGrant(null);
       return grant?.refresh ?? rotating;
     });
-    if (refresh)
+    if (!refresh) return;
+    try {
       await this.request(gen, "/oauth2/revoke", {
         method: "POST",
         body: new URLSearchParams({ client_id: "chrome", token: refresh }),
       });
+    } catch {
+      throw new RemoteRevokeError();
+    }
   }
   async status(): Promise<OfficialStatus> {
     const gen = this.generation;
@@ -242,6 +251,7 @@ export class OfficialAuth {
       grant = await this.grant();
     check(gen === this.generation);
     if (!grant) return { mode, state: "signedOut" };
+    check(!this.logoutBlocked);
     const summary: OfficialStatus = { mode, state: "signedIn", accountId: grant.accountId };
     if (mode === "official") {
       try {

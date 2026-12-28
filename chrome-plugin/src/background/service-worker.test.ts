@@ -150,6 +150,7 @@ function dependencies(
   };
   const deps: ServiceWorkerDependencies = {
     configRepository: {
+      serviceMode: vi.fn(() => Promise.resolve("custom" as const)),
       getProfile: vi.fn((id: string) =>
         Promise.resolve(availableProfiles.find((profile) => profile.id === id)),
       ),
@@ -446,6 +447,20 @@ describe("service worker orchestration", () => {
     await expect(
       dispatch(subject.events.runtime.onMessage.listeners[0]!, message),
     ).resolves.toMatchObject({ type: "ERROR", requestId: "bad" });
+  });
+
+  it("blocks custom analysis when official mode survives a build without auth", async () => {
+    const subject = chromeMock();
+    const deps = dependencies();
+    vi.spyOn(deps.configRepository, "serviceMode").mockResolvedValue("official");
+    const analyze = vi.spyOn(deps.analysisService, "analyzeCore");
+    registerServiceWorker(deps, subject.api);
+    const response = await dispatch(
+      subject.events.runtime.onMessage.listeners[0]!,
+      pageRequest({ type: "ANALYZE_CORE", sentences: [sentence] }),
+    );
+    expect(analyze).not.toHaveBeenCalled();
+    expect(response).toMatchObject({ type: "ERROR", error: { code: "AUTH_FAILED" } });
   });
 
   it("rejects a page message whose sender tab does not match", async () => {
