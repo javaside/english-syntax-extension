@@ -4,6 +4,7 @@ import com.sun.net.httpserver.HttpServer;
 import dev.codetui.syntax.Server;
 import java.net.*;
 import java.net.http.*;
+import java.time.*;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
@@ -28,6 +29,7 @@ class LoginTest {
     JdbcTemplate jdbc;
     URI base;
     String cookie;
+    volatile Instant now = Instant.now();
 
     @BeforeAll void start() throws Exception {
         db.start();
@@ -50,6 +52,11 @@ class LoginTest {
         github.start();
         String fake = "http://127.0.0.1:" + github.getAddress().getPort();
         var boot = new SpringApplication(Server.class);
+        boot.addInitializers(ctx -> ctx.getBeanFactory().registerSingleton("loginClock", new Clock() {
+            public ZoneId getZone() { return ZoneOffset.UTC; }
+            public Clock withZone(ZoneId zone) { return Clock.fixed(now, zone); }
+            public Instant instant() { return now; }
+        }));
         boot.addInitializers(ctx -> ctx.getBeanFactory().registerSingleton("fakeMail", new JavaMailSenderImpl() {
             @Override public void send(SimpleMailMessage... mail) { messages.add(mail[0].getText()); }
         }));
@@ -123,6 +130,39 @@ class LoginTest {
         cookie = "";
         assertEquals(302, callback(state()));
         assertEquals(id, account());
+    }
+
+    @Test void expiredBindingRejectsCallbackThenAllowsFreshLogin() throws Exception {
+        send(email); assertTrue(verify(code()));
+        UUID original = account();
+        assertEquals(302, post("bind", ""));
+        jdbc.update("update login_codes set sent_at=now()-interval '61 seconds'");
+        send(email); assertTrue(verify(code()));
+        now = now.plusSeconds(60);
+        String pending = state();
+        now = now.plusSeconds(240);
+        assertEquals(403, callback(pending));
+        assertEquals(original, account());
+        assertEquals(1, jdbc.queryForObject("select count(*) from identities", Integer.class));
+        assertEquals(403, callback(pending));
+        assertEquals(302, callback(state()));
+        assertNotEquals(original, account());
+    }
+
+    @Test void expiredBindingRejectsEmailThenAllowsFreshLogin() throws Exception {
+        assertEquals(302, callback(state()));
+        UUID original = account();
+        assertEquals(302, post("bind", ""));
+        assertEquals(302, callback(state()));
+        send(email);
+        now = now.plusSeconds(301);
+        assertEquals(403, post("email/verify", "email=" + email + "&code=" + code()));
+        assertEquals(original, account());
+        assertEquals(1, jdbc.queryForObject("select count(*) from identities", Integer.class));
+        assertFalse(verify(code()));
+        jdbc.update("update login_codes set sent_at=now()-interval '61 seconds'");
+        send(email); assertTrue(verify(code()));
+        assertNotEquals(original, account());
     }
 
     @Test void cannotStealExistingIdentity() throws Exception {
