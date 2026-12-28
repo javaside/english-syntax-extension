@@ -68,10 +68,10 @@ public final class Gateway {
         final StringBuilder text = new StringBuilder();
         final BlockingQueue<String> chunks = new ArrayBlockingQueue<>(16);
         final CountDownLatch ended = new CountDownLatch(1);
-        volatile boolean timedOut;
+        volatile boolean timedOut, stopped;
         boolean disconnected;
         int seq;
-        Outcome result;
+        Outcome transportResult;
 
         Call(UUID id,Consumer<Event> sink) { this.id=id; this.sink=sink; }
         void send(String type,Object data) { sink.accept(new Event(id,seq++,type,data)); }
@@ -80,13 +80,17 @@ public final class Gateway {
             Thread worker = Thread.ofVirtual().unstarted(()->{
                 try {
                     if(!timedOut && !Thread.currentThread().isInterrupted())
-                        result = upstream.invoke(prompt,this::enqueue);
+                        transportResult = upstream.invoke(prompt,this::enqueue);
                 } catch(RuntimeException ignored) {
                     // Neither provider exceptions nor their messages cross the boundary.
                 } finally { ended.countDown(); }
             });
             try {
-                lease.guard(()->{ timedOut=true; worker.interrupt(); });
+                lease.guard(()->{
+                    timedOut=true;
+                    chunks.offer(""); // Wake an idle reader; a full queue already guarantees progress.
+                    worker.interrupt();
+                });
                 worker.start();
             } catch(RuntimeException stopped) {
                 Thread.interrupted();
@@ -94,11 +98,16 @@ public final class Gateway {
             }
             boolean overflow = false;
             try {
-                while(ended.getCount()!=0 || !chunks.isEmpty()) {
-                    String delta = chunks.poll(250,TimeUnit.MILLISECONDS);
-                    if(delta==null) {
+                long interval = TimeUnit.MILLISECONDS.toNanos(250);
+                long nextProbe = System.nanoTime()+interval;
+                while(!timedOut && (ended.getCount()!=0 || !chunks.isEmpty())) {
+                    String delta = chunks.poll(nextProbe-System.nanoTime(),TimeUnit.NANOSECONDS);
+                    if(timedOut) break;
+                    if(System.nanoTime()-nextProbe>=0) {
                         if(ended.getCount()!=0 && sink instanceof Connection c) c.heartbeat();
-                    } else {
+                        nextProbe = System.nanoTime()+interval;
+                    }
+                    if(delta!=null) {
                         if(delta.length()>131072-text.length() || !java.nio.charset.StandardCharsets.UTF_8.newEncoder().canEncode(delta)) {
                             overflow=true;
                             break;
@@ -110,12 +119,15 @@ public final class Gateway {
             } catch(InterruptedException | RuntimeException closed) {
                 disconnected=true;
             } finally {
+                stopped=true;
                 if(ended.getCount()!=0) worker.interrupt();
-                for(;;) {
-                    try { ended.await(); break; }
-                    catch(InterruptedException closed) { disconnected=true; worker.interrupt(); }
-                }
             }
+            // Only cooperative cancellation gets a short window to report actual usage.
+            // Snapshot once; a detached transport never owns settlement or the response.
+            Outcome result = null;
+            try {
+                if(!timedOut && ended.await(250,TimeUnit.MILLISECONDS)) result = transportResult;
+            } catch(InterruptedException closed) { disconnected=true; }
             Usage usage = result==null?null:result.usage();
             boolean emitted = !text.isEmpty() || result!=null && result.emitted();
             if(timedOut || overflow) return new Outcome(Kind.PLATFORM_ERROR,usage,emitted);
@@ -128,7 +140,7 @@ public final class Gateway {
         }
 
         void enqueue(String delta) {
-            if(delta.isEmpty()) return;
+            if(stopped || timedOut || delta.isEmpty()) return;
             try { chunks.put(delta); }
             catch(InterruptedException closed) { throw new CancellationException(); }
         }

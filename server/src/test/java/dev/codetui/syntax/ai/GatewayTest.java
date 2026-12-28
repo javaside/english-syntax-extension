@@ -135,6 +135,54 @@ class GatewayTest {
         }
         return false;
     }
+    @Test void bufferedDisconnectDuringContinuousDeltas() throws Exception {
+        fake.cancelled = new CountDownLatch(1);
+        fake.continuous = fake.wait = true;
+        var key = randomUUID();
+        var req = request("core",body(new Core(List.of(a))),key,false);
+        try(var input = http.send(req,HttpResponse.BodyHandlers.ofInputStream()).body()) {
+            assertEquals(' ',input.read());
+        } finally { fake.continuous = false; }
+        assertTrue(fake.cancelled.await(3,TimeUnit.SECONDS));
+        fake.worker.join(1000);
+    }
+
+    @Test void hardDeadlineReleasesBeforeLateSuccess() throws Exception {
+        var admission = app.getBean(dev.codetui.syntax.quota.Admission.class);
+        var limit = admission.getClass().getDeclaredField("timeoutNanos");
+        limit.setAccessible(true);
+        long original = limit.getLong(admission);
+        fake.cancelled = new CountDownLatch(1);
+        fake.release = new CountDownLatch(1);
+        fake.wait = true;
+        var key = randomUUID();
+        var req = request("core",body(new Core(List.of(a))),key,false);
+        List<Map<String,Object>> entries;
+        String journal = "select * from quota_entry where request_id=(select id from quota_request where idem_key=?) order by id";
+        try {
+            limit.setLong(admission,Duration.ofSeconds(1).toNanos());
+            var response = http.sendAsync(req,HttpResponse.BodyHandlers.ofString());
+            assertTrue(fake.cancelled.await(4,TimeUnit.SECONDS));
+            var error = JSON.readTree(response.get(2,TimeUnit.SECONDS).body());
+            assertEquals("UPSTREAM_ERROR",error.path("code").asString());
+            assertEquals(3,error.size());
+            assertTrue(fake.worker.isAlive());
+            assertEquals(0L,app.getBean(org.springframework.data.redis.core.StringRedisTemplate.class)
+                    .opsForZSet().size("{ai}:live:account:"+account));
+            assertTrue(db.queryForObject("select status='RELEASED' and usage=0 from quota_request where idem_key=?",Boolean.class,key));
+            entries = db.queryForList(journal,key);
+            assertFalse(entries.isEmpty());
+        } finally {
+            limit.setLong(admission,original);
+            fake.release.countDown();
+            if(fake.worker!=null) fake.worker.join(1000);
+            fake.release = null;
+        }
+        assertFalse(fake.worker.isAlive());
+        assertEquals(entries,db.queryForList(journal,key));
+        assertEquals("RELEASED",JSON.readTree(send(req).body()).path("status").asString());
+        assertEquals(1,fake.calls.size());
+    }
     @Test void concurrentRepair() throws Exception {
         UUID root = success(post(new Core(List.of(a))));
         String data = body(repair(root,root,List.of(a)));

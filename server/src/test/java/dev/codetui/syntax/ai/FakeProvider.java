@@ -9,15 +9,31 @@ final class FakeProvider implements Provider {
     volatile String output;
     volatile boolean fail, wait;
     volatile CountDownLatch cancelled;
+    volatile boolean continuous;
+    volatile CountDownLatch release;
+    volatile Thread worker;
 
     public Outcome invoke(String prompt, Consumer<String> delta) {
         calls.add(prompt);
         delta.accept(" \n");
         if (fail) throw new IllegalStateException("private provider detail");
         if (wait) {
-            try { Thread.sleep(20000); }
+            worker = Thread.currentThread();
+            try {
+                if(continuous) {
+                    for(int i=0;i<240;i++) { Thread.sleep(25); delta.accept("x"); }
+                } else Thread.sleep(20000);
+            }
             catch (InterruptedException stopped) {
                 cancelled.countDown();
+                var gate = release;
+                if(gate!=null) {
+                    while(gate.getCount()>0) {
+                        try { gate.await(); } catch(InterruptedException ignored) {}
+                    }
+                    delta.accept("late");
+                    return new Outcome(Kind.USED,new Usage(1,2,0),true);
+                }
                 return new Outcome(Kind.CANCELLED,new Usage(1,2,0),true);
             }
         }
