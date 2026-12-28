@@ -53,8 +53,7 @@ public class Recovery {
                 """,UUID.class,Timestamp.from(now.minus(Admission.HARD_LIMIT)));
         for (var id : pending) {
             try {
-                provider.verified(id).ifPresent(units -> settlement.finish(id,
-                        new Settlement.Outcome(Settlement.Kind.UNKNOWN,units,false)));
+                provider.verified(id).ifPresent(units -> settlement.verifyUsage(id,units));
             } catch (RuntimeException failure) {
                 System.getLogger(Recovery.class.getName()).log(System.Logger.Level.WARNING,"Usage lookup failed: {0}",id);
             }

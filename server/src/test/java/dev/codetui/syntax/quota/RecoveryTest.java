@@ -157,6 +157,29 @@ class RecoveryTest {
         assertEquals(0,ledger.quota(actor).reserved());
         assertEquals(5,siteCharged());
     }
+    @Test void lookupBeforeCancellationDebitsOnce() {
+        var req=reserve(); var id=ledger.claim(req);
+        var failure=ledger.claim(reserve());
+        var late=ledger.claim(reserve());
+        var ids=Set.of(id,failure,late);
+        var recovery=new Recovery(db,settlement,Optional.empty(),Optional.of(a ->
+                ids.contains(a) ? Optional.of(used.usage()) : Optional.empty()));
+        now=now.plusSeconds(850);
+        recovery.reconcile(now); recovery.reconcile(now);
+        assertEquals(15,siteCharged());
+        now=now.plusSeconds(49);
+        var cancel=new Outcome(Kind.CANCELLED,null,true);
+        settlement.finish(id,cancel); settlement.finish(id,cancel);
+        settlement.finish(failure,new Outcome(Kind.PLATFORM_ERROR,null,true));
+        settlement.finish(failure,cancel);
+        assertEquals(1,db.queryForObject("select count(*) from quota_entry where request_id=? and kind='ACCOUNT' and used_delta=3",Integer.class,req));
+        assertEquals(15,ledger.quota(actor).reserved());
+        now=now.plusSeconds(1);
+        settlement.finish(late,cancel); recovery.reconcile(now);
+        assertEquals(0,ledger.quota(actor).reserved());
+        assertEquals(497,ledger.quota(actor).remaining());
+        assertEquals(15,siteCharged());
+    }
     @Test void staleClaimIsCheckedWithoutAssumingDelivery() {
         var request=reserve(); var id=ledger.claim(request);
         var calls=new AtomicInteger();
@@ -171,8 +194,12 @@ class RecoveryTest {
         recovery.reconcile(now);
         assertEquals(1,calls.get());
         assertEquals(5,siteCharged());
-        assertEquals(500,ledger.quota(actor).remaining());
+        assertEquals(15,ledger.quota(actor).reserved());
+        assertEquals(500,ledger.quota(actor).remaining()+ledger.quota(actor).reserved());
         denied(409,()->ledger.claim(request));
+        now=now.plusSeconds(50); recovery.reconcile(now);
+        assertEquals(500,ledger.quota(actor).remaining());
+        assertEquals(5,siteCharged());
     }
     @Test void lookupFailureAndLateVerificationNeverRedispatchOrDebit() {
         var req=reserve(); var id=ledger.claim(req);
