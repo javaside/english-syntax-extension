@@ -154,18 +154,43 @@ internal class OfficialAuth(
     currentCoroutineContext().ensureActive()
     commits.withLock {
       check(gen == generation)
-      withContext(NonCancellable) {
-        val old = storedId()
-        if (old != null && old != id) store.delete("$namespace:$old", CredentialStore.OFFICIAL_REFRESH)
-        store.put("$namespace:$id", CredentialStore.OFFICIAL_REFRESH, next)
-        store.put(namespace, CredentialStore.OFFICIAL_ACCOUNT, id)
-        if (known == null) store.put("service", CredentialStore.OFFICIAL_MODE, "official")
-        blocked = false
-        cached = value
-        expires = started.plusSeconds(ttl - 30)
-      }
+      persistGrant(id, next, known == null)
+      blocked = false
+      cached = value
+      expires = started.plusSeconds(ttl - 30)
     }
     return id to value
+  }
+
+  // Called under commits. Snapshot after rotation consumption: never restore a spent token.
+  private suspend fun persistGrant(id: String, next: String, login: Boolean) {
+    val old = storedId()
+    val undo = mutableListOf<suspend () -> Unit>()
+    suspend fun write(key: String, field: String, value: String?) {
+      val before = store.get(key, field)
+      if (before == value) return
+      currentCoroutineContext().ensureActive()
+      // PasswordSafe may mutate before throwing or observing cancellation.
+      undo.add {
+        if (before == null) store.delete(key, field) else store.put(key, field, before)
+      }
+      if (value == null) store.delete(key, field) else store.put(key, field, value)
+      currentCoroutineContext().ensureActive()
+    }
+    try {
+      write("$namespace:$id", CredentialStore.OFFICIAL_REFRESH, next)
+      write(namespace, CredentialStore.OFFICIAL_ACCOUNT, id)
+      if (login) write("service", CredentialStore.OFFICIAL_MODE, "official")
+      if (old != null && old != id) write("$namespace:$old", CredentialStore.OFFICIAL_REFRESH, null)
+      currentCoroutineContext().ensureActive()
+    } catch (failure: Throwable) {
+      withContext(NonCancellable) {
+        for (restore in undo.asReversed()) {
+          try { restore() } catch (_: Exception) { blocked = true; cached = null }
+        }
+      }
+      throw failure
+    }
   }
 
   suspend fun access(): String = access(null)

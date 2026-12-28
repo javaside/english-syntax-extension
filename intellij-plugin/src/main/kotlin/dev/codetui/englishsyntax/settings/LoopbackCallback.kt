@@ -31,24 +31,24 @@ internal class LoopbackCallback(port: Int = 0) : AutoCloseable {
   suspend fun await(state: String, timeoutMs: Long = 180_000): String = use {
     withContext(Dispatchers.IO) {
       withTimeout(timeoutMs) {
-        var code: String? = null
-        while (code == null) {
+        var outcome: Result<String>? = null
+        while (outcome == null) {
           currentCoroutineContext().ensureActive()
           val socket = try { server.accept() } catch (_: SocketTimeoutException) { continue }
           socket.use {
-            code = try { read(it, state) } catch (_: IOException) { null } catch (_: IllegalArgumentException) { null }
-            val status = if (code == null) "400 Bad Request" else "200 OK"
+            outcome = try { read(it, state) } catch (_: IOException) { null } catch (_: IllegalArgumentException) { null }
+            val status = if (outcome == null) "400 Bad Request" else "200 OK"
             val response = "HTTP/1.1 $status\r\nConnection: close\r\nCache-Control: no-store\r\n" +
               "Referrer-Policy: no-referrer\r\nContent-Type: text/plain\r\n\r\nReturn to IDEA."
             runCatching { it.getOutputStream().write(response.toByteArray()) }
           }
         }
-        code
+        checkNotNull(outcome).getOrThrow()
       }
     }
   }
 
-  private suspend fun read(socket: Socket, state: String): String? {
+  private suspend fun read(socket: Socket, state: String): Result<String>? {
     socket.soTimeout = 350
     val input = socket.getInputStream().buffered()
     val header = StringBuilder()
@@ -72,7 +72,12 @@ internal class LoopbackCallback(port: Int = 0) : AutoCloseable {
     val params = target.substringAfter('?').split('&').groupBy(
       { decode(it.substringBefore('=')) }, { decode(it.substringAfter('=', "")) },
     )
-    if (params["state"] != listOf(state) || "error" in params) return null
-    return params["code"]?.singleOrNull()?.takeIf { it.isNotBlank() }
+    if (params["state"] != listOf(state)) return null
+    if ("error" in params) {
+      if ("code" in params || params["error"]?.singleOrNull().isNullOrBlank()) return null
+      return Result.failure(IllegalStateException("授权未完成"))
+    }
+    val code = params["code"]?.singleOrNull()?.takeIf { it.isNotBlank() } ?: return null
+    return Result.success(code)
   }
 }

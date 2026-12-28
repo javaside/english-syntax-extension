@@ -12,9 +12,62 @@ class OfficialAuthTest {
   private val id = "12345678-1234-1234-1234-123456789abc"
   private val vault = mutableMapOf<Pair<String, String>, String>()
   private var deleteFails = false
+  private var afterPut: suspend (String) -> Unit = {}
+
+  @Test fun denialConsumesOnlyMatchingState() = runBlocking {
+    val listener = LoopbackCallback()
+    val pending = async { runCatching { listener.await("ok") } }
+    withContext(Dispatchers.IO) {
+      assertTrue(request(listener.uri, "state=x&error=access_denied").contains("400"))
+      assertTrue(request(listener.uri, "state=ok&error=access_denied&error_description=private").contains("200"))
+    }
+    val failure = withTimeout(2000) { pending.await() }.exceptionOrNull()
+    assertNotNull(failure)
+    assertFalse(failure.toString().contains("private"))
+    assertFails { request(listener.uri, "state=ok&code=abc") }
+    Unit
+  }
+
+  @Test fun failedSwitchRestoresOldAccountAndMode() = runBlocking {
+    val old = "12345678-1234-1234-1234-123456789abd"
+    val ns = "official:https://test.invalid"
+    vault[ns to CredentialStore.OFFICIAL_ACCOUNT] = old
+    vault["$ns:$old" to CredentialStore.OFFICIAL_REFRESH] = "old"
+    vault["p" to CredentialStore.API_KEY_FIELD] = "custom-key"
+    auth.select(false)
+    val before = vault.toMap()
+    afterPut = { if (it == CredentialStore.OFFICIAL_MODE) { afterPut = {}; error("refresh0") } }
+    assertFalse(assertFails { login() }.toString().contains("refresh0"))
+    assertEquals(before, vault)
+    assertEquals(old, auth.accountId())
+  }
+
+  @Test fun cancelledWriteLeavesNoLogin() = runBlocking {
+    val written = CompletableDeferred<Unit>()
+    val release = CompletableDeferred<Unit>()
+    afterPut = { if (it == CredentialStore.OFFICIAL_REFRESH) { written.complete(Unit); release.await() } }
+    val pending = async { login() }
+    withTimeout(4000) { written.await() }
+    pending.cancel()
+    release.complete(Unit)
+    pending.join()
+    assertTrue(vault.isEmpty())
+    assertNull(auth.accountId())
+  }
+
+  @Test fun failedRotationDoesNotRestoreConsumedToken() = runBlocking {
+    login()
+    afterPut = { if (it == CredentialStore.OFFICIAL_ACCOUNT) error("refresh1") }
+    assertFails { auth.access("access0") }
+    assertFalse(vault.keys.any { it.second == CredentialStore.OFFICIAL_REFRESH })
+    assertNull(auth.accountId())
+  }
   private val store = object : CredentialStore {
     override suspend fun get(profileId: String, field: String) = vault[profileId to field]
-    override suspend fun put(profileId: String, field: String, value: String) { vault[profileId to field] = value }
+    override suspend fun put(profileId: String, field: String, value: String) {
+      vault[profileId to field] = value
+      afterPut(field)
+    }
     override suspend fun delete(profileId: String, field: String) {
       if (deleteFails) error("refresh0")
       vault.remove(profileId to field)
