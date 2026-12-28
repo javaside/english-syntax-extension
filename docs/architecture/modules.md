@@ -4,6 +4,14 @@
 
 以下各表的路径都相对于 `chrome-plugin/`(intellij-plugin 一节除外)。三个例外:`shared/errors.ts` 与 `shared/versions.ts` 是纯常量,没有测试;`content/content-script.ts` 的测试在 `content/session-controller.test.ts` 里(`ContentScriptRouter` 与 `isRuntimeResponse` 两组)。反过来,`shared/manifest.test.ts` 与 `language/teaching-sentences.test.ts` 没有对应的实现文件——它们钉的是仓库里的 JSON。
 
+## server —— 独立 Java 21 服务
+
+`server/settings.gradle` 和 `server/build.gradle` 自成工程，依赖版本锁在 `server/gradle.lockfile`，不加载根工程。Java 文件相对 `server/src/main/java/dev/codetui/syntax/`：
+
+- `Server.java`：Spring Boot 入口、空响应存活检查，不启用默认用户，默认关闭请求详情和 Web 调试日志。
+- `security/SecurityConfig.java`：无状态过滤链，只放行 `GET /health/live`，其余请求默认拒绝，匿名返回 401。
+- `server/src/main/resources/db/migration/V1__identity.sql`：账号与身份绑定，`(provider, subject)` 联合主键，账号外键。
+
 ## chrome-plugin/src/shared —— 两侧共用的契约
 
 | 文件               | 职责                                               | 关键导出                                                                                                                                                                                                                                |

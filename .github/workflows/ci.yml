@@ -6,6 +6,20 @@ on:
   pull_request:
 
 jobs:
+  server:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: zulu
+          java-version: 21
+          cache: gradle
+      - name: 独立服务集成测试
+        run: ./gradlew -p server test
+
   chrome:
     runs-on: ubuntu-latest
     defaults:
