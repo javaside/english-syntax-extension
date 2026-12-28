@@ -33,18 +33,24 @@ public final class Gateway {
     }
 
     public void execute(Principal actor,UUID key,Job job,Consumer<Event> sink) {
-        if(!(job.payload() instanceof Job.Core || job.payload() instanceof Job.Repair))
-            throw new ResponseStatusException(BAD_REQUEST,"UNSUPPORTED_TASK");
         var upstream = provider.orElseThrow(()->new ResponseStatusException(SERVICE_UNAVAILABLE,"AI_PAUSED"));
         try(var lease = admission.check(actor,job)) {
-            String prompt = catalog.render(job);
-            UUID id = ledger.reserve(actor,key,job,r->chain.reserve(actor,job,r));
+            var plan = upstream.prepare(job.task(),catalog.render(job));
+            if(plan==null || plan.bounds()==null || plan.attempt()==null)
+                throw new ResponseStatusException(SERVICE_UNAVAILABLE,"AI_PAUSED");
+            UUID id = ledger.reserve(actor,key,job,plan.bounds(),r->chain.reserve(actor,job,r));
             var call = new Call(id,sink);
             UUID attempt = ledger.claim(id);
             boolean success = false;
             try {
-                var outcome = call.run(lease,upstream,prompt);
+                var outcome = call.run(lease,plan.attempt(),false);
                 settlement.finish(attempt,outcome);
+                if(outcome.kind()==Kind.CAPABILITY_REJECTED) {
+                    attempt = ledger.claimFallback(id);
+                    call = new Call(id,sink);
+                    outcome = call.run(lease,plan.attempt(),true);
+                    settlement.finish(attempt,outcome);
+                }
                 if(outcome.kind()==Kind.USED) {
                     chain.returned(id,call.text.toString());
                     success = true;
@@ -76,11 +82,11 @@ public final class Gateway {
         Call(UUID id,Consumer<Event> sink) { this.id=id; this.sink=sink; }
         void send(String type,Object data) { sink.accept(new Event(id,seq++,type,data)); }
 
-        Outcome run(Admission.Lease lease,Provider upstream,String prompt) {
+        Outcome run(Admission.Lease lease,Provider.Attempt upstream,boolean fallback) {
             Thread worker = Thread.ofVirtual().unstarted(()->{
                 try {
                     if(!timedOut && !Thread.currentThread().isInterrupted())
-                        transportResult = upstream.invoke(prompt,this::enqueue);
+                        transportResult = upstream.invoke(fallback,this::enqueue);
                 } catch(RuntimeException ignored) {
                     // Neither provider exceptions nor their messages cross the boundary.
                 } finally { ended.countDown(); }
@@ -133,8 +139,8 @@ public final class Gateway {
             if(timedOut || overflow) return new Outcome(Kind.PLATFORM_ERROR,usage,emitted);
             if(disconnected) return new Outcome(Kind.CANCELLED,usage,emitted);
             if(result==null) return new Outcome(Kind.UNKNOWN,null,emitted);
-            // This stage has no capability fallback adapter.
-            if(result.kind()==Kind.CAPABILITY_REJECTED || result.kind()==Kind.USED && text.isEmpty()
+            if(result.kind()==Kind.CAPABILITY_REJECTED && (fallback || emitted || usage!=null && usage.output()!=0)
+                    || result.kind()==Kind.USED && text.isEmpty()
                     || result.kind()==Kind.NOT_SENT && emitted) return new Outcome(Kind.PLATFORM_ERROR,usage,emitted);
             return new Outcome(result.kind(),usage,emitted);
         }

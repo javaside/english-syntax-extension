@@ -9,9 +9,10 @@
 `server/settings.gradle` 和 `server/build.gradle` 自成工程，依赖版本锁在 `server/gradle.lockfile`，不加载根工程。Java 文件相对 `server/src/main/java/dev/codetui/syntax/`：
 
 - `Server.java`：Spring Boot 入口、空响应存活检查，不启用默认用户，默认关闭请求详情和 Web 调试日志。
-- `security/SecurityConfig.java`：网页白名单链启用会话、CSRF；无状态兜底链不接受网页 Cookie，放行 `GET /health/live` 和自行校验 Bearer 的 `GET /api/v1/me`、`GET /api/v1/quota`、`POST /api/v1/ai/{core,repair}`，其余默认 401（含 `/login`、`/logout`）。
-- `ai/GatewayController.java`：`requireLearningDevice` 校验 learning 并取设备端别，限长解码与 SSE/JSON 响应。`ai/Gateway.java`：准入、模板、预留、认领、中断和结算；`ai/Provider.java` 仅测试栈注册 `FakeProvider`。
-- `ai/RepairChain.java`、`db/migration/V5__repair.sql`：原子更新唯一可修复父请求，限两轮，短存有序句摘要与输出摘要。
+- `security/SecurityConfig.java`：网页白名单链启用会话、CSRF；无状态兜底链不接受网页 Cookie，放行 `GET /health/live` 和自行校验 Bearer 的 `GET /api/v1/me`、`GET /api/v1/quota`、`POST /api/v1/ai/{core,repair,detail,sentence-details,correction,chat}`，其余默认 401（含 `/login`、`/logout`）。
+- `ai/GatewayController.java`：`requireLearningDevice` 校验 learning 并取设备端别，限长解码与 SSE/JSON 响应。`ai/Gateway.java`：准入、模板、预留、认领、中断和结算；`ai/Provider.java` 分离无 I/O 准备和按次传输。
+- `ai/TaskRules.java`：任务与模型上界。`ai/CompatibleProvider.java`：仅测试栈注册的本机 HTTP 出口，提取文本及用量。
+- `ai/RepairChain.java`、`db/migration/V5__repair.sql`：原子更新唯一可修复父请求，core 两轮、纠正一轮，短存输入摘要与输出摘要。
 - `quota/QuotaController.java`：只认 `quota.read` 设备令牌，返回当前账号 `{remaining,reserved,resetAt,policyVersion}`，重置时间为下一 UTC 午夜。
 - `quota/Ledger.java`、`quota/PricePolicy.java`、`db/migration/V4__ledger.sql`：版本化上界定价、全站/账号/追问日桶、幂等预留、首次及降级认领与只追加流水；详见 model-pipeline。
 - `quota/Admission.java`：Redis Lua 速率窗及限时并发租约。`quota/Settlement.java`、`quota/Recovery.java`、`db/migration/V4_1__settlement.sql`：按尝试结算、对账、断流暂停和定时释放。

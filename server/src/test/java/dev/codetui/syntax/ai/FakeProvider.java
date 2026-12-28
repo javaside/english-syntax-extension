@@ -13,7 +13,12 @@ final class FakeProvider implements Provider {
     volatile CountDownLatch release;
     volatile Thread worker;
 
-    public Outcome invoke(String prompt, Consumer<String> delta) {
+    public Plan prepare(Job.Task task,String prompt) {
+        return new Plan(new dev.codetui.syntax.quota.Ledger.Bounds(1,0,5000,10,1000000),
+                (fallback,delta)->invoke(prompt,delta));
+    }
+
+    private Outcome invoke(String prompt, Consumer<String> delta) {
         calls.add(prompt);
         delta.accept(" \n");
         if (fail) throw new IllegalStateException("private provider detail");

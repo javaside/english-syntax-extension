@@ -45,14 +45,32 @@ final class RepairChain {
 
     // Called within Ledger.reserve, after idempotency arbitration, before commit.
     void reserve(Principal actor,Job job,UUID id) {
-        if(job.payload() instanceof Job.Core core) {
+        var payload = job.payload();
+        byte[] root = switch(payload) {
+            case Job.Core core -> sentences(id,core.sentences());
+            case Job.Correction c -> sign("correction",id,Job.JSON.writeValueAsBytes(c));
+            default -> null;
+        };
+        if(root!=null) {
             db.update("""
                     insert into repair_chain(root_id,parent_id,round_no,expires_at,sentences)
                     select id,id,0,created_at+interval '15 minutes',? from quota_request where id=?
-                    """,sentences(id,core.sentences()),id);
+                    """,root,id);
             return;
         }
-        var p = (Job.Repair)job.payload();
+        if(payload instanceof Job.CorrectionRepair c) {
+            UUID parent = c.originalRequestId(); // Job requires previous == original
+            int claimed = db.update("""
+                    update repair_chain c set parent_id=?,round_no=1,output_digest=null
+                    from quota_request r where c.root_id=? and r.id=c.root_id and r.task='CORRECTION'
+                    and r.account_id=? and r.device_id=? and r.client=? and r.template_version=?
+                    and c.parent_id=c.root_id and c.round_no=0 and c.sentences=? and c.output_digest=? and c.expires_at>?
+                    """,id,parent,actor.accountId(),actor.deviceId(),job.client().name(),job.templateVersion(),
+                    sign("correction",parent,Job.JSON.writeValueAsBytes(c.correction())),sign("output",parent,c.raw().getBytes(UTF_8)),now());
+            if(claimed!=1) throw new ResponseStatusException(CONFLICT,"INVALID_REPAIR");
+            return;
+        }
+        if(!(payload instanceof Job.Repair p)) return;
         var failed = p.groups().stream().map(Job.Group::sentenceId).toList();
         var next = p.sentences().stream().filter(s->failed.contains(s.sentenceId())).toList();
         var parent = p.previousRequestId();

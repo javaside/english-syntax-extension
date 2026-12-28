@@ -1,9 +1,12 @@
 package dev.codetui.syntax.ai;
 
+import dev.codetui.syntax.quota.Ledger;
 import dev.codetui.syntax.quota.Settlement.Outcome;
 import java.util.function.Consumer;
 
-/** Synchronous, interruptible, no retries. Emit only normalized text, including buffered responses. */
+/** Prepare performs no I/O. Each invocation requires a separate committed attempt. */
 public interface Provider {
-    Outcome invoke(String prompt, Consumer<String> delta);
+    record Plan(Ledger.Bounds bounds, Attempt attempt) {}
+    interface Attempt { Outcome invoke(boolean fallback, Consumer<String> delta); }
+    Plan prepare(Job.Task task,String prompt);
 }

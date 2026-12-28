@@ -120,8 +120,18 @@ public final class Ledger {
         return reserve(actor,key,job,id -> {});
     }
 
-    /** A repair must consume its parent in the same commit as the new reservation. */
+    public record Bounds(long version,int envelopeBytes,int output,int hidden,long maxMicros) {
+        public Bounds {
+            if(version<=0 || envelopeBytes<0 || output<=0 || hidden<0 || maxMicros<=0) throw paused();
+        }
+    }
+
     public UUID reserve(Principal actor, UUID key, Job job, java.util.function.Consumer<UUID> onReserved) {
+        return reserve(actor,key,job,null,onReserved);
+    }
+
+    /** A repair must consume its parent in the same commit as the new reservation. */
+    public UUID reserve(Principal actor, UUID key, Job job, Bounds bounds, java.util.function.Consumer<UUID> onReserved) {
         var hash = digest(job);
         var prompt = catalog.render(job);
         return tx.execute(s -> {
@@ -129,6 +139,12 @@ public final class Ledger {
             checkDuplicate(actor,key,job,hash);
             var p = active.orElseThrow(Ledger::paused);
             var cost = p.maximum(prompt);
+            if(bounds!=null) {
+                if(bounds.version!=p.version() || bounds.output>p.outputMax() || bounds.hidden>p.hiddenMax()) throw paused();
+                long input = prompt.getBytes(java.nio.charset.StandardCharsets.UTF_8).length + (long)bounds.envelopeBytes;
+                cost = p.price(input,p.outputMax(),p.hiddenMax());
+                if(cost.micros()>bounds.maxMicros) throw new ResponseStatusException(CONTENT_TOO_LARGE,"INPUT_TOO_LARGE");
+            }
             var day = today();
             var site = lock(day,"SITE",SITE);
             var account = lock(day,"ACCOUNT",actor.accountId());

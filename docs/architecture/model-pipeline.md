@@ -12,11 +12,15 @@
 
 `Settlement.finish` 只接服务端 Outcome，按预留版本计算输入/输出/隐藏单位，usage 为实扣积分。NOT_SENT 全退，USED（含校验不合格）及主动 CANCELLED 仅收核实量；平台错误只记全站。仅首次输出前明确 CAPABILITY_REJECTED 转 FALLBACK，`claimFallback` 保留原积分，另占当日同上界全站预算。未知费用记满并告警，UNVERIFIED 可由后续核实回调追加差额；1 小时内三次取消或未知中断暂停账号 1 小时。Recovery 每秒扫描，按预留时刻起 900 秒到期，未认领释放，已派发不重派；到期后只对账全站，不追扣。请求幂等记录当前不清理（含超过 48 小时及未决）。
 
-## 官方 core 网关（仅测试实现 Provider）
+## 官方六任务网关（仅本地假上游）
+
+`Provider.prepare` 在认领前只生成计划，不访问网络。`CompatibleProvider` 不注册生产 Bean，不接受 URL；仅测试注入 127.0.0.1 端口，固定 `/v1/chat/completions`、local-fixture、单条模板 user 消息、reasoning_effort=none，禁代理与重定向。`TaskRules` 绑定审核过的策略版本、上下文、隐藏上限、静默毫秒数和每任务输入字节、输出 token、单次微货币上限。假上游约定每个请求体字节至多一个输入单位；流式和缓冲两种序列化体取较大值，含 JSON 转义与消息封装。账本在原模板字节上加封装差值，仍以策略输出/隐藏上限预留；版本或覆盖不足 503，输入、上下文或单次费用越界 413。真实模型未核实封装、隐藏计费及供应商限额，禁止启用。
+
+HTTP 上游响应限 2 MiB；仅规范化非空 content 重置静默截止，注释不续期。JSON 取 message，SSE 取 delta 且须 [DONE]。成功须有界整数 usage：prompt_tokens、completion_tokens（含 completion_tokens_details.reasoning_tokens，计价时拆出隐藏部分）。只有输出前 400 JSON 独立 error 明确 unsupported_parameter/stream 时，先结算再 claimFallback，在同一租约内改缓冲一次，仍禁思考；不重放断流或其他错误。
 
 从 Redis 准入前起算 840 秒绝对截止，`Lease.guard` 在启动独立传输线程之前绑定中断，分片与探活不延期。按单调时钟每 250ms 探活，缓冲模式持续收片也写 JSON 前导空格。断连中断传输，最多等 250ms 收取用量，按 CANCELLED 结算；绝对截止唤醒读循环，不等上游退出，按平台错误结算并释放租约。仅请求线程结算，迟到分片与结果丢弃，未知失败不重派。响应只转规范化文本，累计最多 131072 UTF-16 单元。确认结算后才开放下一轮，未完成的父请求无输出凭证。
 
-`repair_chain` 从 core 预留时起 15 分钟失效，分钟级清理。以 quota.digest-key 分域 HMAC-SHA256 绑定父 ID、有序逐句完整 DTO 和输出 UTF-8 字节（不 trim、不重排 JSON）。`Job.subset` 复核 missing/duplicate/invalid 和 rawOccurrence，保留原数组内成分下标，非 JSON 必须全集。失败 ID 并集决定新轮的输入，下轮重送这批原句；可相等不可扩大。不判断语法。每轮新键独立预留，最多两轮。
+`repair_chain` 从 core 预留时起 15 分钟失效，分钟级清理。以 quota.digest-key 分域 HMAC-SHA256 绑定父 ID、有序逐句完整 DTO 和输出 UTF-8 字节（不 trim、不重排 JSON）。`Job.subset` 复核 missing/duplicate/invalid 和 rawOccurrence，保留原数组内成分下标，非 JSON 必须全集。失败 ID 并集决定新轮的输入，下轮重送这批原句；可相等不可扩大。不判断语法。每轮新键独立预留，最多两轮。纠正同样从首次预留起限 15 分钟，改绑完整 correction（含既有 core、反馈），只准原请求作父一次；详解与追问不建链。
 
 ## 官方 v1 模板边界（尚未接通客户端）
 

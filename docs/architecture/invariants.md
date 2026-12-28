@@ -1,5 +1,7 @@
 # 不变量与陷阱
 
+官方出口：模板字节不是封装后输入上界，必须计入转义和服务器参数，两种传输形态取大，且每次派发单独认领。缺可靠模型上界不注册，禁止跟随重定向或用收到的错误文本决定重试。断流已收到可信 usage 时仍要交结算，否则误占全站满额；平台错误不扣用户。`ProviderTest.boundedOperations`、`fallbackOnlyOnce`、`truncatedAfterVerifiedUsageChargesOnlySite` 守护。
+
 官方修复：幂等判重必须先于消费父请求，条件更新父 ID 与独立预留同事务，否则同键重查被误拒、并行抢修可能多派或留下冻结。`GatewayTest.repairBoundToPreviousOutput`、`concurrentRepair` 用真实设备令牌、账本、Redis 和假模型调用数守护；断流不能跳过结算。
 
 官方结算：未知结果与未核实成本分开，只有 UNVERIFIED 能追加一次差额；只允许最新尝试结清尚未到期的用户预留。否则有用量的 UNKNOWN 重复回调会冲减全站两次，降级中迟到的首次账单还会提前释放积分。`RecoveryTest.knownPlatformCostOnlyOnce`、`lateFirstCostCannotConsumeFallbackHold` 钉住。

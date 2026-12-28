@@ -33,7 +33,8 @@ class GatewayTest {
     String body(Payload payload) {
         return JSON.writeValueAsString(Map.of("contract",1,"templateVersion",21,"payload",payload));
     }
-    @BeforeAll void start() {
+    @BeforeAll void start() { start(fake); }
+    void start(Provider fake) {
         pg.start(); redis.start();
         var spring = new SpringApplication(Server.class);
         spring.addInitializers(ctx -> ctx.getBeanFactory().registerSingleton("fake",fake));

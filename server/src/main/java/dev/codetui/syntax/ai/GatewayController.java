@@ -22,7 +22,7 @@ final class GatewayController {
         this.gateway=gateway;
     }
 
-    @PostMapping("/api/v1/ai/{route:core|repair}")
+    @PostMapping("/api/v1/ai/{route:core|repair|detail|sentence-details|correction|chat}")
     void post(@PathVariable String route,HttpServletRequest request,HttpServletResponse response) throws IOException {
         response.setHeader("Cache-Control","no-store");
         response.setContentType("application/json");
