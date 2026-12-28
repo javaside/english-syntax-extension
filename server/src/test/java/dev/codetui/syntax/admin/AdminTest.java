@@ -103,6 +103,28 @@ class AdminTest extends SharedQuotaTest {
             assertEquals(2,ledger.quota(devices.require(idea,"learning")).policyVersion());
         } finally { db.update("update quota_active set version=1"); }
     }
+    @Test void policyCutAlertsOnEscalationOnly() {
+        app.getBean(org.springframework.transaction.support.TransactionTemplate.class).executeWithoutResult(tx->{
+            tx.setRollbackOnly();
+            reserve();
+            db.update("update quota_bucket set used=400,reserved=320 where kind='SITE'");
+            int version=1;
+            for(int cap:new int[]{900,850,800,720,900,1000}) {
+                int next=version+10;
+                db.update("insert into quota_policy values (?,?,500,100,1,1000000,1000000,20,9,2)",next,cap);
+                int warn=count("security_event where event='WARN'");
+                int preload=count("security_event where event='PRELOAD'");
+                int all=count("security_event where event='ALL'");
+                try {
+                    mvc.perform(admin("policies").param("expected",""+version).param("version",""+next)).andExpect(status().isNoContent());
+                } catch(Exception e) { throw new AssertionError(e); }
+                assertEquals(warn+(version==1?1:0),count("security_event where event='WARN'"));
+                assertEquals(preload+(cap==800?1:0),count("security_event where event='PRELOAD'"));
+                assertEquals(all+(cap==720?1:0),count("security_event where event='ALL'"));
+                version=next;
+            }
+        });
+    }
     @Test void thresholds() throws Exception {
         var core=reserve();
         var vectors=json.readTree(java.nio.file.Files.readString(java.nio.file.Path.of("../shared-fixtures/official-ai-v1.json"))).get("vectors");

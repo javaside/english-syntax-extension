@@ -10,7 +10,7 @@ Chrome 授权独立于模型适配器。构建固定 `VITE_OFFICIAL_ORIGIN`（�
 
 ## 官方日预算（尚未接通供应商）
 
-V6 按 UTC 全站已用加预留分级，达到 80% WARN、90% PRELOAD（两类详解）、100% ALL；SITE 桶更新向上跨级写安全事件并发 PostgreSQL `budget_alert` 通知，释放后按实时压力重算。人工暂停独立，OPEN 不解除预算门。预留和两次认领都持 quota_active 共享锁，暂停或版本切换更新同一行；暂停先提交则后续认领拒绝并退款，不撤销已提交的派发。
+V6 按 UTC 全站已用加预留分级，达到 80% WARN、90% PRELOAD（两类详解）、100% ALL；SITE 桶更新或策略切换下调限额（V7 按 UTC 当日同一笔已用加预留比较新旧限额）向上跨级时，同事务写入目标级别的安全事件并在提交后发 PostgreSQL `budget_alert` 通知，释放后按实时压力重算。人工暂停独立，OPEN 不解除预算门。预留和两次认领都持 quota_active 共享锁，暂停或版本切换更新同一行；暂停先提交则后续认领拒绝并退款，不撤销已提交的派发。
 
 `quota_active` 指向不可变 `quota_policy`，迁移不填任何价格和预算。输入按完整模板 UTF-8 字节、输出和隐藏按各自上限分别乘每百万单位微货币价格并向上取整，合计再按每积分微货币数向上取整。费率必须能覆盖供应商封装等额外开销，未经核实不得启用。缺策略、缺 `quota.digest-key`（Base64 编码至少 32 随机字节）或运算溢出拒绝预留。
 
@@ -20,7 +20,7 @@ V6 按 UTC 全站已用加预留分级，达到 80% WARN、90% PRELOAD（两类�
 
 网关须先在请求线程 `Admission.check(actor,job)`，持 Lease 至结算并关闭。`quota.limits` 依次为账号/IP/全站每分钟次数和相同顺序并发上限，六个正整数逗号分隔。仅取 remoteAddr，不读转发头；Redis Lua 原子取六窗，限流 429，配置缺失或 Redis 失败 503。关闭仅删除本次并发成员，崩溃租约 15 分钟过期，供应商调用须在租约内结束。预载不提额，`quota_active.preload_paused` 保守阻断两种详解，`paused` 阻断全部；两次认领均复核版本、预算、暂停及设备归属、客户端、learning、有效期、撤权。
 
-`Settlement.finish` 只接服务端 Outcome，按预留版本计算输入/输出/隐藏单位，usage 为实扣积分。NOT_SENT 全退，USED（含校验不合格）及主动 CANCELLED 仅收核实量；平台错误只记全站。仅首次输出前明确 CAPABILITY_REJECTED 转 FALLBACK，`claimFallback` 保留原积分，另占当日同上界全站预算。未知费用记满并告警，UNVERIFIED 可由后续核实回调追加差额；1 小时内三次取消或未知中断暂停账号 1 小时。Recovery 每秒扫描，按预留时刻起 900 秒到期，未认领释放，已派发不重派；到期后只对账全站，不追扣。请求幂等记录当前不清理（含超过 48 小时及未决）。
+`Settlement.finish` 只接服务端 Outcome，按预留版本计算输入/输出/隐藏单位，usage 为实扣积分。NOT_SENT 全退，USED（含校验不合格）及主动 CANCELLED 仅收核实量；平台错误只记全站。仅首次输出前明确 CAPABILITY_REJECTED 转 FALLBACK，`claimFallback` 保留原积分，另占当日同上界全站预算。未知费用记满并告警，UNVERIFIED 可由后续核实回调追加差额；1 小时内三次取消或未知中断暂停账号 1 小时。Recovery 每秒扫描，按预留时刻起 900 秒到期，未认领释放，已派发不重派；到期后只对账全站，不追扣。已决且所有尝试均已对账的请求幂等记录自 settled_at 起保留 48 小时后清理；未决或费用未核实的记录继续保留。
 
 ## 官方六任务网关（仅本地假上游）
 
