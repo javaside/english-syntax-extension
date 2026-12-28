@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="zh"><meta charset="utf-8"><meta name="referrer" content="no-referrer">
+<title>确认设备授权</title><h1>确认设备授权</h1>
+<p th:text="|账号 ${account}，客户端 ${client}|"></p>
+<p>学习请求会将所选英文内容及必要上下文发送到官方服务和模型提供方。只授权你发起的请求，可在账号页撤销。</p>
+<form method="post" th:action="@{/oauth2/authorize}">
+<input type="hidden" name="client_id" th:value="${client}"><input type="hidden" name="state" th:value="${state}">
+<p th:each="s : ${scopes}"><input type="hidden" name="scope" th:value="${s}"><span th:text="${s == 'learning' ? '使用学习服务' : '读取本人额度'}"></span></p>
+<button>允许</button></form>
+<form method="post" th:action="@{/oauth2/authorize}">
+<input type="hidden" name="client_id" th:value="${client}"><input type="hidden" name="state" th:value="${state}">
+<button>取消</button></form></html>

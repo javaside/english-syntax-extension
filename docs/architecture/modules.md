@@ -9,7 +9,11 @@
 `server/settings.gradle` 和 `server/build.gradle` 自成工程，依赖版本锁在 `server/gradle.lockfile`，不加载根工程。Java 文件相对 `server/src/main/java/dev/codetui/syntax/`：
 
 - `Server.java`：Spring Boot 入口、空响应存活检查，不启用默认用户，默认关闭请求详情和 Web 调试日志。
-- `security/SecurityConfig.java`：网页白名单链启用会话、CSRF；无状态兜底链不接受网页 Cookie，只放行 `GET /health/live`，其余默认 401（含 `/login`、`/logout`）。
+- `security/SecurityConfig.java`：网页白名单链启用会话、CSRF；无状态兜底链不接受网页 Cookie，放行 `GET /health/live` 和自行校验 Bearer 的 `GET /api/v1/me`，其余默认 401（含 `/login`、`/logout`）。
+- `security/OAuthConfig.java`：Spring Security 7.1.3 授权服务器，仅 `/oauth2/authorize`（GET 发起、POST 确认或取消，独立 CSRF）、POST `/oauth2/token`、POST `/oauth2/revoke`。公开客户端 `idea` 限 `http://127.0.0.1:{1..65535}/oauth/callback`，`chrome` 限 `https://{oauth.chrome-id}.chromiumapp.org/oauth/callback`（按环境配置单个扩展 ID，缺省不注册 Chrome）；授权码及 S256 由框架签发校验，换码回调逐字一致。NONE 客户端刷新和撤销按 client_id 与令牌摘要绑定，不使用共享秘密。
+- `security/TokenStore.java`：单实例内存保存框架待确认请求（5 分钟）、一次性授权码摘要（60 秒）；重启中断的授权须重来，不影响已发设备。多实例上线前需共享短期授权状态或保证请求亲和。
+- `security/DeviceSessionService.java`、`db/migration/V3__devices.sql`：PostgreSQL 保存不透明令牌 SHA-256 摘要。`require(token,scope)` 逐请求验证账号、设备、期限和权限，返回内部 `Principal(accountId,deviceId)`。访问 10 分钟，刷新族绝对 30 天，轮换同时替换访问令牌；按设备锁行，旧刷新摘要命中先提交撤族再返回 invalid_grant。客户端须单飞，丢响应重新授权，不重试旧令牌。
+- `identity/AccountController.java`、`templates/{consent,account}.html`：`/consent` 从授权记录读取账号对应的客户端及权限（learning、quota.read），每次确认；`/account` 显示登录与设备时间，POST `/account/{revoke,logout,delete}` 分别撤本人设备、退出网页、注销并移除身份和撤销全设备。`/api/v1/me` 要求 learning。
 - `identity/LoginController.java`、`templates/login.html`：GET `/login/page`；POST `/login/email/start` 统一跳转，POST `/login/email/verify` 验证。已登录 POST `/login/bind` 开始 5 分钟绑定流程，先重验原身份，再验另一方。开始绑定及每次成功验证均换会话 ID，验证码不能跨步骤复用。`application.properties` 限本站 Secure、HttpOnly、SameSite=Lax、仅 Cookie 跟踪。
 - `identity/GithubLogin.java`：POST `/login/github`，GET `/login/github/callback`，Spring Security 授权码 + PKCE、会话单次 state，无额外 scope；取数字 ID 即丢弃令牌。`login.github.{id,secret,authorize,token,user,callback}` 缺一禁用，地址仅可信配置，HTTP 仅限 127.0.0.1 测试。
 - `identity/IdentityService.java`：按已验证的供应方和 subject 解析内部账号 UUID，不按 GitHub 邮箱合并，绑定冲突拒绝。

@@ -14,14 +14,15 @@ public class SecurityConfig {
     @org.springframework.core.annotation.Order(1)
     SecurityFilterChain browser(HttpSecurity http) throws Exception {
         return http.securityMatcher("/login/page", "/login/email/start", "/login/email/verify",
-                        "/login/github", "/login/github/callback", "/login/bind")
+                        "/login/github", "/login/github/callback", "/login/bind", "/consent", "/account", "/account/*")
                 .logout(logout -> logout.disable())
                 .exceptionHandling(errors -> errors.accessDeniedHandler((request, response, failure) ->
                         response.setStatus(HttpServletResponse.SC_FORBIDDEN)))
                 .authorizeHttpRequests(routes -> routes
                         .requestMatchers(HttpMethod.GET, "/login/page", "/login/github/callback").permitAll()
                         .requestMatchers(HttpMethod.POST, "/login/email/start", "/login/email/verify", "/login/github").permitAll()
-                        .requestMatchers(HttpMethod.POST, "/login/bind").authenticated()
+                        .requestMatchers(HttpMethod.GET, "/account", "/consent").authenticated()
+                        .requestMatchers(HttpMethod.POST, "/login/bind", "/account/revoke", "/account/delete", "/account/logout").authenticated()
                         .anyRequest().denyAll())
                 .build();
     }
@@ -35,7 +36,7 @@ public class SecurityConfig {
                 .exceptionHandling(errors -> errors.authenticationEntryPoint((request, response, failure) ->
                         response.setStatus(HttpServletResponse.SC_UNAUTHORIZED)))
                 .authorizeHttpRequests(routes -> routes
-                        .requestMatchers(HttpMethod.GET, "/health/live").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/health/live", "/api/v1/me").permitAll()
                         .anyRequest().denyAll())
                 .build();
     }

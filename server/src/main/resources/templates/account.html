@@ -1,0 +1,11 @@
+<!doctype html>
+<html lang="zh"><meta charset="utf-8"><meta name="referrer" content="no-referrer">
+<title>账号与设备</title><h1>账号与设备</h1>
+<p th:text="|账号 ${account}，登录时间 ${session.loginTime}|"></p>
+<form th:each="device : ${devices}" method="post" th:action="@{/account/revoke}">
+<span th:text="|${device.client}，授权时间 ${device.created}|"></span>
+<input type="hidden" name="deviceId" th:value="${device.id}"><button>撤销此设备</button></form>
+<form method="post" th:action="@{/account/logout}"><button>退出网页登录</button></form>
+<details><summary>注销账号</summary>
+<form method="post" th:action="@{/account/delete}"><button>确认注销、删除身份绑定并撤销全部设备</button></form></details>
+</html>

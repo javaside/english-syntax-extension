@@ -173,7 +173,12 @@ public class LoginController {
         }
         request.changeSessionId();
         new HttpSessionCsrfTokenRepository().saveToken(null, request, response);
-        home(response);
+        session.setAttribute("loginTime", clock.instant());
+        if (session.getAttribute("resume") instanceof String location) {
+            session.removeAttribute("resume");
+            response.setStatus(302);
+            response.setHeader("Location", location);
+        } else home(response);
     }
 
     private void home(HttpServletResponse response) {

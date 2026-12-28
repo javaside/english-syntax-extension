@@ -11,4 +11,5 @@
 <label>验证码 <input name="code" autocomplete="one-time-code" required></label><button>验证邮箱</button></form>
 <form method="post" th:action="@{/login/github}"><button>通过 GitHub 验证</button></form>
 <form method="post" th:action="@{/login/bind}" th:if="${account != null}"><button>绑定另一身份（先验证当前身份，再验证新身份）</button></form>
+<a th:if="${account != null}" href="/account">管理设备与账号</a>
 </html>
