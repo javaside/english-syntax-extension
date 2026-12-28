@@ -30,6 +30,8 @@ class BootstrapTest {
                 assertEquals(401, get("/api/other").statusCode());
                 assertEquals(401, post("/health/live").statusCode());
                 assertEquals(401, get("/login").statusCode());
+                assertEquals(401, get("/logout").statusCode());
+                assertEquals(401, post("/logout").statusCode());
             }
         }
     }

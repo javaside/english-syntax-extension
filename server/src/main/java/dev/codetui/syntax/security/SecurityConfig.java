@@ -14,6 +14,7 @@ public class SecurityConfig {
     SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
         // No cookie authentication or writable routes. Revisit CSRF before adding either.
         return http.csrf(csrf -> csrf.disable())
+                .logout(logout -> logout.disable())
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .exceptionHandling(errors -> errors.authenticationEntryPoint((request, response, failure) ->
                         response.setStatus(HttpServletResponse.SC_UNAUTHORIZED)))
