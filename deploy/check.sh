@@ -5,12 +5,21 @@ drill() {
   cd "$(dirname "${BASH_SOURCE[0]}")"
   [[ -f compose.yaml ]] || { echo 'Missing isolated compose.yaml' >&2; exit 1; }
   [[ -z ${DOCKER_HOST-}${DOCKER_CONTEXT-}${COMPOSE_PROJECT_NAME-}${COMPOSE_FILE-}${DRILL_DIR-}${BUILDX_BUILDER-}${BUILDKIT_HOST-} ]] || exit 2
-  socket=$(docker context inspect --format '{{.Endpoints.docker.Host}}')
-  case "$socket" in
-    unix:///var/run/docker.sock|"unix://$HOME/.docker/run/docker.sock") ;;
-    *) echo 'Local Docker socket required' >&2; exit 2;;
-  esac
-  export DOCKER_HOST=$socket
+  [[ ${SYNTAX_DRILL_TARGET-} == development-desktop ]] || {
+    echo 'Requires explicit SYNTAX_DRILL_TARGET=development-desktop on a development Mac' >&2
+    exit 2
+  }
+  local sock="$HOME/.docker/run/docker.sock"
+  # Never query an arbitrary daemon, even through /var/run/docker.sock.
+  [[ $(uname -s) == Darwin && $EUID != 0 && -S $sock && -O $sock && ! -L $sock &&
+     -z ${DOCKER_CONFIG-}${DOCKER_TLS_VERIFY-}${DOCKER_CERT_PATH-} ]] || exit 2
+  [[ $(docker context show) == desktop-linux ]] || exit 2
+  [[ $(docker context inspect desktop-linux --format '{{.Endpoints.docker.Host}}') == "unix://$sock" ]] || exit 2
+  export DOCKER_HOST="unix://$sock"
+  local identity
+  identity=$(docker info --format '{{.OperatingSystem}}|{{.Name}}|{{.OSType}}|{{.Swarm.LocalNodeState}}') || exit 2
+  [[ $identity == 'Docker Desktop|docker-desktop|linux|inactive' ]] || exit 2
+  export BUILDX_BUILDER=default
   unset COMPOSE_PROFILES COMPOSE_ENV_FILES
   umask 077
   project=syntaxdrill$(openssl rand -hex 16)
@@ -46,8 +55,29 @@ seed() {
        sha256('DrillCanary'::bytea),now()+interval '10 min',sha256('drill-refresh'::bytea) from accounts;"
 }
 
+dispatch_check() {
+  local result unbudgeted_dispatches positive_dispatches
+  # Run a second, loopback-only application with a test provider, on the same disposable DB.
+  (cd "$DRILL_DIR" && jar xf ../../server/build/libs/syntax-server.jar BOOT-INF)
+  javac --release 21 -proc:none -cp "$DRILL_DIR/BOOT-INF/classes:$DRILL_DIR/BOOT-INF/lib/*" \
+    -d "$DRILL_DIR/BOOT-INF/classes" DispatchDrill.java
+  chmod -R a+rX "$DRILL_DIR/BOOT-INF"
+  result=$(dc run --rm --no-deps -T -v "$DRILL_DIR/BOOT-INF:/fixture:ro" --entrypoint java app \
+    -XX:MaxRAMPercentage=55 -cp '/fixture/classes:/fixture/lib/*' dev.codetui.syntax.ai.DispatchDrill)
+  [[ $result =~ dispatches=([0-9]+):([0-9]+)$ ]] || exit 1
+  unbudgeted_dispatches=${BASH_REMATCH[1]}
+  positive_dispatches=${BASH_REMATCH[2]}
+  echo "unbudgeted_dispatches=$unbudgeted_dispatches positive_dispatches=$positive_dispatches"
+  test "$unbudgeted_dispatches" -eq 0
+  test "$positive_dispatches" -eq 1
+  test "$(sql 'select count(*) from quota_attempt')" -eq 1
+  test "$(sql "select count(*) from quota_attempt where outcome='USED' and charged>0")" -eq 1
+  test "$(sql "select sum(reserved) from quota_bucket")" -eq 0
+  test "$(sql "select sum(used)=(select sum(charged) from quota_attempt) from quota_bucket where kind='SITE'")" = t
+}
+
 closedByDefault() {
-  local public_db_ports unbudgeted_dispatches logs
+  local public_db_ports logs
   for service in db redis app proxy probe; do
     public_db_ports=$(docker inspect -f '{{len .HostConfig.PortBindings}}' "$(dc ps -q "$service")")
     test "$public_db_ports" -eq 0
@@ -87,14 +117,14 @@ server.close();
 const statuses=await Promise.all(Array.from({length:24},async()=> (await hit('/health/live')).status));
 assert.ok(statuses.includes(429));
 JS
-  unbudgeted_dispatches=$(sql 'select count(*) from quota_attempt')
-  test "$unbudgeted_dispatches" -eq 0
+  test "$(sql 'select count(*) from quota_attempt')" -eq 0
+  dispatch_check
   logs=$(dc logs --no-color proxy app db)
   [[ $logs == *'status=429'* && $logs != *DrillCanary* ]]
   route_test 200
   dc exec -T proxy sh -ec 'mv /etc/nginx/conf.d/official.conf /tmp/disabled; nginx -s reload'
   route_test 404
-  echo 'closedByDefault OK: ports=0 attempts=0; stream, rate, logs and rollback checked'
+  echo 'closedByDefault OK: ports=0 default_attempts=0 control_settled=1; stream, rate, logs and rollback checked'
 }
 
 route_test() {

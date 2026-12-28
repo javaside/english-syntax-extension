@@ -2,13 +2,13 @@
 
 ## 官方入口：仅本地演练，不是生产安装脚本
 
-仓库根使用 Java 21、Node 22、OpenSSL、本地 Docker Compose（支持 `up --wait`）：
+仅在确认不承载生产业务的开发 Mac 上显式授权演练。两脚本还要求非 root、desktop-linux 上下文、本人持有的 `~/.docker/run/docker.sock`、Docker Desktop Linux 引擎（docker-desktop，Swarm inactive）；普通本地 socket 不足以证明隔离。仓库根使用 JDK 21、Node 22、OpenSSL、本地 Docker Compose（支持 `up --wait`）：
 
 ```bash
 ./gradlew -p server clean test bootJar --rerun-tasks
 docker compose -f deploy/compose.yaml config --quiet
-bash deploy/check.sh
-bash deploy/restore-check.sh
+SYNTAX_DRILL_TARGET=development-desktop bash deploy/check.sh
+SYNTAX_DRILL_TARGET=development-desktop bash deploy/restore-check.sh
 ```
 
 不传参数、项目名、Docker 目标、秘密或外部配置。每次创建随机项目和只读假凭据，退出仅回收本次栈。代理日志只记状态，应用关闭日志。入口测试含模拟旧站、独立假直连、撤下官方 vhost 后的探测。恢复测试以一次性 AES-GCM 密钥分别封装 pg_dump 与较新的删除记录，模拟淘汰 30 天前归档；密钥、归档不保留，不是定时备份服务。
