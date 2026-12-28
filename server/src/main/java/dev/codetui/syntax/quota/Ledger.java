@@ -117,6 +117,11 @@ public final class Ledger {
     }
 
     public UUID reserve(Principal actor, UUID key, Job job) {
+        return reserve(actor,key,job,id -> {});
+    }
+
+    /** A repair must consume its parent in the same commit as the new reservation. */
+    public UUID reserve(Principal actor, UUID key, Job job, java.util.function.Consumer<UUID> onReserved) {
         var hash = digest(job);
         var prompt = catalog.render(job);
         return tx.execute(s -> {
@@ -145,6 +150,7 @@ public final class Ledger {
             if (site.remaining(p.siteLimit()) < cost.micros()) throw paused();
             if (account.remaining(p.accountLimit()) < cost.points() || chat && sub.remaining(p.chatLimit()) < cost.points())
                 throw new ResponseStatusException(TOO_MANY_REQUESTS,"QUOTA_EXHAUSTED");
+            onReserved.accept(id);
             adjust(id,day,"SITE",SITE,cost.micros());
             adjust(id,day,"ACCOUNT",actor.accountId(),cost.points());
             if (chat) adjust(id,day,"CHAT",actor.accountId(),cost.points());

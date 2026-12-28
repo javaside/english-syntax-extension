@@ -36,6 +36,7 @@ public class SecurityConfig {
                 .exceptionHandling(errors -> errors.authenticationEntryPoint((request, response, failure) ->
                         response.setStatus(HttpServletResponse.SC_UNAUTHORIZED)))
                 .authorizeHttpRequests(routes -> routes
+                        .requestMatchers(HttpMethod.POST, "/api/v1/ai/core", "/api/v1/ai/repair").permitAll()
                         .requestMatchers(HttpMethod.GET, "/health/live", "/api/v1/me", "/api/v1/quota").permitAll()
                         .anyRequest().denyAll())
                 .build();

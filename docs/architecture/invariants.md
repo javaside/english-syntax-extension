@@ -1,5 +1,7 @@
 # 不变量与陷阱
 
+官方修复：幂等判重必须先于消费父请求，条件更新父 ID 与独立预留同事务，否则同键重查被误拒、并行抢修可能多派或留下冻结。`GatewayTest.repairBoundToPreviousOutput`、`concurrentRepair` 用真实设备令牌、账本、Redis 和假模型调用数守护；断流不能跳过结算。
+
 官方结算：未知结果与未核实成本分开，只有 UNVERIFIED 能追加一次差额；只允许最新尝试结清尚未到期的用户预留。否则有用量的 UNKNOWN 重复回调会冲减全站两次，降级中迟到的首次账单还会提前释放积分。`RecoveryTest.knownPlatformCostOnlyOnce`、`lateFirstCostCannotConsumeFallbackHold` 钉住。
 
 每一条都是**已经踩过**的坑。格式统一为:规则 → 为什么 → 违反时的症状 → 守护它的测试。

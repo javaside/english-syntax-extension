@@ -1,0 +1,136 @@
+package dev.codetui.syntax.ai;
+
+import dev.codetui.syntax.quota.*;
+import dev.codetui.syntax.quota.Settlement.*;
+import dev.codetui.syntax.security.DeviceSessionService.Principal;
+import org.springframework.stereotype.Service;
+import org.springframework.web.server.ResponseStatusException;
+import java.time.Instant;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.function.Consumer;
+import static org.springframework.http.HttpStatus.*;
+
+@Service
+public final class Gateway {
+    public record Event(UUID requestId,int seq,String type,Object data) {}
+    record Delta(String content) {}
+    record Failure(String code,Instant retryAt,boolean dispatched) {}
+    interface Connection extends Consumer<Event> { void heartbeat(); }
+    private final Admission admission;
+    private final Ledger ledger;
+    private final RepairChain chain;
+    private final Settlement settlement;
+    private final Optional<Provider> provider;
+    private final TemplateCatalog catalog = new TemplateCatalog();
+
+    Gateway(Admission admission,Ledger ledger,RepairChain chain,Settlement settlement,Optional<Provider> provider) {
+        this.admission = admission;
+        this.ledger = ledger;
+        this.chain = chain;
+        this.settlement = settlement;
+        this.provider = provider;
+    }
+
+    public void execute(Principal actor,UUID key,Job job,Consumer<Event> sink) {
+        if(!(job.payload() instanceof Job.Core || job.payload() instanceof Job.Repair))
+            throw new ResponseStatusException(BAD_REQUEST,"UNSUPPORTED_TASK");
+        var upstream = provider.orElseThrow(()->new ResponseStatusException(SERVICE_UNAVAILABLE,"AI_PAUSED"));
+        try(var lease = admission.check(actor,job)) {
+            String prompt = catalog.render(job);
+            UUID id = ledger.reserve(actor,key,job,r->chain.reserve(actor,job,r));
+            var call = new Call(id,sink);
+            UUID attempt = ledger.claim(id);
+            boolean success = false;
+            try {
+                var outcome = call.run(lease,upstream,prompt);
+                settlement.finish(attempt,outcome);
+                if(outcome.kind()==Kind.USED) {
+                    chain.returned(id,call.text.toString());
+                    success = true;
+                }
+            } catch(RuntimeException unavailable) {
+                // A lost commit acknowledgement is not a reason to send again. Recovery owns stale holds.
+                System.getLogger(Gateway.class.getName()).log(System.Logger.Level.WARNING,"Gateway settlement uncertain: {0}",id);
+            }
+            if(!call.disconnected) {
+                if(success) call.send("done",Map.of());
+                else call.send("error",new Failure("UPSTREAM_ERROR",null,true));
+            }
+        }
+    }
+
+    // Keep servlet writes and settlement on the request thread. Only the isolated transport
+    // thread is interrupted; never carry a cancellation into JDBC or Redis cleanup.
+    private static final class Call {
+        final UUID id;
+        final Consumer<Event> sink;
+        final StringBuilder text = new StringBuilder();
+        final BlockingQueue<String> chunks = new ArrayBlockingQueue<>(16);
+        final CountDownLatch ended = new CountDownLatch(1);
+        volatile boolean timedOut;
+        boolean disconnected;
+        int seq;
+        Outcome result;
+
+        Call(UUID id,Consumer<Event> sink) { this.id=id; this.sink=sink; }
+        void send(String type,Object data) { sink.accept(new Event(id,seq++,type,data)); }
+
+        Outcome run(Admission.Lease lease,Provider upstream,String prompt) {
+            Thread worker = Thread.ofVirtual().unstarted(()->{
+                try {
+                    if(!timedOut && !Thread.currentThread().isInterrupted())
+                        result = upstream.invoke(prompt,this::enqueue);
+                } catch(RuntimeException ignored) {
+                    // Neither provider exceptions nor their messages cross the boundary.
+                } finally { ended.countDown(); }
+            });
+            try {
+                lease.guard(()->{ timedOut=true; worker.interrupt(); });
+                worker.start();
+            } catch(RuntimeException stopped) {
+                Thread.interrupted();
+                return new Outcome(Kind.NOT_SENT,null,false);
+            }
+            boolean overflow = false;
+            try {
+                while(ended.getCount()!=0 || !chunks.isEmpty()) {
+                    String delta = chunks.poll(250,TimeUnit.MILLISECONDS);
+                    if(delta==null) {
+                        if(ended.getCount()!=0 && sink instanceof Connection c) c.heartbeat();
+                    } else {
+                        if(delta.length()>131072-text.length() || !java.nio.charset.StandardCharsets.UTF_8.newEncoder().canEncode(delta)) {
+                            overflow=true;
+                            break;
+                        }
+                        text.append(delta);
+                        send("delta",new Delta(delta));
+                    }
+                }
+            } catch(InterruptedException | RuntimeException closed) {
+                disconnected=true;
+            } finally {
+                if(ended.getCount()!=0) worker.interrupt();
+                for(;;) {
+                    try { ended.await(); break; }
+                    catch(InterruptedException closed) { disconnected=true; worker.interrupt(); }
+                }
+            }
+            Usage usage = result==null?null:result.usage();
+            boolean emitted = !text.isEmpty() || result!=null && result.emitted();
+            if(timedOut || overflow) return new Outcome(Kind.PLATFORM_ERROR,usage,emitted);
+            if(disconnected) return new Outcome(Kind.CANCELLED,usage,emitted);
+            if(result==null) return new Outcome(Kind.UNKNOWN,null,emitted);
+            // This stage has no capability fallback adapter.
+            if(result.kind()==Kind.CAPABILITY_REJECTED || result.kind()==Kind.USED && text.isEmpty()
+                    || result.kind()==Kind.NOT_SENT && emitted) return new Outcome(Kind.PLATFORM_ERROR,usage,emitted);
+            return new Outcome(result.kind(),usage,emitted);
+        }
+
+        void enqueue(String delta) {
+            if(delta.isEmpty()) return;
+            try { chunks.put(delta); }
+            catch(InterruptedException closed) { throw new CancellationException(); }
+        }
+    }
+}

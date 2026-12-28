@@ -1,0 +1,77 @@
+package dev.codetui.syntax.ai;
+
+import dev.codetui.syntax.security.DeviceSessionService.Principal;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+import org.springframework.web.server.ResponseStatusException;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import java.security.GeneralSecurityException;
+import java.sql.Timestamp;
+import java.time.Clock;
+import java.util.*;
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.springframework.http.HttpStatus.*;
+
+@Service
+final class RepairChain {
+    private final JdbcTemplate db;
+    private final Clock clock;
+    private final byte[] secret;
+
+    RepairChain(JdbcTemplate db, Optional<Clock> clock, @Value("${quota.digest-key:}") String key) {
+        this.db = db;
+        this.clock = clock.orElseGet(Clock::systemUTC);
+        secret = Base64.getDecoder().decode(key);
+    }
+
+    private byte[] sign(String purpose, UUID parent, byte[] bytes) {
+        try {
+            var mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(secret,"HmacSHA256"));
+            mac.update(("repair:"+purpose+":"+parent+":").getBytes(UTF_8));
+            return mac.doFinal(bytes);
+        } catch (GeneralSecurityException impossible) { throw new IllegalStateException(impossible); }
+    }
+
+    private byte[] sentences(UUID id,List<Job.Sentence> batch) {
+        // Fixed-length digests in input order bind token metadata as well as IDs and text.
+        var result = java.nio.ByteBuffer.allocate(32*batch.size());
+        for(var s:batch) result.put(sign("sentence",id,Job.JSON.writeValueAsBytes(s)));
+        return result.array();
+    }
+
+    // Called within Ledger.reserve, after idempotency arbitration, before commit.
+    void reserve(Principal actor,Job job,UUID id) {
+        if(job.payload() instanceof Job.Core core) {
+            db.update("""
+                    insert into repair_chain(root_id,parent_id,round_no,expires_at,sentences)
+                    select id,id,0,created_at+interval '15 minutes',? from quota_request where id=?
+                    """,sentences(id,core.sentences()),id);
+            return;
+        }
+        var p = (Job.Repair)job.payload();
+        var failed = p.groups().stream().map(Job.Group::sentenceId).toList();
+        var next = p.sentences().stream().filter(s->failed.contains(s.sentenceId())).toList();
+        var parent = p.previousRequestId();
+        int claimed = db.update("""
+                update repair_chain c set parent_id=?,round_no=round_no+1,sentences=?,output_digest=null
+                from quota_request r where c.root_id=? and r.id=c.root_id and r.task='CORE'
+                and r.account_id=? and r.device_id=? and r.client=? and r.template_version=?
+                and c.parent_id=? and c.round_no<2 and c.sentences=? and c.output_digest=? and c.expires_at>?
+                """,id,sentences(id,next),p.originalRequestId(),actor.accountId(),actor.deviceId(),job.client().name(),
+                job.templateVersion(),parent,sentences(parent,p.sentences()),sign("output",parent,p.raw().getBytes(UTF_8)),now());
+        if(claimed!=1) throw new ResponseStatusException(CONFLICT,"INVALID_REPAIR");
+    }
+
+    void returned(UUID id,String text) {
+        db.update("update repair_chain set output_digest=? where parent_id=? and round_no<2 and expires_at>?",
+                sign("output",id,text.getBytes(UTF_8)),id,now());
+    }
+
+    private Timestamp now() { return Timestamp.from(clock.instant()); }
+    @Scheduled(fixedDelay=60000)
+    void purge() { db.update("delete from repair_chain where expires_at<=?",now()); }
+}

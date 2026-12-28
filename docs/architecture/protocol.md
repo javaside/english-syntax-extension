@@ -12,7 +12,9 @@
 | chat | sentence、core、可省 surroundings（before/current/after 各可省，1200/4000/800）、history（user/assistant，≤6 条合计 ≤8000）、question（1..2000） |
 | repair | originalRequestId、previousRequestId、raw（完整模型原文，≤131072）；core 另传上轮 sentences、groups（失败 ID 取分组并集）；纠正另传原 correction、平铺 errors，两个请求 ID 相同 |
 
-core 结构沿用 schema，modelProfileId 固定 `official`，不是路由参数。组数、每组或平铺错误数各 1..64，path ≤256，message 1..1024。SSE 按 requestId、sequence 从零递增，delta 后 done 或 error（向量中两个序号 1 是互斥终态），data 仅规范化内容或稳定错误。HTTP 鉴权、幂等、派发及 SSE 编解码是后续网关职责。
+core 结构沿用 schema，modelProfileId 固定 `official`，不是路由参数。组数、每组或平铺错误数各 1..64，path ≤256，message 1..1024。当前仅 core 与其 repair 可在假供应商测试栈执行，无 Provider 返回 503。须 application/json 和 learning 设备令牌；401 未授权、403 撤权、400 UNSUPPORTED_TEMPLATE、413 INPUT_TOO_LARGE、409 幂等冲突或 INVALID_REPAIR、429 超额/限流。错误 `{code,retryAt,dispatched}`，无重试时间为 null。重复提交仅返回 JSON `{requestId,status,usage}`。
+
+`Accept: text/event-stream` 选择 SSE，逐行 `data: {requestId,seq,type,data}`，seq 从零递增；delta 的 data 为 `{content}`，done 仅 `{}`，error 携错误对象，终态互斥。以此为准，旧向量中的 sequence 与 done.content 不用于线上编码。缓冲成功 `{requestId,text}`；探活用 SSE 注释或 JSON 前导空格，响应头已发送时须按终态对象判错，不能只看 HTTP 200。
 
 一切定义在 `chrome-plugin/src/shared/`。**这是唯一真相**——`background` 与 `content` 互不 import,只靠这里的类型对齐。
 

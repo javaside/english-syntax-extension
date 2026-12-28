@@ -44,6 +44,23 @@ public class DeviceSessionService {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED));
     }
 
+    public record LearningDevice(Principal actor, String client) {}
+
+    /** Unlike /me, the gateway must distinguish revocation from refreshable expiry. */
+    public LearningDevice requireLearningDevice(String token) {
+        if (token == null) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        return db.query("""
+                select account_id,d.id,client_id,access_end,
+                       revoked or disabled or deleted_at is not null or not ('learning'=any(string_to_array(scopes,' '))) denied
+                from devices d join accounts a on a.public_id=d.account_id where access_hash=?
+                """, (r,i) -> {
+            if (r.getBoolean("denied")) throw new ResponseStatusException(HttpStatus.FORBIDDEN,"ACCESS_REVOKED");
+            if (!clock.instant().isBefore(r.getTimestamp("access_end").toInstant()))
+                throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+            return new LearningDevice(new Principal(r.getObject(1,UUID.class),r.getObject(2,UUID.class)),r.getString(3));
+        },digest(token)).stream().findFirst().orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED));
+    }
+
     public boolean active(UUID account) {
         return Boolean.TRUE.equals(db.queryForObject("""
                 select exists(select from accounts where public_id=? and not disabled and deleted_at is null)

@@ -49,6 +49,7 @@ public final class Job {
                     DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
     private static final JsonNode CONTRACT = JSON.readTree(TemplateCatalog.resource("contracts.json"));
     private static final Pattern GAP = Pattern.compile("[\\t-\\r \\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]*");
+    static final class UnsupportedVersion extends IllegalArgumentException {}
     public enum Client { CHROME, IDEA }
     private final Client client;
     private final Task task;
@@ -81,7 +82,7 @@ public final class Job {
             bounds(root, 0);
             require(root.isObject() && root.size() == 3 && root.path("contract").equals(JSON.valueToTree(1)));
             String key = task == Task.DETAIL || task == Task.SENTENCE_DETAILS ? "detailPromptVersion" : "corePromptVersion";
-            require(CONTRACT.get(key).equals(root.path("templateVersion")));
+            if (!CONTRACT.get(key).equals(root.path("templateVersion"))) throw new UnsupportedVersion();
             var data = root.path("payload");
             require(data.isObject());
             Class<? extends Payload> type = switch (task) {

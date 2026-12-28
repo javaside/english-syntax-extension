@@ -1,0 +1,205 @@
+package dev.codetui.syntax.ai;
+
+import dev.codetui.syntax.Server;
+import dev.codetui.syntax.security.DeviceSessionService;
+import org.junit.jupiter.api.*;
+import org.springframework.boot.SpringApplication;
+import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.oauth2.core.*;
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+import java.net.*;
+import java.net.http.*;
+import java.time.*;
+import java.util.*;
+import java.util.concurrent.*;
+import static dev.codetui.syntax.ai.Job.*;
+import static java.util.UUID.randomUUID;
+import static org.junit.jupiter.api.Assertions.*;
+
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
+class GatewayTest {
+    final PostgreSQLContainer pg = new PostgreSQLContainer("postgres:17-alpine");
+    final GenericContainer<?> redis = new GenericContainer<>("redis:8-alpine").withExposedPorts(6379);
+    final FakeProvider fake = new FakeProvider();
+    final HttpClient http = HttpClient.newHttpClient();
+    ConfigurableApplicationContext app;
+    JdbcTemplate db;
+    String base, token;
+    UUID account;
+    final Sentence a = sentence("a"), b = sentence("b");
+    Sentence sentence(String id) { return new Sentence(id,"Go",List.of(new Token(0,"Go",0,2,"",false))); }
+    String body(Payload payload) {
+        return JSON.writeValueAsString(Map.of("contract",1,"templateVersion",21,"payload",payload));
+    }
+    @BeforeAll void start() {
+        pg.start(); redis.start();
+        var spring = new SpringApplication(Server.class);
+        spring.addInitializers(ctx -> ctx.getBeanFactory().registerSingleton("fake",fake));
+        app = spring.run("--server.port=0","--server.address=127.0.0.1","--spring.datasource.url="+pg.getJdbcUrl(),
+                "--spring.datasource.username="+pg.getUsername(),"--spring.datasource.password="+pg.getPassword(),
+                "--spring.data.redis.host="+redis.getHost(),"--spring.data.redis.port="+redis.getMappedPort(6379),
+                "--quota.limits=500,500,500,20,20,20","--quota.digest-key="+Base64.getEncoder().encodeToString(new byte[32]));
+        base = "http://127.0.0.1:"+app.getEnvironment().getRequiredProperty("local.server.port")+"/api/v1/ai/";
+        db = app.getBean(JdbcTemplate.class);
+        db.update("insert into quota_policy values (1,100000000,10000000,100,1000000,1000000,1000000,5000,10,1)");
+        db.update("insert into quota_active(version) values (1)");
+    }
+    @AfterAll void stop() { http.close(); if(app!=null) app.close(); redis.stop(); pg.stop(); }
+    @BeforeEach void setup() {
+        account = db.queryForObject("insert into accounts default values returning public_id",UUID.class);
+        token = issue();
+        fake.calls.clear(); fake.fail = fake.wait = false;
+        fake.output = "{\"sentences\":[{\"sentenceId\":\"a\",\"components\":[{}, {\"bad\":\"汉\"}]},{\"sentenceId\":\"b\",\"extra\":\"omitMe\"}]}";
+    }
+    String issue() {
+        String access = randomUUID().toString();
+        var now = Instant.now();
+        app.getBean(DeviceSessionService.class).issue(account,"chrome",new OAuth2AccessToken(
+                OAuth2AccessToken.TokenType.BEARER,access,now,now.plusSeconds(600),Set.of("learning")),
+                new OAuth2RefreshToken(randomUUID().toString(),now));
+        return access;
+    }
+    HttpRequest request(String route,String data,UUID key,boolean stream) {
+        return HttpRequest.newBuilder(URI.create(base+route)).timeout(Duration.ofSeconds(10))
+                .header("Authorization","Bearer "+token).header("Idempotency-Key",key.toString())
+                .header("Content-Type","application/json").header("Accept",stream?"text/event-stream":"application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(data)).build();
+    }
+    HttpResponse<String> send(HttpRequest req) throws Exception { return http.send(req,HttpResponse.BodyHandlers.ofString()); }
+    HttpResponse<String> post(Payload p) throws Exception {
+        return send(request(p instanceof Core?"core":"repair",body(p),randomUUID(),false));
+    }
+    UUID success(HttpResponse<String> response) {
+        assertEquals(200,response.statusCode(),response.body());
+        var data = JSON.readTree(response.body());
+        assertEquals(raw(),data.path("text").stringValue());
+        return UUID.fromString(data.get("requestId").asString());
+    }
+    String raw() { return " \n"+fake.output; }
+    Group group(String id,Integer occurrence,String kind) {
+        return new Group(id,occurrence,kind,List.of(new Issue("components[1]","invalid role")));
+    }
+    Repair repair(UUID root,UUID parent,List<Sentence> batch) {
+        return new Repair(root,parent,batch,raw(),List.of(group("a",0,"invalid")));
+    }
+    int callsAfterCoreAndThreeRepairs() throws Exception {
+        var both = List.of(a,b);
+        UUID root = success(post(new Core(both)));
+        var req = request("repair",body(repair(root,root,both)),randomUUID(),false);
+        UUID first = success(send(req));
+        assertEquals("USED",JSON.readTree(send(req).body()).path("status").asString());
+        assertEquals(409,post(repair(root,first,both)).statusCode());
+        UUID second = success(post(repair(root,first,List.of(a))));
+        assertEquals(409,post(repair(root,second,List.of(a))).statusCode());
+        fake.calls.stream().skip(1).forEach(prompt -> {
+            assertFalse(prompt.contains("omitMe"));
+            assertTrue(prompt.contains("components[1]"));
+            assertTrue(prompt.contains("[{},{\"bad\":\"汉\"}]"));
+        });
+        assertEquals(9L,db.queryForObject("select sum(usage) from quota_request where account_id=?",Long.class,account));
+        return fake.calls.size();
+    }
+    int callsForTamperedOrExpiredChain() throws Exception {
+        UUID root = success(post(new Core(List.of(a))));
+        int before = fake.calls.size();
+        var valid = repair(root,root,List.of(a));
+        assertEquals(409,post(new Repair(root,root,List.of(a),raw().trim(),valid.groups())).statusCode());
+        assertEquals(409,post(repair(randomUUID(),root,List.of(a))).statusCode());
+        assertEquals(409,send(request("repair",body(valid).replace("Go","No"),randomUUID(),false)).statusCode());
+        String original = token;
+        token = issue();
+        assertEquals(409,post(valid).statusCode());
+        token = original;
+        db.update("update repair_chain set expires_at=now()-interval '1 second' where root_id=?",root);
+        assertEquals(409,post(valid).statusCode());
+        return fake.calls.size()-before;
+    }
+    @Test void repairBoundToPreviousOutput() throws Exception {
+        assertEquals(3,callsAfterCoreAndThreeRepairs());
+        assertEquals(0,callsForTamperedOrExpiredChain());
+        assertTrue(cancelReachedProvider());
+    }
+    boolean cancelReachedProvider() throws Exception {
+        fake.cancelled = new CountDownLatch(1); fake.wait = true;
+        UUID key = randomUUID();
+        var req = request("core",body(new Core(List.of(a))),key,true);
+        try(var input = http.send(req,HttpResponse.BodyHandlers.ofInputStream()).body()) {
+            assertTrue(input.read()>=0);
+        }
+        if(!fake.cancelled.await(6,TimeUnit.SECONDS)) return false;
+        for(int i=0;i<100;i++) {
+            if(db.queryForObject("select status='CANCELLED' and usage=3 from quota_request where idem_key=?",Boolean.class,key)) return true;
+            Thread.sleep(20);
+        }
+        return false;
+    }
+    @Test void concurrentRepair() throws Exception {
+        UUID root = success(post(new Core(List.of(a))));
+        String data = body(repair(root,root,List.of(a)));
+        var results = java.util.stream.IntStream.range(0,8).mapToObj(i -> http.sendAsync(
+                request("repair",data,randomUUID(),false),HttpResponse.BodyHandlers.ofString())).toList();
+        assertEquals(List.of(200,409,409,409,409,409,409,409),results.stream().map(f->f.join().statusCode()).sorted().toList());
+        assertEquals(2,fake.calls.size());
+        assertEquals(0L,db.queryForObject("select sum(reserved) from quota_bucket where owner=?",Long.class,account));
+    }
+    @Test void malformedAndDuplicates() throws Exception {
+        var both = List.of(a,b);
+        fake.output = "{\"sentences\":[";
+        UUID root = success(post(new Core(both)));
+        Group missing = group("b",null,"missing");
+        assertEquals(400,post(new Repair(root,root,both,raw(),List.of(missing))).statusCode());
+        var full = new Repair(root,root,both,raw(),List.of(missing,group("a",null,"missing")));
+        fake.output = "{\"sentences\":[{\"sentenceId\":\"a\"},{\"sentenceId\":\"a\"}]}";
+        UUID parent = success(post(full));
+        assertEquals(400,post(new Repair(root,parent,both,raw(),List.of(group("a",2,"duplicate")))).statusCode());
+        success(post(new Repair(root,parent,both,raw(),List.of(group("a",1,"duplicate"),missing))));
+        assertEquals(3,fake.calls.size());
+    }
+    @Test void streamAndUnknown() throws Exception {
+        for(boolean fail:List.of(false,true)) {
+            fake.fail = fail;
+            UUID key = randomUUID();
+            var req = request("core",body(new Core(List.of(a))),key,true);
+            String result = send(req).body();
+            assertFalse(result.contains("private provider"));
+            var events = result.lines().filter(s->s.startsWith("data:")).map(s->JSON.readTree(s.substring(5))).toList();
+            assertEquals(fail?List.of("delta","error"):List.of("delta","delta","done"),events.stream().map(e->e.get("type").asString()).toList());
+            for(int i=0;i<events.size();i++) {
+                assertEquals(i,events.get(i).get("seq").asInt());
+                if(i==0) assertEquals(" \n",events.get(i).path("data").path("content").stringValue());
+                assertEquals(events.getFirst().get("requestId"),events.get(i).get("requestId"));
+            }
+            if(fail) assertTrue(events.getLast().get("data").get("dispatched").asBoolean());
+            else assertEquals(0,events.getLast().get("data").size());
+            var state = JSON.readTree(send(req).body());
+            assertEquals(3,state.size()); assertEquals(events.getFirst().get("requestId"),state.get("requestId"));
+            assertEquals(409,send(request("core",body(new Core(List.of(b))),key,false)).statusCode());
+        }
+        assertEquals(2,fake.calls.size());
+    }
+    @Test void revokedAccessCannotTriggerRefreshOrDispatch() throws Exception {
+        var devices = app.getBean(DeviceSessionService.class);
+        devices.revoke(account,devices.require(token,"learning").deviceId());
+        var denied = post(new Core(List.of(a)));
+        assertEquals(403,denied.statusCode());
+        assertEquals("ACCESS_REVOKED",JSON.readTree(denied.body()).path("code").asString());
+        assertTrue(fake.calls.isEmpty());
+    }
+    @Test void gates() throws Exception {
+        var data = body(new Core(List.of(a)));
+        for(String bad:List.of(data.replace("21","20"),data.replace("\"contract\"","\"model\":\"x\",\"contract\""),
+                body(new Core(List.of(a,b,sentence("c"),sentence("d"),sentence("e"),sentence("f"),sentence("g")))))) {
+            assertEquals(400,send(request("core",bad,randomUUID(),false)).statusCode());
+        }
+        assertEquals(413,send(request("core","汉".repeat(90000),randomUUID(),false)).statusCode());
+        var stale = send(request("core",data.replace("21","20"),randomUUID(),false));
+        assertEquals("UNSUPPORTED_TEMPLATE",JSON.readTree(stale.body()).path("code").asString());
+        token = "wrong";
+        var denied = send(request("core",data,randomUUID(),false));
+        assertEquals(401,denied.statusCode());
+        assertFalse(JSON.readTree(denied.body()).get("dispatched").asBoolean());
+        assertTrue(fake.calls.isEmpty());
+    }
+}

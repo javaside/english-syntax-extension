@@ -12,6 +12,12 @@
 
 `Settlement.finish` 只接服务端 Outcome，按预留版本计算输入/输出/隐藏单位，usage 为实扣积分。NOT_SENT 全退，USED（含校验不合格）及主动 CANCELLED 仅收核实量；平台错误只记全站。仅首次输出前明确 CAPABILITY_REJECTED 转 FALLBACK，`claimFallback` 保留原积分，另占当日同上界全站预算。未知费用记满并告警，UNVERIFIED 可由后续核实回调追加差额；1 小时内三次取消或未知中断暂停账号 1 小时。Recovery 每秒扫描，按预留时刻起 900 秒到期，未认领释放，已派发不重派；到期后只对账全站，不追扣。请求幂等记录当前不清理（含超过 48 小时及未决）。
 
+## 官方 core 网关（仅测试实现 Provider）
+
+从 Redis 准入前起算 840 秒绝对截止，`Lease.guard` 在启动独立传输线程之前绑定中断，分片与探活不延期。断连中断传输、等待结束，按 CANCELLED 结算；绝对超时属平台错误，未知失败不重派。响应只转规范化文本，累计最多 131072 UTF-16 单元。确认结算后才开放下一轮，未完成的父请求无输出凭证。
+
+`repair_chain` 从 core 预留时起 15 分钟失效，分钟级清理。以 quota.digest-key 分域 HMAC-SHA256 绑定父 ID、有序逐句完整 DTO 和输出 UTF-8 字节（不 trim、不重排 JSON）。`Job.subset` 复核 missing/duplicate/invalid 和 rawOccurrence，保留原数组内成分下标，非 JSON 必须全集。失败 ID 并集决定新轮的输入，下轮重送这批原句；可相等不可扩大。不判断语法。每轮新键独立预留，最多两轮。
+
 ## 官方 v1 模板边界（尚未接通客户端）
 
 服务端 `processResources` 将 `shared-prompts/v1` 与 `shared-fixtures/contracts.json` 打入 jar。`Job` 从 contracts 取版本、角色与批量上限：detail、sentence-details 用 detailPromptVersion，其余用 corePromptVersion。`TemplateCatalog.render(Job)` 只扫描受信布局一次，用户文本中的 `{{core}}` 等按字面保留。句子仅投影 ID、原文和紧凑 token；邻段直排，缺省 `none`，空字符串不替换。直连构造器不改，`goldenParity` 用同一输入逐字比对，Chrome 纠正经真实分析服务的假 adapter 捕获。Chrome 有整句多焦点详解，IDEA 仅单焦点；直连 detail 的修复不代表官方开放通用修复。
