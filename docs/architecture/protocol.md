@@ -1,5 +1,11 @@
 # 协议与数据模型参考
 
+## 服务管理（默认拒绝）
+
+管理链只认 HTTPS 连接器校验的客户端证书（`admin.cert-sha256` 为叶证书 DER 的小写十六进制摘要）和精确 `admin.peer`，不认转发头、Bearer 或网页登录权限。单一具名管理员 `admin.operator` 和 BCrypt `admin.password-hash` 必须显式配置。GET `/admin/login` 取表单，POST 同址提交 password，连续错误每分钟最多五次；Redis 仅持会话摘要键，独立 Secure、HttpOnly、SameSite=Strict 的 `__Host-admin` 绝对有效期 10 分钟，POST `/admin/logout` 删除。所有 POST 还需 Spring CSRF，禁止查询串。
+
+GET `/admin/usage` 仅今日全站 used、reserved、version、budget、level。POST `/admin/accounts/{id}/disable` 禁用并撤全设备，`/admin/devices/{id}/revoke` 只撤对应 UUID，`/admin/pause` 的 level 为 OPEN、PRELOAD、ALL；`/admin/policies` 只允许将 expected 当前版本切到更大的已审核不可变 version，冲突 409，首次 expected=0 默认全停。变更成功 204，审计仅记录操作者、动作、目标 UUID 或版本及时间；审计失败同事务回滚，无正文、凭据查询接口。
+
 ## IDEA 官方授权（构建默认关闭）
 
 IDEA 宿主调用下述网关的 core、detail、correction、chat、repair（含纠正修复），不调用 sentence-details。官方 SSE 校验同一 UUID 与从零递增的 seq（兼容向量 sequence），忽略心跳，仅 done 收尾；普通 JSON 重复回执不含 text，不得作为模型输出或触发修复。

@@ -137,8 +137,27 @@ public class DeviceSessionService {
 
     @Transactional
     public void delete(UUID account) {
-        db.update("update accounts set deleted_at=? where public_id=? and deleted_at is null", Timestamp.from(clock.instant()), account);
-        db.update("delete from identities where account_id=(select id from accounts where public_id=?)", account);
-        db.update("update devices set revoked=true where account_id=?", account);
+        erase(account, clock.instant());
+    }
+
+    @Transactional
+    public void erase(UUID account, Instant deletedAt) {
+        db.update("""
+                insert into deletion_marker values (?,?) on conflict(account_id) do update
+                set deleted_at=least(deletion_marker.deleted_at,excluded.deleted_at)
+                """,account,Timestamp.from(deletedAt));
+        // Serialize against binding, token issuance and rotation before removing the parent.
+        db.queryForList("select id from accounts where public_id=? for update",Long.class,account);
+        db.update("""
+                delete from login_codes where email in (select subject from identities join accounts on accounts.id=account_id
+                where public_id=? and provider='email')
+                """,account);
+        db.update("""
+                delete from login_limits using identities i, accounts a where a.id=i.account_id and a.public_id=?
+                and i.provider='email' and bucket in ('send:email:'||i.subject,'verify:email:'||i.subject)
+                """,account);
+        db.update("delete from identities where account_id=(select id from accounts where public_id=?)",account);
+        db.update("delete from devices where account_id=?",account);
+        db.update("delete from accounts where public_id=?",account);
     }
 }

@@ -71,11 +71,14 @@ public final class Ledger {
                 r.getLong("hidden_max"), r.getLong("micros_per_point"));
     }
 
-    private ResponseStatusException gate(UUID account, String task) {
+    private ResponseStatusException gate(UUID account, String task, LocalDate day) {
         if (!db.queryForObject("""
-                select exists(select from quota_active where not paused and
-                (not preload_paused or ? not in ('DETAIL','SENTENCE_DETAILS')))
-                """,Boolean.class,task)) return paused();
+                select exists(select from quota_active join quota_policy using(version)
+                join quota_bucket on day=? and kind='SITE' and owner=?
+                cross join lateral budget_level(used::numeric+reserved,site_limit) pressure
+                where not paused and pressure<>'ALL' and (? not in ('DETAIL','SENTENCE_DETAILS') or
+                (not preload_paused and pressure<>'PRELOAD')))
+                """,Boolean.class,day,SITE,task)) return paused();
         if (db.queryForObject("select exists(select from quota_pause where account_id=? and until_at>?)",
                 Boolean.class,account,Timestamp.from(clock.instant())))
             return new ResponseStatusException(TOO_MANY_REQUESTS,"ACCOUNT_PAUSED");
@@ -161,7 +164,7 @@ public final class Ledger {
                 checkDuplicate(actor,key,job,hash);
                 throw paused();
             }
-            var failure = gate(actor.accountId(),job.task().name());
+            var failure = gate(actor.accountId(),job.task().name(),day);
             if (failure != null) throw failure;
             if (site.remaining(p.siteLimit()) < cost.micros()) throw paused();
             if (account.remaining(p.accountLimit()) < cost.points() || chat && sub.remaining(p.chatLimit()) < cost.points())
@@ -204,7 +207,7 @@ public final class Ledger {
     void complete(Hold h, UUID attempt, String status, long points) {
         post(h.id,attempt,h.day,"ACCOUNT",h.account,-h.points,points);
         if (h.task.equals("CHAT")) post(h.id,attempt,h.day,"CHAT",h.account,-h.points,points);
-        db.update("update quota_request set status=?,usage=? where id=?",status,points,h.id);
+        db.update("update quota_request set status=?,usage=?,settled_at=? where id=?",status,points,Timestamp.from(clock.instant()),h.id);
     }
     private record Decision(UUID attempt, ResponseStatusException failure) {}
     public UUID claim(UUID id) { return claim(id,false); }
@@ -235,7 +238,7 @@ public final class Ledger {
         if (!fallback && h.day.isAfter(day)) lock(h.day,"SITE",SITE);
         lock(h.day,"ACCOUNT",h.account);
         if (h.task.equals("CHAT")) lock(h.day,"CHAT",h.account);
-        var failure = gate(h.account,h.task);
+        var failure = gate(h.account,h.task,day);
         if (secret.length < 32 || active.filter(p -> p.version() == h.version &&
                 (fresh ? target.remaining(p.siteLimit()) >= h.micros : target.used <= p.siteLimit()-target.reserved)).isEmpty())
             failure = paused();

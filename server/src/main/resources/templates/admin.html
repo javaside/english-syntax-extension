@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="zh"><meta charset="utf-8"><meta name="referrer" content="no-referrer">
+<title>服务管理</title><h1>服务管理</h1>
+<p>仅限持授权客户端证书的管理员。登录后会话有效期十分钟。</p>
+<form method="post" th:action="@{/admin/login}"><label>密码 <input type="password" name="password" required></label><button>登录</button></form>
+<p><a th:href="@{/admin/usage}">今日汇总</a></p>
+<form method="post" th:action="@{/admin/pause}">
+<button name="level" value="ALL">全停</button><button name="level" value="PRELOAD">暂停详解</button><button name="level" value="OPEN">解除人工暂停</button></form>
+<form method="post" th:action="@{/admin/policies}">
+<label>当前版本 <input type="number" name="expected" required min="0"></label>
+<label>已审核版本 <input type="number" name="version" required min="1"></label><button>切换策略</button></form>
+<form method="post" th:action="@{/admin/logout}"><button>退出</button></form></html>

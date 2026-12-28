@@ -6,6 +6,9 @@
 
 ## server —— 独立 Java 21 服务
 
+- `admin/AdminSecurity.java`：独立管理链、直连客户端证书与密码、Redis 会话。`admin/AdminController.java`、`templates/admin.html`：汇总、策略切换、暂停和撤权，变更同事务审计。
+- `admin/Retention.java`、`db/migration/V6__audit.sql`：启动重放注销、定时清理、去标识归档、预算分级与告警。
+
 `server/settings.gradle` 和 `server/build.gradle` 自成工程，依赖版本锁在 `server/gradle.lockfile`，不加载根工程。Java 文件相对 `server/src/main/java/dev/codetui/syntax/`：
 
 - `Server.java`：Spring Boot 入口、空响应存活检查，不启用默认用户，默认关闭请求详情和 Web 调试日志。
