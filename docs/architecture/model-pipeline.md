@@ -8,7 +8,7 @@ IDEA 按预览绑定 `ServiceRoutes`，官方在创建 prompt 前走结构化任
 
 IDEA 宿主授权层（默认关闭）独立于自配连接。`ProfileRepository.officialSelected()` 独立于授权实例与源读取选择，供分流使用；官方实例缺失不能视为选择自配。`OfficialAuth.access(rejected)` 仅在被拒值仍为当前值时舍弃内存令牌，串行轮换前先消费旧凭据；退出清除失败时当前实例封锁刷新并提示网页撤权，封锁不跨 IDE 重启。自配头名重新派生 PasswordSafe 字段，不能通过导入配置指向官方凭据。
 
-Chrome 授权独立于模型适配器。构建固定 `VITE_OFFICIAL_ORIGIN`（规范 HTTPS 源，不带路径）和 `VITE_OFFICIAL_ID`；开发用 `VITE_DEV_OFFICIAL_ORIGIN`、`VITE_DEV_OFFICIAL_ID`。ID 不匹配、重复或配置缺失关闭入口。登录手势请求单源权限，SW 复核后经 identity 发起 chrome 客户端 S256 授权，回调只在当次调用消费，切换代次作废。`/oauth2/token` 后用 `/api/v1/me` 取账号，`/api/v1/quota` 读额度。访问凭据只在内存，刷新单飞、发送前删除旧值，响应丢失重新登录。退出先清本机后 `/oauth2/revoke`，本地或远端失败均提示网页撤权。本机清除失败返回 `AUTH_FAILED`，不查状态；当前 SW 禁止刷新直到重新登录成功，内存锁不跨 SW 重启。官方模式在构造 prompt 前提交结构化 Job，core 每批至多六句；调度器不重试，只有明确未派发的 401 可同键刷新一次；分片复用原解析守卫，60 秒静默超时，断流提示可能扣费。repair 携带上轮完整输入、原文及本轮错误组，纠正携带完整 correction 和平铺错误。官方修复按 Job 契约分别限制错误组数、组内错误数和纠正错误数（各最多 64），每个失败句预留首组，避免大量重复实例挤掉后句；自配不截断。账号独立 IndexedDB，键不变；自配沿用原库。SW 独立读取服务模式，即使构建配置失效、授权实例缺席，官方模式也不回退直连。
+Chrome 授权独立于模型适配器。构建固定 `VITE_OFFICIAL_ORIGIN`（规范 HTTPS 源，不带路径）和 `VITE_OFFICIAL_ID`；开发用 `VITE_DEV_OFFICIAL_ORIGIN`、`VITE_DEV_OFFICIAL_ID`。ID 不匹配、重复或配置缺失关闭入口。登录手势请求单源权限，SW 复核后经 identity 发起 chrome 客户端 S256 授权，回调只在当次调用消费，切换代次作废。`/oauth2/token` 后用 `/api/v1/me` 取账号，`/api/v1/quota` 读额度。访问凭据只在内存，刷新单飞、发送前原子将 refresh 置 null，仅保留源和账号定位。轮换结果不明时状态为 offline，重启仍可读本机缓存，未命中须重新登录，绝不重放旧令牌。退出删除定位，若无凭据可撤销则提示网页撤权。退出先清本机后 `/oauth2/revoke`，本地或远端失败均提示网页撤权。本机清除失败返回 `AUTH_FAILED`，不查状态；当前 SW 禁止刷新直到重新登录成功，内存锁不跨 SW 重启。官方模式在构造 prompt 前提交结构化 Job，core 每批至多六句；调度器不重试，只有明确未派发的 401 可同键刷新一次；分片复用原解析守卫，60 秒静默超时，断流提示可能扣费。repair 携带上轮完整输入、原文及本轮错误组，纠正携带完整 correction 和平铺错误。官方修复按 Job 契约分别限制错误组数、组内错误数和纠正错误数（各最多 64），每个失败句预留首组，避免大量重复实例挤掉后句；自配不截断。账号独立 IndexedDB，键不变；自配沿用原库。SW 独立读取服务模式，即使构建配置失效、授权实例缺席，官方模式也不回退直连。
 
 ## 官方日预算（尚未接通供应商）
 

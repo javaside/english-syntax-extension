@@ -18,7 +18,7 @@ IDEA 宿主调用下述网关的 core、detail、correction、chat、repair（�
 
 ## Chrome 官方授权（构建默认关闭）
 
-`OFFICIAL_ACCOUNT` 只允许扩展自身顶层 `src/options/options.html`，四键 version/requestId/type/action，动作 status/login/logout/logoutClear/custom/official/partition。partition 不联网，只返回模式、登录态、当前分区账号及 SW 随机 generation，导入导出前后核对；官方文件带 officialAccount，不自动迁移。`officialPrefetch.v1` 独立默认关。禁止传授权码、地址或令牌。`OFFICIAL_STATUS` 仅含模式、登录态、可选账号 UUID、剩余积分与重置时间、撤权失败提示标志。本地清除失败回 `ERROR/AUTH_FAILED`，不再查状态；只有本地已清而远端撤权失败才标 `revokeFailed`。content 入站与回包均拒绝。`serviceMode.v1` 独立于 profile，缺省 custom；`officialGrant.v1` 仅 SW 读写（受限 local，绑定源、账号和轮换刷新凭据，退出置空）。
+`OFFICIAL_ACCOUNT` 只允许扩展自身顶层 `src/options/options.html`，status/partition 四键 version/requestId/type/action；login/logout/logoutClear/custom/official 必须加第五键 generation，SW 在换代前拒绝过期或切换中的命令。所有成功回包带 SW 随机 generation。partition 不联网；导入从点击选文件起固定代次，读完后开库前及操作后复核，导出和清空同样绑定显示代次。启用授权的构建拒绝无代次的旧 CLEAR_CACHE 路由。官方文件带 officialAccount，不自动迁移。`officialPreferenceOwner.v1` 与授权同写，仅含账号 ID 或 null；`officialPrefetch.v2:<账号>` 默认关，不继承旧 v1 全局同意。禁止传授权码、地址或令牌。`OFFICIAL_STATUS` 仅含模式、登录态、可选账号 UUID、剩余积分与重置时间、撤权失败提示标志。本地清除失败回 `ERROR/AUTH_FAILED`，不再查状态；只有本地已清而远端撤权失败才标 `revokeFailed`。content 入站与回包均拒绝。`serviceMode.v1` 独立于 profile，缺省 custom；`officialGrant.v1` 仅 SW 读写（受限 local，绑定源、账号和轮换刷新凭据，退出置空）。
 
 `learningGeneration` 在 session 层通知选项页中止传输（避免订阅携带刷新凭据的 local 事件）；`retiredLearningDocuments` 在 session 层记录切换时作废的文档，防止旧端口重连。退出可清当前官方账号库；本地清除失败也必须提示网页撤权，内存封锁不跨 SW 重启。
 

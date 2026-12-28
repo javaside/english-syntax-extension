@@ -1,9 +1,33 @@
+import "fake-indexeddb/auto";
+import { AnalysisCache } from "./analysis-cache";
 import { expect, it, vi } from "vitest";
 import { OfficialAuth } from "./official-auth";
 import { ConfigRepository } from "./config-repository";
 import { registerServiceWorker, type ServiceWorkerDependencies } from "./service-worker";
 import { isRequestMessage } from "../shared/protocol";
 import { MESSAGE_VERSION } from "../shared/versions";
+
+it("offline quota refresh preserves only the cache locator until explicit logout", async () => {
+  const f = fake();
+  const a = await f.auth.login();
+  const cache = await AnalysisCache.open({ accountId: a });
+  await cache.putCore("offline", "official", "cached");
+  f.http.mockRejectedValueOnce(Error("offline"));
+  expect(await f.restart().status()).toMatchObject({ accountId: a, state: "offline" });
+  expect(JSON.stringify(f.data)).not.toContain("refresh0");
+  const restarted = f.restart();
+  const partition = await restarted.accountId();
+  expect(partition).toBe(a);
+  expect(await (await AnalysisCache.open({ accountId: partition })).getCore("offline")).toBe(
+    "cached",
+  );
+  await expect(restarted.access()).rejects.toThrow();
+  const clear = vi.fn();
+  await expect(restarted.logout(clear)).rejects.toThrow();
+  expect(clear).toHaveBeenCalledWith(a);
+  expect(await f.restart().accountId()).toBeUndefined();
+  expect(f.http).toHaveBeenCalledTimes(3);
+});
 const id = "a".repeat(32),
   origin = "https://fake.invalid",
   callback = `https://${id}.chromiumapp.org/oauth/callback`,
@@ -45,6 +69,10 @@ function fake() {
     Promise.resolve(callback + "?code=once&state=" + new URL(url).searchParams.get("state")),
   );
   const allowed = vi.fn((pattern: string) => Promise.resolve(pattern === origin + "/*"));
+  let active: string = accountId;
+  const switchTo = (id: string) => {
+    active = id;
+  };
   let refreshCalls = 0;
   const http = vi.fn(async (url: string, init: RequestInit) => {
     expect(init).toMatchObject({ redirect: "error", credentials: "omit" });
@@ -78,15 +106,44 @@ function fake() {
       });
     }
     if (url === origin + "/api/v1/me")
-      return Response.json({ accountId, deviceId: crypto.randomUUID() });
+      return Response.json({ accountId: active, deviceId: crypto.randomUUID() });
     if (url === origin + "/api/v1/quota")
       return Response.json({ remaining: 9, resetAt: new Date().toISOString(), secret: "hidden" });
     if (url === origin + "/oauth2/revoke") return new Response(null, { status: 200 });
     throw Error("unexpected request");
   });
   const restart = () => new OfficialAuth(repo, { origin, id }, { launch, allowed, http });
-  return { repo, restart, auth: restart(), launch, allowed, http, data, count: () => refreshCalls };
+  return {
+    switchTo,
+    repo,
+    restart,
+    auth: restart(),
+    launch,
+    allowed,
+    http,
+    data,
+    count: () => refreshCalls,
+  };
 }
+it("prefetch consent follows A, never B, signed-out or legacy global settings", async () => {
+  const f = fake();
+  await f.repo.setPrefetchDetail(true);
+  await f.auth.login();
+  await f.repo.setPrefetchDetail(true);
+  f.switchTo(crypto.randomUUID());
+  await f.auth.login();
+  expect(await f.repo.getPrefetchDetail()).toBe(false);
+  f.data["officialPrefetch.v1"] = true;
+  expect(await f.repo.getPrefetchDetail()).toBe(false);
+  await f.auth.logout();
+  expect(await f.repo.getPrefetchDetail()).toBe(false);
+  f.switchTo(accountId);
+  await f.auth.login();
+  expect(await f.repo.getPrefetchDetail()).toBe(true);
+  await f.repo.setPrefetchDetail(false);
+  await f.auth.select("custom");
+  expect(await f.repo.getPrefetchDetail()).toBe(true);
+});
 it("staleCallbackAndSingleFlight", async () => {
   const f = fake();
   expect(await f.auth.login()).toBe(accountId);
@@ -145,13 +202,41 @@ it("does not replay a lost rotation; offline logout erases local credentials fir
   await expect(f.auth.logout()).rejects.toThrow();
   expect(JSON.stringify(f.data)).not.toContain("refresh0");
 });
+const optionsUrl = `chrome-extension://${id}/src/options/options.html`;
+it("stale options cannot logoutClear B; current logoutClear erases only B", async () => {
+  const f = fake();
+  await f.auth.login();
+  const send = accountSender(f.auth, "login");
+  const old = (await send(optionsUrl, "status")).status.generation;
+  const b = crypto.randomUUID();
+  f.switchTo(b);
+  const current = (await send(optionsUrl, "login", old)).status.generation;
+  expect(await f.auth.accountId()).toBe(b);
+  const aCache = await AnalysisCache.open({ accountId });
+  const bCache = await AnalysisCache.open({ accountId: b });
+  await aCache.putCore("key", "official", "A");
+  await bCache.putCore("key", "official", "B");
+  for (const epoch of [old, undefined])
+    expect(await send(optionsUrl, "logoutClear", epoch)).toMatchObject({ type: "ERROR" });
+  expect(await f.auth.accountId()).toBe(b);
+  expect(await bCache.getCore("key")).toBe("B");
+  expect(await send(optionsUrl, "logoutClear", current)).toMatchObject({
+    status: { state: "signedOut" },
+  });
+  expect(await bCache.getCore("key")).toBeUndefined();
+  expect(await aCache.getCore("key")).toBe("A");
+});
 it("failed local logout never refreshes the surviving grant", async () => {
   const f = fake();
   await f.auth.login();
   vi.spyOn(f.repo, "writeGrant").mockRejectedValueOnce(Error("storage"));
   const status = vi.spyOn(f.auth, "status");
   const send = accountSender(f.auth, "logout");
-  const result = await send(`chrome-extension://${id}/src/options/options.html`);
+  const result = await send(
+    optionsUrl,
+    undefined,
+    (await send(optionsUrl, "partition")).status.generation,
+  );
   expect(status).not.toHaveBeenCalled();
   expect(f.count()).toBe(0);
   expect(result).toMatchObject({ type: "ERROR", error: { code: "AUTH_FAILED" } });
@@ -175,10 +260,16 @@ function accountSender(auth: OfficialAuth, action: "login" | "logout") {
       },
     } as unknown as typeof chrome,
   );
-  return (url: string) =>
-    new Promise((resolve) =>
+  return (url: string, command: string = action, generation?: string) =>
+    new Promise<{ status: { generation: string } }>((resolve) =>
       listener(
-        { version: MESSAGE_VERSION, type: "OFFICIAL_ACCOUNT", requestId: "r", action },
+        {
+          version: MESSAGE_VERSION,
+          type: "OFFICIAL_ACCOUNT",
+          requestId: "r",
+          action: command,
+          ...(generation ? { generation } : {}),
+        },
         { id, url, frameId: 0, tab: { id: 1 } as chrome.tabs.Tab },
         resolve,
       ),
@@ -186,11 +277,16 @@ function accountSender(auth: OfficialAuth, action: "login" | "logout") {
 }
 it("only the options tab gets a safe account summary", async () => {
   const send = accountSender(fake().auth, "login");
-  const page = await send(origin);
-  expect(page).toMatchObject({ type: "ERROR" });
+  const generation = (await send(optionsUrl, "partition")).status.generation;
+  const page = await send(origin, "login", generation);
+  expect(page).toMatchObject({ type: "ERROR", error: { code: "UNSUPPORTED_PAGE" } });
   const contentReceivedSecrets = /access0|refresh0/.test(JSON.stringify(page));
   expect(contentReceivedSecrets).toBe(false);
-  const result = await send(`chrome-extension://${id}/src/options/options.html`);
+  const result = await send(
+    optionsUrl,
+    undefined,
+    (await send(optionsUrl, "partition")).status.generation,
+  );
   expect(result).toMatchObject({
     type: "OFFICIAL_STATUS",
     status: { accountId, remaining: 9, mode: "official" },

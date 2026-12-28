@@ -150,8 +150,12 @@ export class ConfigRepository {
   async readGrant(): Promise<unknown> {
     return (await this.storage.get("officialGrant.v1"))["officialGrant.v1"];
   }
-  writeGrant(grant: { origin: string; accountId: string; refresh: string } | null) {
-    return this.storage.set({ "officialGrant.v1": grant });
+  writeGrant(grant: { origin: string; accountId: string; refresh: string | null } | null) {
+    // Popup and options may read the preference owner, never the grant.
+    return this.storage.set({
+      "officialGrant.v1": grant,
+      "officialPreferenceOwner.v1": grant?.accountId ?? null,
+    });
   }
   constructor(private readonly storage: StorageArea = chrome.storage.local) {}
 
@@ -256,16 +260,24 @@ export class ConfigRepository {
     await this.storage.set({ [CACHE_LIMIT_MB_KEY]: limitMb });
   }
 
-  /** 「预载成分详解」全局开关;非 true 的任何存量值一律按 false。 */
+  private async prefetchKey(expected?: string | null) {
+    if ((await this.serviceMode()) === "custom")
+      return expected == null ? PREFETCH_DETAIL_KEY : undefined;
+    const owner = (await this.storage.get("officialPreferenceOwner.v1"))[
+      "officialPreferenceOwner.v1"
+    ];
+    if (typeof owner !== "string" || (expected !== undefined && owner !== expected))
+      return undefined;
+    return `officialPrefetch.v2:${owner}`;
+  }
   async getPrefetchDetail(): Promise<boolean> {
-    const key =
-      (await this.serviceMode()) === "official" ? "officialPrefetch.v1" : PREFETCH_DETAIL_KEY;
-    return (await this.storage.get(key))[key] === true;
+    const key = await this.prefetchKey();
+    return !!key && (await this.storage.get(key))[key] === true;
   }
 
-  async setPrefetchDetail(enabled: boolean): Promise<void> {
-    const key =
-      (await this.serviceMode()) === "official" ? "officialPrefetch.v1" : PREFETCH_DETAIL_KEY;
+  async setPrefetchDetail(enabled: boolean, expected?: string | null): Promise<void> {
+    const key = await this.prefetchKey(expected);
+    if (!key) throw Error("No matching preference owner");
     await this.storage.set({ [key]: enabled === true });
   }
 

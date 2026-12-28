@@ -38,7 +38,6 @@ export class OfficialAuth {
   private cached?: { value: string; expires: number };
   private flight?: Promise<string>;
   private writes = Promise.resolve();
-  private rotating?: { refresh: string; accountId: string };
   constructor(
     private repo: ConfigRepository,
     private build: { origin: string; id: string },
@@ -71,7 +70,7 @@ export class OfficialAuth {
       "accountId" in g &&
       uuid(g.accountId) &&
       "refresh" in g &&
-      token(g.refresh)
+      (g.refresh === null || token(g.refresh))
     )
       return { accountId: g.accountId, refresh: g.refresh };
     return undefined;
@@ -215,34 +214,33 @@ export class OfficialAuth {
     // Consume before dispatch. A lost rotation (including SW termination) requires login, never replay.
     const grant = await this.commit(gen, async () => {
       const grant = await this.grant();
-      check(grant);
-      this.rotating = grant;
-      await this.repo.writeGrant(null);
-      return grant;
+      check(grant?.refresh);
+      await this.repo.writeGrant({
+        origin: this.build.origin,
+        accountId: grant.accountId,
+        refresh: null,
+      });
+      return { accountId: grant.accountId, refresh: grant.refresh };
     });
-    try {
-      return (
-        await this.exchange(
-          gen,
-          { grant_type: "refresh_token", refresh_token: grant.refresh },
-          grant.accountId,
-        )
-      ).value;
-    } finally {
-      if (this.rotating === grant) this.rotating = undefined;
-    }
+    return (
+      await this.exchange(
+        gen,
+        { grant_type: "refresh_token", refresh_token: grant.refresh },
+        grant.accountId,
+      )
+    ).value;
   }
   async logout(onAccount?: (id: string) => void): Promise<void> {
-    const gen = this.invalidate(),
-      rotating = this.rotating;
+    const gen = this.invalidate();
     this.logoutBlocked = true;
     // FIFO erase must survive even a synchronous subsequent mode switch.
     const refresh = await this.commit("erase", async () => {
-      const grant = (await this.grant()) ?? rotating;
+      const grant = await this.grant();
       if (grant) onAccount?.(grant.accountId);
       await this.repo.writeGrant(null);
       return grant?.refresh;
     });
+    if (refresh === null) throw new RemoteRevokeError();
     if (!refresh) return;
     try {
       await this.request(gen, "/oauth2/revoke", {
@@ -261,6 +259,7 @@ export class OfficialAuth {
     check(gen === this.generation);
     if (!grant) return { mode, state: "signedOut" };
     check(!this.logoutBlocked);
+    if (!grant.refresh) return { mode, state: "offline", accountId: grant.accountId };
     const summary: OfficialStatus = { mode, state: "signedIn", accountId: grant.accountId };
     if (mode === "official") {
       try {
@@ -276,10 +275,7 @@ export class OfficialAuth {
           summary.resetAt = new Date(resetAt).toISOString();
         }
       } catch {
-        if (!(await this.grant())) {
-          check(gen === this.generation);
-          return { mode, state: "signedOut" };
-        }
+        if (!(await this.grant())?.refresh) summary.state = "offline";
       }
     }
     check(gen === this.generation);

@@ -66,7 +66,7 @@
 | `request-scheduler.ts`         | 通用优先级调度器:5 档优先级、`concurrency` / `backgroundConcurrency`、同 key 去重、可重试错误的指数退避、按 `documentId` 批量取消                                       |
 | `analysis-cache.ts`            | IndexedDB(`english-syntax-learning-v1`,v2,三个 store:core/detail/correction)+ LRU 限额 + 导入导出;缓存键工厂 `createCoreCacheKey` / `createCorrectionCacheKey`          |
 | `official-client.ts` | Chrome 六任务 DTO、幂等请求、SSE 与缓冲终态；`official-client.test.ts` 覆盖修复、分区和重试门 |
-| `official-auth.ts` | SW 专用浏览器授权、账号和额度查询、刷新单飞与撤权；`official-auth.test.ts` 用假服务验证 |
+| `official-auth.ts` | SW 专用浏览器授权、账号和额度查询、刷新单飞、离线分区定位与撤权；`official-auth.test.ts` 用假服务验证 |
 | `config-repository.ts`         | `chrome.storage.local` 里的 profile 与全局开关的读写与校验;`ModelProfile` 类型定义在这里                                                                                |
 | `prompts.ts`                   | 全部提示词的构造与**序列化策略**(紧凑 JSON、精简 Token 载荷)                                                                                                            |
 | `base-url.ts`                  | `normalizeBaseUrl`(强制 HTTPS,localhost 例外)/ `chatCompletionsUrl` / `hostPermissionPattern` / `isLoopbackBaseUrl`                                                     |

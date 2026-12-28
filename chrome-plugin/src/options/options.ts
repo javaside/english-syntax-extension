@@ -44,7 +44,8 @@ export interface ProfileTestResult {
 import type { AccountAction, OfficialStatus } from "../shared/protocol";
 interface OfficialPanel {
   origin: string;
-  account: (action: AccountAction) => Promise<OfficialStatus>;
+  account: (action: AccountAction, generation?: string) => Promise<OfficialStatus>;
+  observe?: (listener: (generation: string, ready: boolean) => void) => void;
 }
 export interface OptionsDependencies {
   official?: OfficialPanel;
@@ -54,16 +55,16 @@ export interface OptionsDependencies {
   requestPermission: (originPattern: string) => Promise<boolean>;
   testProfile: (profileId: string) => Promise<ProfileTestResult>;
   getCacheStats: () => Promise<CacheStats>;
-  clearCache: () => Promise<void>;
+  clearCache: (generation?: string) => Promise<void>;
   getCacheLimitMb: () => Promise<number>;
   setCacheLimitMb: (limitMb: number) => Promise<void>;
   getActiveProfileId: () => Promise<string | undefined>;
   setActiveProfile: (profileId: string) => Promise<void>;
   confirm: (message: string) => boolean;
-  exportCacheFile: () => Promise<CacheExportFile>;
-  importCacheFile: (text: string) => Promise<ImportReport>;
+  exportCacheFile: (generation?: string) => Promise<CacheExportFile>;
+  importCacheFile: (text: string, generation?: string) => Promise<ImportReport>;
   getPrefetchDetail: () => Promise<boolean>;
-  setPrefetchDetail: (enabled: boolean) => Promise<void>;
+  setPrefetchDetail: (enabled: boolean, generation?: string) => Promise<void>;
   getStreamRendering: () => Promise<boolean>;
   setStreamRendering: (enabled: boolean) => Promise<void>;
   getTtsSource: () => Promise<TtsSourceConfig | undefined>;
@@ -363,6 +364,7 @@ export async function createOptionsPage(
     clearStatus,
   );
   root.append(heading, intro, warning, profileSection, ttsSection, cacheSection);
+  let displayed: OfficialStatus | undefined;
   const official = dependencies.official;
   if (official) {
     const panel = element("section", "options-page__panel");
@@ -382,8 +384,19 @@ export async function createOptionsPage(
       label,
     );
     let revision = 0;
+    let mutating = false;
+    const controls = (busy: boolean) => {
+      for (const button of panel.querySelectorAll("button"))
+        button.disabled = busy || (!displayed && button.id !== "official-status");
+      clear.disabled = busy || !displayed?.accountId;
+      for (const field of [prefetchInput, clearButton, importButton, exportButton])
+        field.disabled =
+          busy || !displayed || (displayed.mode === "official" && !displayed.accountId);
+    };
     const run = async (action: AccountAction) => {
       const current = ++revision;
+      const expected = displayed?.generation;
+      controls(true);
       status.textContent = "处理中…";
       try {
         if (action === "login" && !(await dependencies.requestPermission(official.origin + "/*"))) {
@@ -391,21 +404,40 @@ export async function createOptionsPage(
           return;
         }
         if (current !== revision) return;
-        const result = await official.account(action);
+        mutating = action !== "status";
+        const result = mutating
+          ? await official.account(action, expected)
+          : await official.account(action);
+        mutating = false;
         if (current !== revision) return;
-        prefetchInput.checked = await dependencies.getPrefetchDetail();
+        const enabled = await dependencies.getPrefetchDetail();
         if (current !== revision) return;
-        if (action !== "status") void refreshStats();
-        const quota = result.resetAt
-          ? `今日剩余 ${result.remaining} 积分，${new Date(result.resetAt).toLocaleString()} 重置`
-          : "额度暂不可用";
+        if (expected !== result.generation) clear.checked = false;
+        displayed = result;
+        prefetchInput.checked = enabled;
+        void refreshStats().catch(() => {
+          cacheStats.textContent = "统计暂不可用";
+        });
+        const quota =
+          result.state === "offline"
+            ? "仅本机缓存可用，请重新登录"
+            : result.resetAt
+              ? `今日剩余 ${result.remaining} 积分，${new Date(result.resetAt).toLocaleString()} 重置`
+              : "额度暂不可用";
         status.textContent = `${result.mode === "custom" ? "自行配置模型" : "官方服务"} · ${result.accountId ?? "未登录"} ${result.mode === "official" && result.accountId ? quota : ""}${result.revokeFailed ? " 请前往官网账号页撤销设备授权。" : ""}`;
       } catch {
-        if (current === revision)
-          status.textContent =
-            action === "logout" || action === "logoutClear"
-              ? "退出清理失败，后台重启后本地凭据可能仍有效。请立即前往官网账号页撤销设备授权，并重试退出。"
-              : "操作失败，请重试或前往官网账号页撤销设备授权。";
+        if (current !== revision) return;
+        displayed = undefined;
+        clear.checked = false;
+        status.textContent =
+          action === "logout" || action === "logoutClear"
+            ? "退出未确认，请刷新额度核对账号。若本地清除失败，请前往官网账号页撤销设备授权。"
+            : "操作失败，请刷新额度核对账号。";
+      } finally {
+        if (current === revision) {
+          mutating = false;
+          controls(false);
+        }
       }
     };
     for (const [action, text] of [
@@ -424,6 +456,15 @@ export async function createOptionsPage(
       panel.append(button);
     }
     profileSection.before(panel);
+    official.observe?.((generation, ready) => {
+      if (mutating || displayed?.generation === generation) return;
+      ++revision;
+      displayed = undefined;
+      clear.checked = prefetchInput.checked = false;
+      controls(true);
+      status.textContent = "账号切换中…";
+      if (ready) void run("status");
+    });
     void run("status");
   }
 
@@ -648,7 +689,15 @@ export async function createOptionsPage(
     void dependencies.setStreamRendering(streamInput.checked);
   });
   prefetchInput.addEventListener("change", () => {
-    void dependencies.setPrefetchDetail(prefetchInput.checked);
+    const expected = displayed?.generation;
+    const save = official
+      ? dependencies.setPrefetchDetail(prefetchInput.checked, expected)
+      : dependencies.setPrefetchDetail(prefetchInput.checked);
+    void save.catch(() => {
+      if (displayed?.generation !== expected) return;
+      prefetchInput.checked = false;
+      clearStatus.textContent = "预载设置未保存，请刷新页面核对账号。";
+    });
   });
   ttsSaveButton.addEventListener("click", () => {
     void (async () => {
@@ -751,10 +800,15 @@ export async function createOptionsPage(
   });
   clearButton.addEventListener("click", () => {
     if (!dependencies.confirm("确定清空全部分析缓存吗？此操作不会删除模型配置。")) return;
-    void dependencies.clearCache().then(async () => {
-      clearStatus.textContent = "缓存已清空，模型配置保持不变。";
-      await refreshStats();
-    });
+    void dependencies
+      .clearCache(displayed?.generation)
+      .then(async () => {
+        clearStatus.textContent = "缓存已清空，模型配置保持不变。";
+        await refreshStats();
+      })
+      .catch(() => {
+        clearStatus.textContent = "清空失败，请刷新页面核对账号。";
+      });
   });
 
   const refreshStats = async (): Promise<void> => {
@@ -776,7 +830,7 @@ export async function createOptionsPage(
   exportButton.addEventListener("click", () => {
     void (async () => {
       try {
-        const file = await dependencies.exportCacheFile();
+        const file = await dependencies.exportCacheFile(displayed?.generation);
         const blob = new Blob([JSON.stringify(file)], { type: "application/json" });
         const url = URL.createObjectURL(blob);
         const anchor = element("a");
@@ -791,14 +845,24 @@ export async function createOptionsPage(
     })();
   });
 
-  importButton.addEventListener("click", () => importInput.click());
+  let pickerGeneration: string | undefined;
+  importButton.addEventListener("click", () => {
+    pickerGeneration = displayed?.generation;
+    importInput.click();
+  });
   importInput.addEventListener("change", () => {
+    const expected = pickerGeneration;
+    pickerGeneration = undefined;
     const file = importInput.files?.[0];
     if (file === undefined) return;
     importInput.value = "";
     void (async () => {
       try {
-        const report = await dependencies.importCacheFile(await file.text());
+        const text = await file.text();
+        if (official && (!expected || displayed?.generation !== expected)) throw Error();
+        const report = official
+          ? await dependencies.importCacheFile(text, expected)
+          : await dependencies.importCacheFile(text);
         if (!report.ok) {
           clearStatus.textContent = importFailureMessage(report.reason);
           return;
@@ -818,7 +882,7 @@ export async function createOptionsPage(
   ]).then(([nextStats, nextLimit]) => [nextStats, nextLimit] as const);
   cacheStats.textContent = `${stats.entries} 条，估算占用 ${cacheSize(stats.estimatedBytes)}`;
   cacheLimit.value = String(limit);
-  prefetchInput.checked = await dependencies.getPrefetchDetail();
+  if (!official) prefetchInput.checked = await dependencies.getPrefetchDetail();
   streamInput.checked = await dependencies.getStreamRendering();
   // 未存过配置时预填硅基流动默认值(用户零输入即可上手);存过则回填,密钥除外。
   const storedTts = await dependencies.getTtsSource();
@@ -862,7 +926,10 @@ function runtimeDependencies(): OptionsDependencies {
       throw Error();
     return { generation: response.status.generation, accountId: response.status.accountId };
   }
-  async function transfer<T>(operation: (cache: AnalysisCache) => Promise<T>) {
+  async function transfer<T>(
+    expected: string | undefined,
+    operation: (cache: AnalysisCache) => Promise<T>,
+  ) {
     const controller = new AbortController();
     const invalidate = () => controller.abort();
     const listener = (changes: Record<string, unknown>) => {
@@ -871,6 +938,8 @@ function runtimeDependencies(): OptionsDependencies {
     chrome.storage.session.onChanged.addListener(listener);
     try {
       const start = await partition();
+      if (build && start.generation !== expected) throw Error();
+      controller.signal.throwIfAborted();
       const cache = await AnalysisCache.open({
         accountId: start.accountId,
         signal: controller.signal,
@@ -893,10 +962,18 @@ function runtimeDependencies(): OptionsDependencies {
     official: build
       ? {
           origin: build.origin,
-          account: async (action) => {
+          observe: (listener) =>
+            chrome.storage.session.onChanged.addListener((changes) => {
+              for (const key of ["learningGeneration", "learningReady"]) {
+                const epoch: unknown = changes[key]?.newValue;
+                if (typeof epoch === "string") listener(epoch, key === "learningReady");
+              }
+            }),
+          account: async (action, generation) => {
             const id = requestId("account");
             const response = await send({
               type: "OFFICIAL_ACCOUNT",
+              ...(generation ? { generation } : {}),
               version: MESSAGE_VERSION,
               requestId: id,
               action,
@@ -944,7 +1021,8 @@ function runtimeDependencies(): OptionsDependencies {
       if (response.type !== "CACHE_STATS") throw new Error("Cache stats unavailable");
       return response.stats;
     },
-    clearCache: async () => {
+    clearCache: async (expected) => {
+      if (build) return transfer(expected, (cache) => cache.clear());
       await send({
         version: MESSAGE_VERSION,
         requestId: requestId("options:clear-cache"),
@@ -956,10 +1034,15 @@ function runtimeDependencies(): OptionsDependencies {
     getActiveProfileId: () => repository.getActiveProfileId(),
     setActiveProfile: (profileId) => repository.setActiveProfile(profileId),
     confirm: (message) => window.confirm(message),
-    exportCacheFile: () => transfer((cache) => exportCacheFile(cache)),
-    importCacheFile: (text) => transfer((cache) => importCacheFile(cache, text)),
+    exportCacheFile: (expected) => transfer(expected, (cache) => exportCacheFile(cache)),
+    importCacheFile: (text, expected) =>
+      transfer(expected, (cache) => importCacheFile(cache, text)),
     getPrefetchDetail: () => repository.getPrefetchDetail(),
-    setPrefetchDetail: (enabled) => repository.setPrefetchDetail(enabled),
+    setPrefetchDetail: async (enabled, expected) => {
+      const current = await partition();
+      if (build && current.generation !== expected) throw Error();
+      await repository.setPrefetchDetail(enabled, current.accountId ?? null);
+    },
     getStreamRendering: () => repository.getStreamRendering(),
     setStreamRendering: (enabled) => repository.setStreamRendering(enabled),
     getTtsSource: () => repository.loadTtsSource(),

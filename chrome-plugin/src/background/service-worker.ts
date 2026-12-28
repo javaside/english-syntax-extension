@@ -548,8 +548,12 @@ export function registerServiceWorker(
         return errorResponse(request.requestId, "UNSUPPORTED_PAGE");
       const { action } = request;
       try {
+        if (
+          switching ||
+          (action !== "status" && action !== "partition" && request.generation !== epoch)
+        )
+          return errorResponse(request.requestId, "REQUEST_CANCELLED");
         if (action === "partition") {
-          if (switching) throw Error();
           const mode = await auth.mode(),
             accountId = mode === "official" ? await auth.accountId() : undefined;
           return {
@@ -612,10 +616,13 @@ export function registerServiceWorker(
             type: "OFFICIAL_STATUS",
             version: MESSAGE_VERSION,
             requestId: request.requestId,
-            status,
+            status: { ...status, generation: epoch },
           };
         } finally {
-          if (action !== "status" && current === generation) switching = false;
+          if (action !== "status" && current === generation) {
+            switching = false;
+            void sessionArea?.set({ learningReady: epoch }).catch(() => undefined);
+          }
         }
       } catch {
         return errorResponse(request.requestId, "AUTH_FAILED");
@@ -1261,6 +1268,7 @@ export function registerServiceWorker(
             stats: await runtime.cache.stats(),
           };
         case "CLEAR_CACHE":
+          if (auth) return errorResponse(request.requestId, "UNSUPPORTED_PAGE");
           await runtime.cache.clear();
           return {
             version: MESSAGE_VERSION,

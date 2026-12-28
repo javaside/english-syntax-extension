@@ -79,6 +79,41 @@ function fillRequiredProfile(): void {
 }
 
 describe("Options page", () => {
+  it.each(["picker", "read"])(
+    "rejects an import across account change during %s",
+    async (phase) => {
+      let owner = "account-A";
+      const official = {
+        origin: "https://fake.invalid",
+        account: () =>
+          Promise.resolve({
+            mode: "official" as const,
+            state: "signedIn" as const,
+            generation: owner,
+            accountId: owner,
+          }),
+      };
+      const subject = dependencies({ official });
+      const node = root();
+      await createOptionsPage(node, subject);
+      await vi.waitFor(() => expect(node.textContent).toContain(owner));
+      node.querySelector<HTMLButtonElement>("[data-action=import-cache]")!.click();
+      const input = node.querySelector<HTMLInputElement>("[data-import-input]")!;
+      let finish!: (s: string) => void;
+      const text = new Promise<string>((resolve) => {
+        finish = resolve;
+      });
+      Object.defineProperty(input, "files", { value: [{ text: () => text }] });
+      if (phase === "read") input.dispatchEvent(new Event("change"));
+      owner = "account-B";
+      node.querySelector<HTMLButtonElement>("#official-status")!.click();
+      await vi.waitFor(() => expect(node.textContent).toContain(owner));
+      if (phase === "picker") input.dispatchEvent(new Event("change"));
+      finish("{}");
+      await vi.waitFor(() => expect(node.textContent).toMatch(/导入失败|导入完成/));
+      expect(subject.importCacheFile).not.toHaveBeenCalled();
+    },
+  );
   it("requests only the pinned origin on login and stops if denied", async () => {
     const account = vi.fn(() =>
       Promise.resolve({ mode: "custom" as const, state: "signedOut" as const }),

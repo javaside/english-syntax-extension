@@ -48,7 +48,7 @@ export type AccountAction =
   "partition" | "login" | "logout" | "logoutClear" | "custom" | "official" | "status";
 export interface OfficialStatus {
   mode: "custom" | "official";
-  state: "signedOut" | "signedIn";
+  state: "signedOut" | "signedIn" | "offline";
   accountId?: string;
   remaining?: number;
   resetAt?: string;
@@ -56,7 +56,7 @@ export interface OfficialStatus {
   generation?: string;
 }
 export type RequestMessage =
-  | (MessageBase & { type: "OFFICIAL_ACCOUNT"; action: AccountAction })
+  | (MessageBase & { type: "OFFICIAL_ACCOUNT"; action: AccountAction; generation?: string })
   | (PageRequestBase & { type: "START_SESSION"; prefetchDetail?: true; tts?: true })
   | (PageRequestBase & { type: "TTS_SYNTHESIZE"; text: string })
   | (PageRequestBase & { type: "PAUSE_SESSION" })
@@ -569,7 +569,9 @@ export function isRequestMessage(value: unknown): value is RequestMessage {
   switch (value.type) {
     case "OFFICIAL_ACCOUNT":
       return (
-        Object.keys(value).length === 4 &&
+        (value.action === "status" || value.action === "partition"
+          ? Object.keys(value).length === 4
+          : Object.keys(value).length === 5 && isNonBlankString(value.generation)) &&
         typeof value.action === "string" &&
         ["partition", "login", "logout", "logoutClear", "custom", "official", "status"].includes(
           value.action,

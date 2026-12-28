@@ -167,7 +167,13 @@ test("official SSE, switchDuringStream, buffered second account and no custom fa
     await panel.locator("textarea").fill("hold");
     await panel.locator("textarea").press("Enter");
     await expect(panel.locator(".assistant")).toContainText("官方回答");
+    const other = await h.context.newPage();
+    await other.goto(h.optionsUrl);
+    await expect(other.getByText(/今日剩余 0/)).toBeVisible();
+    await other.locator("#official-clear").check();
     await options.locator("#official-logout").click();
+    await expect(other.getByText(/官方服务 · 未登录/)).toBeVisible();
+    await expect(other.locator("#official-clear")).not.toBeChecked();
     await expect(panel).toHaveCount(0);
     await expect(options.getByText(/官方服务 · 未登录/)).toBeVisible();
     await h.serviceWorker.evaluate(async () => {
@@ -185,6 +191,7 @@ test("official SSE, switchDuringStream, buffered second account and no custom fa
     await expect(options.getByText(/今日剩余 0/)).toBeVisible();
     const second = await exported();
     expect(second.officialAccount).not.toBe(first.officialAccount);
+    await expect(other.getByText(second.officialAccount, { exact: false })).toBeVisible();
     expect(second.core).toEqual([]);
     await start();
     expect(
