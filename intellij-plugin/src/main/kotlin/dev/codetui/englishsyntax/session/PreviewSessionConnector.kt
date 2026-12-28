@@ -33,10 +33,13 @@ object PreviewSessionConnector {
    * 顺序不可拆——会话初始为 STOPPED，先于 start 到达的 VISIBLE_BLOCKS 会被丢弃。
    */
   fun start(panel: EnglishSyntaxPreviewPanel, manager: PreviewSessionManager) {
-    connect(panel, manager)
-    // 整篇会话：允许 JS 侧 rescan 自动上报全文块（按段解析路径保持 false）。
-    panel.autoScan = true
-    manager.start(panel.previewId, HostSender { panel.send(it) }) { kickoff(panel) }
+    val session = connect(panel, manager)
+    synchronized(manager) {
+      if (manager.session(panel.previewId) !== session) return
+      panel.autoScan = true
+      manager.setActive(panel.previewId)
+      session.start()
+    }
   }
 
   /**
@@ -52,14 +55,17 @@ object PreviewSessionConnector {
     LOGGER.info("parseHovered: requested for previewId=${panel.previewId}")
   }
 
-  fun connect(panel: EnglishSyntaxPreviewPanel, manager: PreviewSessionManager) {
+  fun connect(panel: EnglishSyntaxPreviewPanel, manager: PreviewSessionManager): PreviewSession {
     val sender = HostSender { json -> panel.send(json) }
     val session = manager.obtain(panel.previewId, sender) { panel.requestScan() }
+    manager.attachReset(panel.previewId, session, panel::resetService)
+    if (session.generation < panel.generation) session.onGenerationChanged(panel.generation)
     panel.onGenerationChanged = { generation -> manager.onGenerationChanged(panel.previewId, generation) }
     registerDisposalHook(panel, manager)
     panel.attachPageMessageDispatcher { json ->
       val message = BridgeProtocol.parsePageMessage(json) ?: return@attachPageMessageDispatcher
-      if (message.previewId != panel.previewId) return@attachPageMessageDispatcher
+      if (message.previewId != panel.previewId || message.generation != panel.generation ||
+        manager.session(panel.previewId) !== session || session.generation != message.generation) return@attachPageMessageDispatcher
       when (message) {
         is PageMessage.VisibleBlocks -> session.onVisibleBlocks(message.blocks.map { it.blockId to it.text })
         // 显式手势：页面已定位好段落，单块派发（轻量启动、穿透暂停、不合批）。
@@ -89,6 +95,7 @@ object PreviewSessionConnector {
       }
     }
     LOGGER.info("connect: dispatcher attached for previewId=${panel.previewId}")
+    return session
   }
 
   /**

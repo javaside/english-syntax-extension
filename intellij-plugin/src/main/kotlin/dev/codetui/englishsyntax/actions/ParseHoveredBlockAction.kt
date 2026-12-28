@@ -53,7 +53,9 @@ class ParseHoveredBlockAction(
       ActionNotifier.warn(project, "句法学习服务不可用：请检查设置页配置")
       return
     }
-    PreviewSessionConnector.parseHovered(panel, manager)
+    try { PreviewSessionConnector.parseHovered(panel, manager) } catch (_: IllegalStateException) {
+      ActionNotifier.warn(project, "学习服务不可用，请检查服务选择或重新登录官方账号")
+    }
   }
 
   private companion object {

@@ -72,24 +72,18 @@ class RequestScheduler(
     if (request.sentenceCount <= 0 || request.sentenceCount > maxSentencesPerRequest) {
       throw ExtensionFailure(ErrorCode.SENTENCE_TOO_LONG, "Scheduled request exceeds the sentence limit", false)
     }
-    val deferred = CompletableDeferred<T>()
     val key = dedupeKey(request)
-    @Suppress("UNCHECKED_CAST")
-    val existing = mutex.withLock { inFlightByKey[key]?.deferred as CompletableDeferred<T>? }
-    if (existing != null) return existing.await()
-
-    val item = Item(
-      request = request,
-      sequence = nextSequence++,
-      deferred = deferred as CompletableDeferred<Any?>,
-      run = run as suspend () -> Any?,
-    )
-    mutex.withLock {
+    // One critical section: concurrent duplicates must not both mint paid requests.
+    val deferred = mutex.withLock {
+      inFlightByKey[key]?.let { return@withLock it.deferred }
+      val item = Item(request = request, sequence = nextSequence++, deferred = CompletableDeferred(), run = run)
       queue += item
       inFlightByKey[key] = item
       pump()
+      item.deferred
     }
-    return deferred.await()
+    @Suppress("UNCHECKED_CAST")
+    return deferred.await() as T
   }
 
   /** 测试可见的排队深度（不含在飞）；用于确定性等待入队完成。 */
@@ -148,6 +142,7 @@ class RequestScheduler(
           active[job] = item
         }
         try {
+          if (placeholder.isCancelled) return@launch
           var attempt = 0
           while (true) {
             try {
@@ -167,11 +162,13 @@ class RequestScheduler(
             }
           }
         } finally {
-          mutex.withLock {
-            active.remove(job)
-            inFlightByKey.remove(dedupeKey(item.request))
-            if (!item.deferred.isCompleted) item.deferred.completeExceptionally(cancellationFailure())
-            pump()
+          kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+            mutex.withLock {
+              active.remove(job)
+              inFlightByKey.remove(dedupeKey(item.request))
+              if (!item.deferred.isCompleted) item.deferred.completeExceptionally(cancellationFailure())
+              pump()
+            }
           }
         }
       }

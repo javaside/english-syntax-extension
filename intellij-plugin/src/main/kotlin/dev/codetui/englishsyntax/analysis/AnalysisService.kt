@@ -18,6 +18,16 @@ import dev.codetui.englishsyntax.domain.ValidationError
 import dev.codetui.englishsyntax.language.ValidationResult
 import dev.codetui.englishsyntax.language.validateCoreBatch
 import dev.codetui.englishsyntax.language.validateDetail
+import dev.codetui.englishsyntax.model.OfficialClient
+import dev.codetui.englishsyntax.model.OfficialResult
+import dev.codetui.englishsyntax.model.Job
+import dev.codetui.englishsyntax.model.CoreStreamParser
+import dev.codetui.englishsyntax.model.DetailStreamParser
+import dev.codetui.englishsyntax.model.boundedErrors
+import dev.codetui.englishsyntax.model.boundedGroups
+import dev.codetui.englishsyntax.model.verified
+import dev.codetui.englishsyntax.model.repairJob
+import kotlinx.serialization.json.encodeToJsonElement
 import dev.codetui.englishsyntax.model.ChatMessage
 import dev.codetui.englishsyntax.model.ChatSurroundings
 import dev.codetui.englishsyntax.model.ChatTurn
@@ -163,7 +173,20 @@ class AnalysisService(
   private val cache: AnalysisCache,
   private val scheduler: RequestScheduler,
   private val loopbackDetector: (String) -> Boolean = ::isLoopbackBaseUrl,
+  private val official: OfficialClient? = null,
+  private val current: () -> Boolean = { true },
+  private val commit: suspend (suspend () -> Unit) -> Unit = { it() },
 ) : AnalysisServicePort {
+  // Official keys identify text, not the transient Markdown block ID. Always revalidate after rebinding.
+  private fun rebind(raw: JsonObject, sentence: SentenceInput) = if (official == null) raw else
+    JsonObject(raw + ("sentenceId" to JsonPrimitive(sentence.sentenceId)))
+
+  private fun guard() {
+    if (!current()) throw kotlinx.coroutines.CancellationException("service changed")
+  }
+
+  private suspend fun secrets(profile: ModelProfile) = if (official == null) client.secretsFor(profile) else emptyList()
+
   private val coreSchema = JsonSchemaSpec(
     name = "core_analysis",
     schema = buildJsonObject {
@@ -274,7 +297,7 @@ class AnalysisService(
     val missing = mutableListOf<Pair<SentenceInput, String>>()
     keyed.forEachIndexed { index, (sentence, key) ->
       val value = cached[index]?.let { raw ->
-        validateCoreBatch(cachedCoreEnvelope(raw), listOf(sentence), CACHE_ONLY_PROFILE_ID).let { result ->
+        validateCoreBatch(cachedCoreEnvelope(rebind(raw, sentence)), listOf(sentence), CACHE_ONLY_PROFILE_ID).let { result ->
           (result as? ValidationResult.Valid)?.value?.firstOrNull()
         }
       }
@@ -285,7 +308,7 @@ class AnalysisService(
       return CoreBatchOutcome(sentences.map { results.getValue(it.sentenceId) }, emptyList(), cacheHit = true)
     }
 
-    val perRequest = if (loopbackDetector(profile.baseUrl)) {
+    val perRequest = if (official != null || loopbackDetector(profile.baseUrl)) {
       ContractVersions.MAX_SENTENCES_PER_REQUEST
     } else {
       ContractVersions.CLOUD_SENTENCES_PER_REQUEST
@@ -302,12 +325,12 @@ class AnalysisService(
     // 不再按 code 覆写），构造 failures 的边界统一按 profile 密钥脱敏——镜像 Chrome SW
     // 边界脱敏；PreviewSession 不持凭据，桥发送层做不了这件事。client 抛出的
     // ExtensionFailure 多已在 HTTP 边界脱敏过，重复脱敏幂等、无副作用。
-    val settleSecrets = client.secretsFor(profile)
+    val settleSecrets = secrets(profile)
     settled.forEach { (chunk, outcome) ->
       outcome.onSuccess { value ->
         value.valid.forEach { analysis -> results[analysis.sentenceId] = analysis }
         value.invalid.forEach { (sentence, errors) ->
-          failuresBySentence[sentence.sentenceId] = AnalysisFailure(sentence.sentenceId, invalidOutput(errors, settleSecrets))
+          failuresBySentence[sentence.sentenceId] = AnalysisFailure(sentence.sentenceId, value.repairFailure ?: invalidOutput(errors, settleSecrets))
         }
       }.onFailure { error ->
         val failure = error as? ExtensionFailure
@@ -329,7 +352,7 @@ class AnalysisService(
     return sentences.mapNotNull { sentence ->
       val key = createCoreCacheKey(coreKeyInput(sentence))
       val raw = cache.getCore(key) ?: return@mapNotNull null
-      validateCoreBatch(cachedCoreEnvelope(raw), listOf(sentence), CACHE_ONLY_PROFILE_ID).let { result ->
+      validateCoreBatch(cachedCoreEnvelope(rebind(raw, sentence)), listOf(sentence), CACHE_ONLY_PROFILE_ID).let { result ->
         (result as? ValidationResult.Valid)?.value?.firstOrNull()
       }
     }
@@ -346,14 +369,22 @@ class AnalysisService(
     val key = detailKey(sentence, focus)
     val cachedRaw = cache.getDetail(key)
     val cached = cachedRaw?.let { raw ->
-      validateDetail(cachedDetailEnvelope(raw), sentence, focus, CACHE_ONLY_PROFILE_ID).let { result ->
+      validateDetail(cachedDetailEnvelope(rebind(raw, sentence)), sentence, focus, CACHE_ONLY_PROFILE_ID).let { result ->
         (result as? ValidationResult.Valid)?.value
       }
     }
     if (cached != null) return DetailOutcome(cached.copy(modelProfileId = profile.id), cacheHit = true)
 
     val provisional = onStreamedStructure?.let { ProvisionalStructures(sentence.tokens.size, focus) }
-    val raw = request(
+    val raw = if (official != null) {
+      val parser = DetailStreamParser()
+      val payload = JsonObject(verified(sentence, core) + ("focus" to focus.toJsonElement()))
+      officialRequest(Job("detail", payload, provisional != null), documentId, SchedulerPriority.DETAIL_CLICK, key) { delta ->
+        if (provisional != null) parser.push(delta).forEach { item ->
+          provisional.accept(item)?.let { onStreamedStructure!!.accept(sentence.sentenceId, focus, it) }
+        }
+      }.parsed()
+    } else request(
       profile,
       documentId,
       SchedulerPriority.DETAIL_CLICK,
@@ -379,7 +410,7 @@ class AnalysisService(
         validation = validateDetail(sanitized, sentence, focus, profile.id)
       }
     }
-    if (validation is ValidationResult.Invalid) {
+    if (official == null && validation is ValidationResult.Invalid) {
       val repairRaw = request(
         profile,
         documentId,
@@ -392,14 +423,14 @@ class AnalysisService(
       validation = validateDetail(repairRaw, sentence, focus, profile.id)
     }
     val valid = validation as? ValidationResult.Valid
-      ?: throw invalidOutput((validation as ValidationResult.Invalid).errors, client.secretsFor(profile))
-    serializeMutex.withLock { cache.putDetail(key, profile.id, detailToJson(valid.value)) }
+      ?: throw invalidOutput((validation as ValidationResult.Invalid).errors, secrets(profile))
+    serializeMutex.withLock { commit { cache.putDetail(key, profile.id, detailToJson(valid.value)) } }
     return DetailOutcome(valid.value, cacheHit = false)
   }
 
   override suspend fun lookupDetail(sentence: SentenceInput, focus: TokenRange): DetailAnalysis? {
     val raw = cache.getDetail(detailKey(sentence, focus)) ?: return null
-    return validateDetail(cachedDetailEnvelope(raw), sentence, focus, CACHE_ONLY_PROFILE_ID).let { result ->
+    return validateDetail(cachedDetailEnvelope(rebind(raw, sentence)), sentence, focus, CACHE_ONLY_PROFILE_ID).let { result ->
       (result as? ValidationResult.Valid)?.value
     }
   }
@@ -424,7 +455,24 @@ class AnalysisService(
     question: String,
     onStreamedText: StreamedTextSink?,
   ): String {
-    val secrets = client.secretsFor(profile)
+    if (official != null) {
+      val payload = buildJsonObject {
+        verified(input, core).forEach { (k,v) -> put(k,v) }
+        put("question", question)
+        surroundings?.let { s -> put("surroundings", buildJsonObject {
+          s.before?.let { put("before", it) }; s.current?.let { put("current", it) }; s.after?.let { put("after", it) }
+        }) }
+        putJsonArray("history") { history.forEach { turn -> add(buildJsonObject {
+          put("role", turn.role); put("content", turn.content)
+        }) } }
+      }
+      val answer = StringBuilder()
+      return officialRequest(Job("chat", payload, onStreamedText != null), "$documentId:chat",
+        SchedulerPriority.DETAIL_CLICK, chatCacheKey(conversationId, question)) {
+        onStreamedText?.onText(answer.append(it).toString())
+      }.text
+    }
+    val secrets = secrets(profile)
     val messages = listOf(ChatMessage("user", buildChatPrompt(input, core, surroundings, history, question)))
     return scheduler.schedule(
       ScheduledRequest(
@@ -434,6 +482,7 @@ class AnalysisService(
         sentenceCount = 1,
       ),
     ) {
+      guard()
       // 累积器必须声明在 run 块内部：调度器对可重试失败会静默重跑 run()，把它提升到
       // 请求外会让两次尝试的流拼成 "AB…AB…"（Chrome analysis-service.ts 同款教训）。
       val accumulated = StringBuilder()
@@ -467,7 +516,9 @@ class AnalysisService(
     feedback: String,
   ): CoreAnalysis {
     val key = correctionCacheKey(input.sentenceId, feedback)
-    val raw = request(
+    val correction = official?.let { JsonObject(verified(input, core) + ("feedback" to JsonPrimitive(feedback))) }
+    val receipt = correction?.let { officialRequest(Job("correction", it, false), documentId, SchedulerPriority.USER_RETRY, key) }
+    val raw = receipt?.parsed() ?: request(
       profile,
       documentId,
       SchedulerPriority.USER_RETRY,
@@ -477,7 +528,13 @@ class AnalysisService(
     )
     var validation = validateCoreBatch(raw, listOf(input), profile.id)
     if (validation is ValidationResult.Invalid) {
-      val repairRaw = request(
+      val repairRaw = if (receipt != null) {
+        val errors = boundedErrors(validation.errors)
+        val job = repairJob(receipt.requestId, receipt, buildJsonObject {
+          put("correction", checkNotNull(correction)); put("errors", errors.toJsonElement())
+        })
+        officialRequest(job, documentId, SchedulerPriority.USER_RETRY, "$key:repair").parsed()
+      } else request(
         profile,
         documentId,
         SchedulerPriority.USER_RETRY,
@@ -489,7 +546,7 @@ class AnalysisService(
       validation = validateCoreBatch(repairRaw, listOf(input), profile.id)
     }
     return (validation as? ValidationResult.Valid)?.value?.first()
-      ?: throw invalidOutput((validation as ValidationResult.Invalid).errors, client.secretsFor(profile))
+      ?: throw invalidOutput((validation as ValidationResult.Invalid).errors, secrets(profile))
   }
 
   private suspend fun analyzeCoreChunk(
@@ -503,7 +560,19 @@ class AnalysisService(
     val provisional = onStreamedComponent?.let {
       ProvisionalComponents(chunk.associate { (sentence, _) -> sentence.sentenceId to sentence.tokens })
     }
-    val raw = try {
+    val key = chunk.joinToString(":") { it.second }
+    val first = official?.let {
+      val parser = CoreStreamParser()
+      val job = Job("core", buildJsonObject { put("sentences", json.encodeToJsonElement(sentences)) }, provisional != null)
+      officialRequest(job, documentId, priority, key, chunk.size) { delta ->
+        if (provisional != null) parser.push(delta).forEach { item ->
+          provisional.accept(item)?.let { onStreamedComponent!!.accept(item.sentenceId, it) }
+        }
+      }
+    }
+    var previous = first
+    var previousBatch = sentences
+    val raw = first?.parsed() ?: try {
       request(
         profile,
         documentId,
@@ -535,7 +604,26 @@ class AnalysisService(
     val keysById = chunk.associate { (sentence, key) -> sentence.sentenceId to key }
     for (repairRound in 1..2) {
       if (invalid.isEmpty()) break
-      val repairRaw = try {
+      val repairRaw = if (first != null) {
+        val groups = boundedGroups(groupRepairErrors(invalid, invalidRaw))
+        val job = repairJob(first.requestId, checkNotNull(previous), buildJsonObject {
+          put("sentences", json.encodeToJsonElement(previousBatch))
+          putJsonArray("groups") {
+            groups.forEach { group -> add(buildJsonObject {
+              put("sentenceId", group.sentenceId); put("kind", group.kind)
+              group.rawOccurrence?.let { put("rawOccurrence", it) }
+              put("errors", group.errors.toJsonElement())
+            }) }
+          }
+        })
+        previousBatch = invalid.map { it.first }
+        previous = try {
+          officialRequest(job, documentId, priority, "$key:repair:$repairRound", invalid.size)
+        } catch (failure: ExtensionFailure) {
+          return ChunkOutcome(valid, invalid, failure)
+        }
+        previous.parsed()
+      } else try {
         request(
           profile,
           documentId,
@@ -576,6 +664,7 @@ class AnalysisService(
   private data class ChunkOutcome(
     val valid: List<CoreAnalysis>,
     val invalid: List<Pair<SentenceInput, List<ValidationError>>>,
+    val repairFailure: ExtensionFailure? = null,
   )
 
   private suspend fun validateAndCacheCore(
@@ -592,7 +681,7 @@ class AnalysisService(
       when (val validation = validateCoreBatch(sentenceRaw, listOf(sentence), profile.id)) {
         is ValidationResult.Valid -> {
           valid += validation.value.first()
-          cache.putCore(key, profile.id, analysisToJson(validation.value.first()))
+          commit { cache.putCore(key, profile.id, analysisToJson(validation.value.first())) }
         }
         is ValidationResult.Invalid -> invalid += sentence to validation.errors
       }
@@ -616,6 +705,23 @@ class AnalysisService(
   }
 
   /** 与 Chrome 端同款：请求经调度器；流式 sink 存在则走流式路径。 */
+  private fun OfficialResult.parsed() = try { json.parseToJsonElement(text) }
+    catch (_: IllegalArgumentException) { EMPTY_CORE_OUTPUT }
+
+  // Schedule the receipt, not only the parsed tree: coalesced waiters also need the raw bytes and parent ID.
+  private suspend fun officialRequest(
+    job: Job, documentId: String, priority: SchedulerPriority, key: String, count: Int = 1,
+    delta: (String) -> Unit = {},
+  ): OfficialResult {
+    guard()
+    val request = ScheduledRequest(cacheKey = chatCacheKey("${job.task}:$key", job.payload.toString()), documentId = documentId,
+      priority = priority, sentenceCount = count, jumpQueue = job.task == "repair")
+    return scheduler.schedule(request) {
+      guard()
+      checkNotNull(official).execute(job, delta)
+    }.also { guard() }
+  }
+
   private suspend fun request(
     profile: ModelProfile,
     documentId: String,
@@ -637,6 +743,8 @@ class AnalysisService(
         jumpQueue = jumpQueue,
       ),
     ) {
+      guard()
+      check(official == null)
       when {
         onComponent != null ->
           client.completeCoreStreaming(profile, messages, schema) { streamed -> onComponent(streamed) }

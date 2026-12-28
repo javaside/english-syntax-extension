@@ -47,7 +47,7 @@ object CacheTransfer {
     )
 
   suspend fun exportJson(cache: AnalysisCache, now: () -> Instant = Instant::now): String =
-    json.encodeToString(CacheExportFileDto.serializer(), CacheExportFileDto.from(toDto(exportCacheFile(cache, now))))
+    json.encodeToString(CacheExportFileDto.serializer(), CacheExportFileDto.from(toDto(exportCacheFile(cache, now))).copy(officialAccount = cache.officialAccount))
 
   suspend fun importCacheFile(cache: AnalysisCache, text: String): ImportReport {
     val parsed = try {
@@ -57,6 +57,7 @@ object CacheTransfer {
     }
     // 顶层必须是 JSON 对象；合法 JSON 的数组/原始值归为 bad-format（与 TS 分类一致）。
     val root = parsed as? JsonObject ?: return ImportReport.Failure("bad-format")
+    if (root["officialAccount"] != cache.officialAccount?.let(::JsonPrimitive)) return ImportReport.Failure("partition")
     // 字段必须是 JSON string primitive 才可比对；对象/数组/null 一律视为格式非法，
     // 与 TS 端 `typeof value === "string"` 的严格性一致，而不是在畸形形状上抛异常。
     fun stringValue(field: String): String? = (root[field] as? JsonPrimitive)?.takeIf { it.isString }?.content
@@ -106,6 +107,7 @@ private data class CacheExportFileDto(
   val exportedAt: String,
   val core: List<TransferEntryDto>,
   val detail: List<TransferEntryDto>,
+  val officialAccount: String? = null,
 ) {
   @kotlinx.serialization.Serializable
   data class TransferEntryDto(val key: String, val value: JsonObject)

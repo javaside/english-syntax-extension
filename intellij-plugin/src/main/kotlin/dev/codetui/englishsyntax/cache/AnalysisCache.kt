@@ -36,6 +36,24 @@ class AnalysisCache(
   private val limitBytes: Long = DEFAULT_LIMIT_BYTES,
   private val now: () -> Long = System::currentTimeMillis,
 ) : AutoCloseable {
+  internal var officialAccount: String? = null
+    private set
+
+  internal class Partitions(private val directory: Path, private val limit: Long) : AutoCloseable {
+    private val databases = mutableMapOf<String?, AnalysisCache>()
+    @Synchronized fun open(account: String?): AnalysisCache {
+      val id = account?.let { java.util.UUID.fromString(it).toString() }
+      return databases.getOrPut(id) {
+        val file = if (id == null) "analysis-cache.sqlite" else "analysis-official-$id.sqlite"
+        AnalysisCache(directory.resolve(file), limit).also { it.officialAccount = id }
+      }
+    }
+    @Synchronized override fun close() {
+      databases.values.forEach { it.close() }
+      databases.clear()
+    }
+  }
+
   private val connection: Connection
   private val mutex = Mutex()
   private val lastTimestamp = AtomicLong(Long.MIN_VALUE)

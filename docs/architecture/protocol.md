@@ -2,6 +2,8 @@
 
 ## IDEA 官方授权（构建默认关闭）
 
+IDEA 宿主调用下述网关的 core、detail、correction、chat、repair（含纠正修复），不调用 sentence-details。官方 SSE 校验同一 UUID 与从零递增的 seq（兼容向量 sequence），忽略心跳，仅 done 收尾；普通 JSON 重复回执不含 text，不得作为模型输出或触发修复。
+
 `ProfileRepository.officialAuth` 为应用级共享实例，`OFFICIAL_ORIGIN=null` 时没有实例、设置入口或网络动作。启用仅接受固定 HTTPS 源，不跟随重定向。系统浏览器 GET `/oauth2/authorize`（idea、learning quota.read、S256），先独占 `http://127.0.0.1:<随机端口>/oauth/callback`，只收精确 Host、路径和唯一匹配 state 的单个 code。成功、取消、换代或 180 秒超时关闭。宿主 POST `/oauth2/token`，Bearer GET `/api/v1/me` 与 `/api/v1/quota`；不新增 JCEF 消息。
 
 服务选择、账号指针及按源与账号隔离的刷新凭据走 PasswordSafe，不写 profile XML。访问凭据只驻内存。并发轮换串行，派发前先删除旧刷新凭据，丢响应须重登。登录、切换、退出增加 generation，迟到结果不能提交；退出先封锁并本地删除再 POST `/oauth2/revoke`，失败提示网页撤权，不回退自配。任务分流及按账号清缓存另由会话层接入。

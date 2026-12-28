@@ -211,6 +211,14 @@ describe("PreviewRenderer", () => {
     expect(error).not.toContain("模型返回结果无法解析");
   });
 
+  it("preserves the official lost-stream billing warning", () => {
+    const { renderer } = setup();
+    renderer.renderCoreError("s1", "b1", "NETWORK_ERROR", "官方请求中断，可能已扣费，请确认余额后手动重试", [
+      { id: 0, text: "Go", leadingWhitespace: "", punctuation: false },
+    ]);
+    expect(document.querySelector(".english-syntax-error")?.textContent).toContain("可能已扣费");
+  });
+
   it("failure row survives sibling repaints (persistent failure state)", () => {
     // 多句块：失败行此前只在触发帧（errorSentenceId 匹配）渲染，兄弟句的
     // CORE_RESULT 一到就整块重画——失败句变成空 section，原文隐藏、译文没有、

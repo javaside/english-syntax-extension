@@ -74,6 +74,7 @@ class PreviewSession(
   /** 每会话一个朗读执行器（多预览各自独立,spec 裁决）；测试注入 fake。
    *  null = 生产默认:云端包装本地兜底,未配置/禁用/失败都回落本地,行为与 1.7.0 一致。 */
   private val speaker: dev.codetui.englishsyntax.tts.SpeechSpeaker? = null,
+  internal val documentId: String = "$previewId-doc",
 ) {
   /**
    * 实际朗读执行器:注入优先;默认云端包装本地兜底。懒构造——默认实现的
@@ -126,8 +127,7 @@ class PreviewSession(
   internal val sentences = LinkedHashMap<String, SentenceRecord>()
   private val pendingBatch = mutableListOf<SentenceInput>()
   private var batchDeadline: Long = 0
-  private var operationVersion = 0
-  private var documentId = "$previewId-doc"
+  @Volatile private var operationVersion = 0
   private val pausedBlocks = mutableListOf<SentenceInput>()
 
   /**
@@ -334,7 +334,9 @@ class PreviewSession(
           true
         }
         // 保留原记录（含 token 供成分回填），允许重新派发
-        SentencePhase.FAILED, SentencePhase.STALE -> true
+        // A visibility replay is not consent to another potentially billable attempt.
+        SentencePhase.FAILED -> currentProfile !== dev.codetui.englishsyntax.model.officialProfile
+        SentencePhase.STALE -> true
         else -> false
       }
     }

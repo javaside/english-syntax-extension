@@ -1,5 +1,7 @@
 # 不变量与陷阱
 
+IDEA 官方修复与下述 Chrome 同限。调度去重必须原子登记且共享完整回执；断流后可见块重报不得自动派发 FAILED 句，避免重复扣费。缓存按文本命中后需重绑临时句 ID 再验证，否则换块离线不可用。守护：`OfficialSessionTest`，`render.test.ts` 保证扣费提示不被通用网络错误吞掉。
+
 Chrome 官方修复：不能仅传失败句，也不能重新 stringify 模型输出，否则 RepairChain 摘要不匹配。传上一轮实际批次、逐字原文、原始和上轮 requestId，以 groups 表示本轮失败集。groups 和每份 errors 各限 64，否则 Job 拒收；截组时须为每个失败句保留一组，不能让前句重复实例挤掉后句。切换时须同时废弃在飞请求、缓存事务和停靠追问；否则旧流会写回。守护：`official-client.test.ts`、`official.spec.ts`。
 
 官方降级：认领被拒不是结算不确定，不能改报 UPSTREAM_ERROR。首轮已派发，故 dispatched=true；未提交返回原业务码与状态（撤权 403、预算不足 503），心跳已提交则沿用原格式，SSE 只发一个 error。`GatewayTest.fallbackRevoked`、`fallbackBudget`、`fallbackAfterHeartbeat` 守护。

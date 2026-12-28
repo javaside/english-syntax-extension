@@ -11,13 +11,35 @@ import kotlinx.coroutines.launch
  */
 class PreviewSessionManager(
   private val scope: CoroutineScope,
-  private val analysis: AnalysisServicePort,
+  private val analysis: AnalysisServicePort?,
   private val profileProvider: () -> dev.codetui.englishsyntax.settings.ModelProfile?,
   /** F6 AUTH_FAILED 暂停表（profile 级事实，随应用而非 preview 存活）；默认空表门直通。 */
   private val pauseRegistry: ProfilePauseRegistry = ProfilePauseRegistry { null },
   /** 云端朗读语音源仓库;null=用时才构造(默认构造走 service(),无平台测试环境会 NPE)。 */
   private val ttsRepository: dev.codetui.englishsyntax.settings.TtsSourceRepository? = null,
+  private val binding: (() -> Binding)? = null,
 ) {
+  class Binding(val port: AnalysisServicePort, val official: Boolean, val current: () -> Boolean)
+  private val resets = mutableMapOf<String, () -> Unit>()
+  private val ports = mutableMapOf<String, AnalysisServicePort>()
+  @Volatile private var epoch = 0L
+
+  @Synchronized internal fun invalidateSessions() {
+    epoch++
+    sessions.keys.toList().forEach { id ->
+      val port = ports.getValue(id)
+      val document = sessions.getValue(id).documentId
+      scope.launch { port.cancelDocument(document) }
+      runCatching { sessions[id]?.stop() }
+      runCatching { resets[id]?.invoke() }
+      disposePreview(id)
+    }
+  }
+
+  @Synchronized internal fun attachReset(id: String, session: PreviewSession, reset: () -> Unit) {
+    check(sessions[id] === session)
+    resets[id] = reset
+  }
   internal fun ttsSource(): dev.codetui.englishsyntax.settings.TtsSourceRepository =
     ttsRepository ?: dev.codetui.englishsyntax.settings.TtsSourceRepository()
   private val sessions = LinkedHashMap<String, PreviewSession>()
@@ -30,15 +52,33 @@ class PreviewSessionManager(
     previewId: String,
     sender: HostSender,
     blockRequester: BlockRequester,
-  ): PreviewSession = sessions.getOrPut(previewId) {
-    val job = Job(scope.coroutineContext[Job])
-    sessionJobs[previewId] = job
-    val sessionScope = CoroutineScope(scope.coroutineContext + job)
-    PreviewSession(
-      previewId, sessionScope, analysis, sender, blockRequester,
-      pauseRegistry = pauseRegistry, ttsRepositoryProvider = ttsRepository?.let { repo -> { repo } },
-    ).also { session ->
-      session.currentProfile = profileProvider()
+  ): PreviewSession {
+    val captured = epoch
+    val route = binding?.invoke()
+    return synchronized(this) {
+      check(captured == epoch && route?.current?.invoke() != false)
+      sessions.getOrPut(previewId) {
+        val job = Job(scope.coroutineContext[Job])
+        sessionJobs[previewId] = job
+        val port = route?.port ?: checkNotNull(analysis)
+        ports[previewId] = port
+        val guarded = HostSender { json ->
+          synchronized(this) {
+            val restoring = json["type"] == kotlinx.serialization.json.JsonPrimitive("RESTORE_ALL")
+            if (job.isActive && (restoring || (captured == epoch && route?.current?.invoke() != false))) sender.send(json)
+          }
+        }
+        val official = route?.official == true
+        PreviewSession(
+          previewId, CoroutineScope(scope.coroutineContext + job), port, guarded, blockRequester,
+          pauseRegistry = if (official) ProfilePauseRegistry { null } else pauseRegistry,
+          ttsRepositoryProvider = ttsRepository?.let { repo -> { repo } },
+          speaker = if (official) dev.codetui.englishsyntax.tts.ProcessSpeechSpeaker() else null,
+          documentId = if (binding == null) "$previewId-doc" else "$previewId-doc:$captured",
+        ).also { session ->
+          session.currentProfile = if (official) dev.codetui.englishsyntax.model.officialProfile else profileProvider()
+        }
+      }
     }
   }
 
@@ -74,13 +114,12 @@ class PreviewSessionManager(
     sessions[previewId]?.onGenerationChanged(generation)
   }
 
-  fun disposePreview(previewId: String) {
-    // chat 命名空间的取消必须走 **manager 自己的长命 scope**：若在 session scope 里 launch，
-    // 会与紧随其后的 session job.cancel() 竞速（launch 尚未执行就被取消 → 静默 no-op），
-    // 面板关走后在飞的流式回答就会占住并发槽直到静默超时。documentId = "$previewId-doc"
-    // 是确定性派生（PreviewSession 构造处同款），先于 session job cancel 发出。
-    // core 命名空间在 dispose 路径上的既有缺口不在追问对话范围（观察项）。
-    scope.launch { analysis.cancelDocument("$previewId-doc:chat") }
+  @Synchronized fun disposePreview(previewId: String) {
+    resets.remove(previewId)
+    val port = ports.remove(previewId) ?: analysis ?: return
+    val document = sessions[previewId]?.documentId ?: "$previewId-doc"
+    // Use the manager's long-lived scope; session cancellation must not swallow cleanup.
+    scope.launch { port.cancelDocument("$document:chat") }
     sessions.remove(previewId)?.dispose()
     sessionJobs.remove(previewId)?.cancel()
     if (activePreviewId == previewId) activePreviewId = null
@@ -93,12 +132,14 @@ class PreviewSessionManager(
     sessions.keys.toList().forEach { disposePreview(it) }
   }
 
-  fun session(previewId: String): PreviewSession? = sessions[previewId]
+  @Synchronized fun session(previewId: String): PreviewSession? = sessions[previewId]
 
-  /** 刷新 Profile 快照（设置变更后由调用方触发）。 */
-  fun refreshProfile() {
+  /** 自配快照更新不能改变已绑定的官方路由。 */
+  @Synchronized fun refreshProfile() {
     val profile = profileProvider()
-    sessions.values.forEach { it.currentProfile = profile }
+    sessions.values.forEach {
+      if (it.currentProfile !== dev.codetui.englishsyntax.model.officialProfile) it.currentProfile = profile
+    }
   }
 
   fun launchInScope(block: suspend () -> Unit) {

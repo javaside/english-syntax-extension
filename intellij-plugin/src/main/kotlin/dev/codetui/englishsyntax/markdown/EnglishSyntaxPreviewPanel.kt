@@ -333,7 +333,7 @@ class EnglishSyntaxPreviewPanel(
     }
     when (val message = BridgeProtocol.parsePageMessage(parsed)) {
       null -> LOGGER.warn("onPageMessage: dropped by BridgeProtocol: ${text.take(120)}")
-      is PageMessage.PreviewRendered -> handlePageRendered()
+      is PageMessage.PreviewRendered -> if (message.generation == generation) handlePageRendered()
       else -> {
         LOGGER.info("onPageMessage: ${message::class.simpleName} generation=${message.generation}")
         dispatcherRef.get()?.invoke(parsed)
@@ -346,6 +346,12 @@ class EnglishSyntaxPreviewPanel(
    * 官方整体重渲染（JS 侧检测到卡片被官方 updateDom 清掉）→ 递增 generation、
    * 通知会话清空旧记录，并以新 generation 重发 initialize 重新扫描。
    */
+  internal fun resetService() {
+    autoScan = false
+    pendingParseHovered = false
+    handlePageRendered()
+  }
+
   private fun handlePageRendered() {
     if (disposed) return
     val next = generationCounter.incrementAndGet()

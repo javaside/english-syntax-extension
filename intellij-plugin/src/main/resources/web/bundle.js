@@ -708,7 +708,15 @@ var EnglishSyntaxPreview = (function(exports) {
 		CONFIG_MISSING: "尚未配置可用的模型",
 		DETAIL_FAILED: "详解解析失败"
 	};
+	const OFFICIAL_ERRORS = /* @__PURE__ */ new Set([
+		"官方请求中断，可能已扣费，请确认余额后手动重试",
+		"请重新登录官方账号",
+		"官方额度不足或请求受限，请查看剩余积分及重置时间",
+		"请升级插件后重试",
+		"官方请求过长，请缩短输入"
+	]);
 	function friendlyErrorMessage(code, fallback) {
+		if (OFFICIAL_ERRORS.has(fallback)) return fallback;
 		if (code === "INVALID_MODEL_OUTPUT" && fallback.trim() !== "") return fallback;
 		return ERROR_TEXT[code] ?? `${code}：${fallback}`;
 	}

@@ -188,7 +188,16 @@ const ERROR_TEXT: Readonly<Record<string, string>> = {
   DETAIL_FAILED: "详解解析失败",
 };
 
+const OFFICIAL_ERRORS = new Set([
+  "官方请求中断，可能已扣费，请确认余额后手动重试",
+  "请重新登录官方账号",
+  "官方额度不足或请求受限，请查看剩余积分及重置时间",
+  "请升级插件后重试",
+  "官方请求过长，请缩短输入",
+]);
+
 function friendlyErrorMessage(code: string, fallback: string): string {
+  if (OFFICIAL_ERRORS.has(fallback)) return fallback;
   // F1：仅 INVALID_MODEL_OUTPUT 且桥上 message 非空时显示原始校验 summary——真实
   // validator 摘要（"path: message"）正是 Chrome 侧逐句失败文案的形态，Kotlin 侧在
   // 构造 failures 的边界已按 profile 密钥脱敏；继续覆写成笼统文案会把排障刚需藏进

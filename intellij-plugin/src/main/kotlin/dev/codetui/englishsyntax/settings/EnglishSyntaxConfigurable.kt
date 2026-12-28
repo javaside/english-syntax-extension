@@ -65,12 +65,14 @@ class EnglishSyntaxConfigurable(
 
   private class ServiceCacheOperations : CacheOperations {
     override suspend fun stats(): CacheSummary {
-      val stats = service<AnalysisServiceService>().cache.stats()
+      val route = service<AnalysisServiceService>().routes.capture()
+      val stats = route.commit { route.cache.stats() }
       return CacheSummary(stats.entries, stats.estimatedBytes)
     }
 
     override suspend fun clear() {
-      service<AnalysisServiceService>().cache.clear()
+      val route = service<AnalysisServiceService>().routes.capture()
+      route.commit { route.cache.clear() }
     }
   }
 
@@ -91,16 +93,23 @@ class EnglishSyntaxConfigurable(
     suspend fun importFrom(path: Path): ImportReport
   }
 
-  private class ServiceCacheTransferOperations : CacheTransferOperations {
+  private fun transferSnapshot(): CacheTransferOperations = if (cacheTransfer is ServiceCacheTransferOperations)
+    ServiceCacheTransferOperations(repository.officialAuth?.generation ?: 0L) else cacheTransfer
+
+  private class ServiceCacheTransferOperations(private val generation: Long = 0) : CacheTransferOperations {
     override suspend fun exportTo(path: Path): Int {
-      val cache = service<AnalysisServiceService>().cache
-      val entries = cache.stats().entries
-      Files.writeString(path, CacheTransfer.exportJson(cache))
+      val route = service<AnalysisServiceService>().routes.capture(generation)
+      val entries = route.cache.stats().entries
+      val text = CacheTransfer.exportJson(route.cache)
+      route.commit { Files.writeString(path, text) }
       return entries
     }
 
-    override suspend fun importFrom(path: Path): ImportReport =
-      CacheTransfer.importCacheFile(service<AnalysisServiceService>().cache, Files.readString(path))
+    override suspend fun importFrom(path: Path): ImportReport {
+      val route = service<AnalysisServiceService>().routes.capture(generation)
+      val text = Files.readString(path)
+      return route.commit { CacheTransfer.importCacheFile(route.cache, text) }
+    }
   }
 
   /** F4 文件选择与结果 balloon 的抽象：对话框留在 EDT，balloon（Notifications.Bus）线程安全。 */
@@ -264,9 +273,10 @@ class EnglishSyntaxConfigurable(
           loginJob = if (login) job else null
           status.text = if (login) "请在系统浏览器中授权…" else "正在更新…"
           background.dispatch {
+            var generation = auth.generation
             val message = try {
               runBlocking(job) {
-                action()
+                try { action() } finally { generation = auth.generation }
                 if (!auth.official()) return@runBlocking "自行配置模型"
                 val account = auth.accountId() ?: return@runBlocking "官方服务：未登录"
                 val quota = runCatching { auth.quota() }.getOrNull()
@@ -279,7 +289,12 @@ class EnglishSyntaxConfigurable(
             } catch (_: Exception) {
               "操作失败，请检查回环端口、网络和密码保险箱后重试。退出失败请在官网撤销此设备。"
             } finally { job.complete() }
-            javax.swing.SwingUtilities.invokeLater { if (revision == statusRevision) status.text = message }
+            javax.swing.SwingUtilities.invokeLater {
+              if (revision == statusRevision && generation == auth.generation) {
+                status.text = message
+                refreshCacheStatus()
+              }
+            }
           }
         }
         row {
@@ -287,6 +302,15 @@ class EnglishSyntaxConfigurable(
           button("使用官方服务") { perform { auth.select(true) } }
           button("自行配置模型") { perform { auth.select(false) } }
           button("退出官方账号") { perform { auth.logout() } }
+        }
+        row {
+          button("退出并清除此账号本机缓存") {
+            val generation = auth.generation
+            if (clearConfirmation.confirm()) perform {
+              auth.logout(generation) { service<AnalysisServiceService>().partitions.open(it).clear() }
+            }
+          }
+          label("官方模式仅支持本地朗读，不使用云端语音。")
         }
         perform {}
       }
@@ -420,10 +444,19 @@ class EnglishSyntaxConfigurable(
   }
 
   fun runClearCacheAction(): Boolean {
+    val generation = repository.officialAuth?.generation ?: 0L
     if (!clearConfirmation.confirm()) return false
     return try {
-      val before = runBlocking { cacheOperations.stats() }
-      runBlocking { cacheOperations.clear() }
+      val before = runBlocking {
+        if (cacheOperations is ServiceCacheOperations) {
+          val route = service<AnalysisServiceService>().routes.capture(generation)
+          route.commit {
+            val stats = route.cache.stats()
+            route.cache.clear()
+            CacheSummary(stats.entries, stats.estimatedBytes)
+          }
+        } else cacheOperations.stats().also { cacheOperations.clear() }
+      }
       refreshCacheStatus()
       setStatus("Cleared ${before.entries} cache entries")
       true
@@ -438,6 +471,7 @@ class EnglishSyntaxConfigurable(
    * 在后台线程执行（runBlocking 只允许出现在后台块内），结果以 balloon 反馈「已导出 N 条」。
    */
   fun runExportCacheAction(): Boolean {
+    val cacheTransfer = transferSnapshot()
     val target = transferUi.chooseExportFile() ?: return false
     background.dispatch {
       try {
@@ -456,6 +490,7 @@ class EnglishSyntaxConfigurable(
    * 刷新刻意不做——它写 Swing 组件，只能留在 EDT，而结果已在后台以 balloon 呈现。
    */
   fun runImportCacheAction(): Boolean {
+    val cacheTransfer = transferSnapshot()
     val source = transferUi.chooseImportFile() ?: return false
     background.dispatch {
       try {
@@ -589,6 +624,12 @@ class EnglishSyntaxConfigurable(
       // tts 先独立保存:绝不与 profile 校验互相连坐(真机根因),且与
       // 「Save speech source」按钮共用同一实现。
       runCatching { persistTtsSource() }.onFailure { setStatus("Speech source not saved: ${it.message}") }
+      if (form.model.isBlank() && form.baseUrl.isBlank() && repository.officialSelected()) {
+        profileState.state.cacheLimitMb = form.cacheLimitMb
+        profileState.state.streamRendering = form.streamRendering
+        baseline = form.copy()
+        return@runBlocking
+      }
       val headers = parseHeaders(form.headers)
       val current = repository.list().firstOrNull { it.id == form.id }
       repository.save(
@@ -656,6 +697,10 @@ class EnglishSyntaxConfigurable(
   }
 
   fun runTtsTestAction(): Boolean {
+    if (runBlocking { repository.officialSelected() }) {
+      setStatus("官方模式仅支持本地朗读")
+      return false
+    }
     // 立即在设置页状态行给反应——balloon 可能被通知中心折叠,用户会以为按钮没反应。
     if (form.ttsApiKey.isBlank()) {
       setStatus("语音源不可用：未填写 API Key（Speech API key 一栏）")

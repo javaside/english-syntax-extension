@@ -59,7 +59,10 @@ class StartSyntaxLearningAction(
     }
     // JS→Kotlin 消息接线：VISIBLE_BLOCKS/DETAIL_REQUEST/RETRY_SENTENCE 派发进会话。
     // 曾在移除自建预览面板的重构中丢失此接线，页面消息无消费者，翻译毫无变化。
-    PreviewSessionConnector.start(panel, manager)
+    try { PreviewSessionConnector.start(panel, manager) } catch (_: IllegalStateException) {
+      ActionNotifier.warn(project, "学习服务不可用，请检查服务选择或重新登录官方账号")
+      return
+    }
     LOGGER.info("start: session wired for previewId=${panel.previewId} generation=${panel.generation}")
     // 即时反馈：点击生效 + 首次模型请求可能较慢（尤其云端端点），预览页右下角有进度浮层。
     ActionNotifier.info(project, "句法学习已开始，正在解析可见段落…（进度见预览页右下角）")

@@ -4,7 +4,9 @@ import com.intellij.openapi.application.PathManager
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import dev.codetui.englishsyntax.analysis.AnalysisService
-import dev.codetui.englishsyntax.analysis.AnalysisServicePort
+import dev.codetui.englishsyntax.model.OfficialClient
+import dev.codetui.englishsyntax.settings.OfficialAuth
+import dev.codetui.englishsyntax.session.PreviewSessionManager
 import dev.codetui.englishsyntax.cache.AnalysisCache
 import dev.codetui.englishsyntax.model.CapabilityWriter
 import dev.codetui.englishsyntax.model.OpenAiCompatibleClient
@@ -17,8 +19,6 @@ import dev.codetui.englishsyntax.settings.ProfileState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import java.nio.file.Files
-import java.nio.file.Path
 
 /**
  * 应用级模型客户端服务。CapabilityWriter 把探测到的降级位写回 ProfileState,
@@ -54,23 +54,47 @@ class ModelClientService {
  * Profile 快照由 repository.active() 提供,预览会话在 start 时刻取快照。
  */
 @Service(Service.Level.APP)
-class AnalysisServiceService {
-  val cache: AnalysisCache by lazy {
-    val cacheDir: Path = PathManager.getSystemDir().resolve("english-syntax-learning")
-    Files.createDirectories(cacheDir)
-    val profileState = service<ProfileState>()
-    AnalysisCache(
-      databasePath = cacheDir.resolve("analysis-cache.sqlite"),
-      limitBytes = profileState.state.cacheLimitMb * 1024L * 1024L,
-    )
+class AnalysisServiceService : com.intellij.openapi.Disposable {
+  internal val partitions = AnalysisCache.Partitions(PathManager.getSystemDir().resolve("english-syntax-learning"),
+    service<ProfileState>().state.cacheLimitMb * 1024L * 1024L)
+  internal val routes by lazy {
+    val repo = service<ProfileRepository>()
+    ServiceRoutes(partitions, repo.officialAuth, repo::officialSelected, service<ModelClientService>().client)
+  }
+  override fun dispose() = partitions.close()
+}
+
+/** One immutable route per preview or settings operation, including custom sessions. */
+internal class ServiceRoutes(
+  private val partitions: AnalysisCache.Partitions,
+  private val auth: OfficialAuth?,
+  private val selected: suspend () -> Boolean,
+  private val custom: OpenAiCompatibleClient,
+  private val gatewayFactory: (Long, () -> Boolean) -> OfficialClient = { generation, current ->
+    val owner = checkNotNull(auth)
+    OfficialClient(owner.origin, { owner.access(it, generation) }, current)
+  },
+) {
+  private val scheduler = RequestScheduler(concurrency = 4)
+  internal inner class Snapshot(val generation: Long, val cache: AnalysisCache) {
+    fun current() = generation == (auth?.generation ?: 0L)
+    suspend fun <T> commit(block: suspend () -> T): T = if (auth == null) block() else auth.commit(generation, block)
   }
 
-  val analysis: AnalysisServicePort by lazy {
-    AnalysisService(
-      client = service<ModelClientService>().client,
-      cache = cache,
-      scheduler = RequestScheduler(concurrency = 4),
-    )
+  suspend fun capture(expected: Long = auth?.generation ?: 0L): Snapshot {
+    val account = if (auth != null) auth.partition(expected) else {
+      check(!selected()) { "官方服务暂不可用，请重新登录" }
+      null
+    }
+    return Snapshot(expected, partitions.open(account)).also { check(it.current()) }
+  }
+
+  suspend fun binding(): PreviewSessionManager.Binding {
+    val snapshot = capture()
+    val gateway = snapshot.cache.officialAccount?.let { gatewayFactory(snapshot.generation, snapshot::current) }
+    val port = AnalysisService(custom, snapshot.cache, scheduler, official = gateway, current = snapshot::current,
+      commit = { snapshot.commit(it) })
+    return dev.codetui.englishsyntax.session.PreviewSessionManager.Binding(port, gateway != null, snapshot::current)
   }
 }
 
@@ -100,9 +124,10 @@ class PreviewSessionManagerService {
     val repository = service<ProfileRepository>()
     dev.codetui.englishsyntax.session.PreviewSessionManager(
       scope = scope,
-      analysis = service<AnalysisServiceService>().analysis,
+      analysis = null,
+      binding = { kotlinx.coroutines.runBlocking(Dispatchers.IO) { service<AnalysisServiceService>().routes.binding() } },
       profileProvider = { repository.active() },
       pauseRegistry = pauseRegistry,
-    )
+    ).also { repository.officialAuth?.onInvalidate = it::invalidateSessions }
   }
 }

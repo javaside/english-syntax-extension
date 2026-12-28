@@ -45,7 +45,7 @@ private class OfficialHttp(private val origin: String) {
 
 internal class OfficialAuth(
   private val store: CredentialStore,
-  private val origin: String,
+  val origin: String,
   private val browse: (URI) -> Unit = { BrowserUtil.browse(it.toString()) },
   private val send: suspend (String, Map<String, String>, String?) -> String = OfficialHttp(origin)::send,
 ) {
@@ -70,8 +70,26 @@ internal class OfficialAuth(
   private var expires = Instant.MIN
   private var rotating: String? = null
 
+  @Volatile var onInvalidate: () -> Unit = {}
+  private var lastAccount: String? = null
+
+  suspend fun partition(expected: Long): String? = safe {
+    commits.withLock {
+      check(expected == generation && !authorizing)
+      if (!selected()) return@withLock null
+      check(!blocked)
+      checkNotNull(storedId() ?: lastAccount).also { lastAccount = it }
+    }
+  }
+
+  suspend fun <T> commit(expected: Long, block: suspend () -> T): T = commits.withLock {
+    check(expected == generation && !authorizing) { "服务或账号已切换" }
+    block()
+  }
+
   private fun invalidate() {
     generation++
+    onInvalidate()
     cached = null
     authorizing = false
     listener?.close()
@@ -129,7 +147,14 @@ internal class OfficialAuth(
           "code_verifier" to verifier, "code" to code)).first
       } finally {
         withContext(NonCancellable) {
-          commits.withLock { if (generation == gen) { authorizing = false; listener = null } }
+          commits.withLock {
+            if (generation == gen) {
+              // A file dialog opened during login cannot commit against the new account.
+              generation++
+              authorizing = false
+              listener = null
+            }
+          }
         }
       }
     }
@@ -155,6 +180,7 @@ internal class OfficialAuth(
     commits.withLock {
       check(gen == generation)
       persistGrant(id, next, known == null)
+      lastAccount = id
       blocked = false
       cached = value
       expires = started.plusSeconds(ttl - 30)
@@ -194,8 +220,7 @@ internal class OfficialAuth(
   }
 
   suspend fun access(): String = access(null)
-  suspend fun access(rejected: String?): String {
-    val gen = generation
+  suspend fun access(rejected: String?, gen: Long = generation): String {
     return safe {
       refresh.withLock {
         val (id, previous) = commits.withLock {
@@ -203,6 +228,7 @@ internal class OfficialAuth(
           cached?.let { if (it != rejected && Instant.now() < expires) return@safe it }
           cached = null
           val id = checkNotNull(storedId())
+          lastAccount = id
           val key = "$namespace:$id"
           val previous = checkNotNull(store.get(key, CredentialStore.OFFICIAL_REFRESH))
           check(token.matches(previous))
@@ -231,8 +257,8 @@ internal class OfficialAuth(
     }
   }
 
-  suspend fun logout(): Unit = withContext(Dispatchers.IO) {
-    val previous = try { erase() } catch (_: Exception) {
+  suspend fun logout(expected: Long? = null, clear: suspend (String) -> Unit = {}): Unit = withContext(Dispatchers.IO) {
+    val previous = try { erase(expected, clear) } catch (_: Exception) {
       error("本地凭据清除失败，请在官网撤销此设备并重试退出")
     }
     if (previous != null) {
@@ -242,16 +268,19 @@ internal class OfficialAuth(
     }
   }
 
-  private suspend fun erase() = withContext(NonCancellable) {
+  private suspend fun erase(expected: Long?, clear: suspend (String) -> Unit) = withContext(NonCancellable) {
     commits.withLock {
+      check(expected == null || expected == generation)
       invalidate()
       blocked = true
-      val id = storedId() ?: return@withLock rotating
+      val id = storedId() ?: lastAccount ?: return@withLock rotating
       val key = "$namespace:$id"
       val value = try { store.get(key, CredentialStore.OFFICIAL_REFRESH) }
       finally { store.delete(key, CredentialStore.OFFICIAL_REFRESH) }
       store.delete(namespace, CredentialStore.OFFICIAL_ACCOUNT)
-      value
+      lastAccount = null
+      clear(id)
+      value ?: rotating
     }
   }
 }
