@@ -90,6 +90,7 @@ class LocalManagement {
         r.changeSessionId();
         new HttpSessionCsrfTokenRepository().saveToken(null,r,response);
         var session=r.getSession();
+        session.removeAttribute("trialQuote");
         session.setAttribute("consoleGrant",new Grant(session.getId(),clock.instant().plusSeconds(300)));
         return true;
     }
@@ -97,7 +98,7 @@ class LocalManagement {
 
     Map<String,Object> snapshot() {
         return db.queryForMap("""
-                select coalesce(version,0) as version, paused, preload_paused, scope_epoch as epoch, trial_account, trial_github, site_limit, account_limit, chat_limit, windows,
+                select coalesce(version,0) as version, paused, emergency, preload_paused, scope_epoch as epoch, trial_account, trial_github, site_limit, account_limit, chat_limit, windows,
                        coalesce(used,0) as used, coalesce(reserved,0) as reserved,
                        budget_level(coalesce(used,0)::numeric+coalesce(reserved,0),site_limit) as pressure
                 from (select 1) anchor left join quota_active on true left join quota_policy using(version)

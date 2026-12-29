@@ -50,7 +50,7 @@ public final class Job {
     private static final JsonNode CONTRACT = JSON.readTree(TemplateCatalog.resource("contracts.json"));
     private static final Pattern GAP = Pattern.compile("[\\t-\\r \\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]*");
     static final class UnsupportedVersion extends IllegalArgumentException {}
-    public enum Client { CHROME, IDEA }
+    public enum Client { CHROME, IDEA, ADMIN }
     private final Client client;
     private final Task task;
     private final int templateVersion;
@@ -73,7 +73,7 @@ public final class Job {
     public Payload payload() { return JSON.readValue(body, type); }
 
     public static Job parse(Client client, String route, String body) {
-        require(client != null && !(client == Client.IDEA && "sentence-details".equals(route)));
+        require(client != null && (client!=Client.ADMIN || "core".equals(route)) && !(client == Client.IDEA && "sentence-details".equals(route)));
         require(body != null && body.length() <= 262144 && body.getBytes(UTF_8).length <= 262144);
         Task task = Arrays.stream(Task.values()).filter(t -> t.route.equals(route)).findFirst()
                 .orElseThrow(IllegalArgumentException::new);

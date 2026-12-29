@@ -53,7 +53,7 @@ class AdminController {
     @PostMapping("/pause") @ResponseStatus(NO_CONTENT) @Transactional
     public void pause(@RequestParam("level") Level level) {
         if(local && level!=Level.ALL) throw new ResponseStatusException(FORBIDDEN);
-        if(db.update("update quota_active set paused=?,preload_paused=?",level==Level.ALL,level!=Level.OPEN)!=1)
+        if(db.update("update quota_active set paused=?,preload_paused=?,emergency=?",level==Level.ALL,level!=Level.OPEN,level==Level.ALL)!=1)
             throw new ResponseStatusException(CONFLICT);
         audit(level.name(),null,null,db.queryForObject("select version from quota_active",Long.class));
     }

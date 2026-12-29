@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "test": "vitest run",
-    "build": "vue-tsc --noEmit && vite build"
+    "build": "vue-tsc --noEmit && vite build && esbuild worker.mjs --bundle --platform=node --format=esm --outfile=dist/worker.mjs"
   },
   "dependencies": {
     "vue": "^3.5.22",

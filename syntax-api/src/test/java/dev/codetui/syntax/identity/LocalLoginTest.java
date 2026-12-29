@@ -73,7 +73,7 @@ class LocalLoginTest {
         if(status!=200) {
             assertEquals(status,admin("overview",null).statusCode());
             assertEquals(status,admin("quota",null).statusCode());
-            for(String endpoint:List.of("quota","scope"))
+            for(String endpoint:List.of("quota","scope","models/deepseek-flash/check","models/deepseek-flash/trial"))
                 assertEquals(status,admin(endpoint,"scope=PAUSED","Origin",base.toString(),"X-CSRF-TOKEN",s.get("csrfToken").asString()).statusCode());
             assertEquals(status,admin("models",null).statusCode());
             assertEquals(status,admin("models",DRAFT,"Origin",base.toString(),"X-CSRF-TOKEN",s.get("csrfToken").asString()).statusCode());
@@ -127,6 +127,15 @@ class LocalLoginTest {
             var quota=json.readTree(admin("quota",null).body());
             assertEquals("PAUSED",quota.get("scope").asString());
             assertEquals("1.000001",quota.get("site").asString());
+            String check="models/deepseek-flash/check", paid="models/deepseek-flash/trial";
+            assertEquals(403,admin(check,"","Origin",base.toString()).statusCode());
+            assertEquals(403,admin(paid,"","Origin",base.toString(),"X-CSRF-TOKEN",headers[3],"Authorization","Bearer fake").statusCode());
+            var offer=json.readTree(admin(check,"",headers).body());
+            var form="key="+offer.get("key").asString()+"&text=Birds+fly.&confirmMicros=";
+            assertEquals(400,admin(paid,form+"0",headers).statusCode());
+            assertEquals(400,admin(paid,form+offer.get("maxMicros")+"&result=true",headers).statusCode());
+            assertEquals(400,admin(paid,form+offer.get("maxMicros")+"&text=Again",headers).statusCode());
+            assertEquals(0,sql.queryForObject("select count(*) from drafts.quota_attempt",Integer.class));
             String trial="scope=TRIAL&confirm=TRIAL&version=20261229&epoch=0&model=2";
             assertEquals(409,admin("scope",trial,headers).statusCode());
             assertEquals(400,admin("scope",trial.replace("scope=TRIAL","scope=OPEN"),headers).statusCode());
@@ -134,7 +143,14 @@ class LocalLoginTest {
             assertEquals(200,admin("quota",budget.replace("version=0","version=20261229").replace("1.000001","0.5").replace("60,","1,"),headers).statusCode());
             assertEquals("ALL",json.readTree(admin("quota",null).body()).get("pressure").asString());
             assertEquals(200,admin("scope","scope=PAUSED",headers).statusCode());
+            assertEquals(200,admin("scope","scope=EMERGENCY",headers).statusCode());
+            assertEquals(200,admin("scope","scope=PAUSED",headers).statusCode());
+            assertEquals(409,admin(check,"",headers).statusCode());
+            assertEquals(409,admin(paid,form+offer.get("maxMicros"),headers).statusCode());
+            assertEquals(409,admin(paid,form+offer.get("maxMicros"),headers).statusCode());
+            assertEquals(0,sql.queryForObject("select count(*) from drafts.quota_attempt",Integer.class));
             try(var restarted=boot(true,"42",0,null,settings)) {
+                assertTrue(sql.queryForObject("select emergency from drafts.quota_active",Boolean.class));
                 assertTrue(restarted.getBean(dev.codetui.syntax.quota.Admission.class).configured());
                 var vault=restarted.getBean(dev.codetui.syntax.ai.ModelDrafts.class);
                 assertTrue(vault.readable(1,20261229));
@@ -426,6 +442,7 @@ class LocalLoginTest {
         return sessions.require(token,"learning");
     }
 
+    dev.codetui.syntax.ai.TrialFixture transport;
     ConfigurableApplicationContext boot(boolean configured) {
         return boot(configured,"42");
     }
@@ -440,6 +457,7 @@ class LocalLoginTest {
         var boot = new SpringApplication(Server.class);
         boot.setAdditionalProfiles("local");
         boot.addInitializers(ctx -> {
+            if(transport!=null) ctx.getBeanFactory().registerSingleton("loopback",transport);
             if(model!=null) ctx.getBeanFactory().registerSingleton("model",model);
             var props = new HashMap<String,Object>();
             props.put("spring.datasource.url", db.getJdbcUrl());

@@ -33,6 +33,7 @@ final class CompatibleProvider implements Provider, AutoCloseable {
     static CompatibleProvider flash(String key) {
         return new CompatibleProvider(URI.create("https://api.deepseek.com/chat/completions"),key,OfficialService.rules(),true);
     }
+    boolean containsCredential(String response) { return response.contains(key); }
     boolean isFlash() { return flash; }
     private CompatibleProvider(URI endpoint,String key,TaskRules rules,boolean flash) {
         if(key==null || key.isBlank()) throw new IllegalArgumentException();

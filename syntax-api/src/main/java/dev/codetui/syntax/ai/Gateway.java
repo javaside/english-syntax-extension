@@ -79,7 +79,7 @@ public final class Gateway {
 
     // Keep servlet writes and settlement on the request thread. Only the isolated transport
     // thread is interrupted; never carry a cancellation into JDBC or Redis cleanup.
-    private static final class Call {
+    static final class Call {
         final UUID id;
         final Consumer<Event> sink;
         final StringBuilder text = new StringBuilder();

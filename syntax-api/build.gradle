@@ -39,10 +39,12 @@ processTestResources { from('../deploy/bootstrap-unused.sql') }
 
 test {
     useJUnitPlatform()
+    inputs.file('../syntax-portal/dist/worker.mjs')
     if (project.hasProperty('isolatedTests')) {
         workingDir layout.buildDirectory.dir('isolated/syntax-api').get().asFile
         doFirst {
             workingDir.mkdirs()
+            copy { from '../syntax-portal/dist/worker.mjs'; into workingDir.parent + '/syntax-portal/dist' }
             copy { from '../shared-fixtures/official-ai-v1.json'; into workingDir.parent + '/shared-fixtures' }
         }
         systemProperty 'user.home', workingDir.absolutePath

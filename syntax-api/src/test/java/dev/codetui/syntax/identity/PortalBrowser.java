@@ -13,11 +13,12 @@ public final class PortalBrowser {
         }
         var stack = new LocalLoginTest();
         LocalLoginTest.privateDir = Files.createDirectory(Path.of("console"));
-        try {
+        try(var upstream=new dev.codetui.syntax.ai.TrialFixture()) {
+            stack.transport=upstream;
             stack.startDependencies();
             stack.subject = 43;
             stack.app = stack.boot(true,"42",18765,null,Map.of("official.enabled","false",
-                    "models.master-key","ac".repeat(32),"official.api-key","","quota.digest-key","","quota.limits",""));
+                    "models.master-key","ac".repeat(32),"official.api-key","","quota.limits",""));
             var child = new ProcessBuilder("node",args[0]).redirectError(ProcessBuilder.Redirect.INHERIT).start();
             try {
                 var reader = child.inputReader();
@@ -33,6 +34,7 @@ public final class PortalBrowser {
                     child.getOutputStream().flush();
                 }
                 assertEquals(0,child.waitFor());
+                assertEquals(true,upstream.browserPassed());
             } finally { child.destroyForcibly(); }
         } finally { stack.stop(); }
     }

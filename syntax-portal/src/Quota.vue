@@ -3,7 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { change, policy, type Policy } from './api'
 const props=defineProps<{csrf:string}>()
 const emit=defineEmits<{expired:[]}>()
-const scopes={PAUSED:'已暂停',TRIAL:'仅本人试用',OPEN:'所有授权账号',TRIAL_UNAVAILABLE:'本人身份已变化，请暂停'}
+const scopes={EMERGENCY:'紧急全停',PAUSED:'已暂停',TRIAL:'仅本人试用',OPEN:'所有授权账号',TRIAL_UNAVAILABLE:'本人身份已变化，请暂停'}
 const pressure={OPEN:'',WARN:'已达预算八成。',PRELOAD:'已达预算九成，停止详解。',ALL:'已达或超过预算，停止新派发。'}
 const data=ref<Policy>()
 const points=ref(''), chat=ref(''), site=ref(''), limits=ref<string[]>([])
@@ -30,8 +30,9 @@ const ready=computed(()=>{
   return d && d.scope==='PAUSED' && d.compatible && d.digest && d.redis && d.verified && !dirty.value && !pending.value && !blocked.value && d.pressure!=='ALL'
 })
 let sequence=0
-async function run(action:'load'|'save'|'PAUSED'|'OPEN'|'TRIAL') {
+async function run(action:'load'|'save'|'PAUSED'|'OPEN'|'TRIAL'|'EMERGENCY'|'RESET') {
   const current=data.value
+  if(action==='RESET' && !confirm('确认解除紧急全停？普通请求仍暂停，允许单次付费试解析。')) return
   const enabling=action==='OPEN'||action==='TRIAL'
   if(enabling && (!ready.value || !window.confirm(`确认向${action==='OPEN'?'所有授权账号':'本人授权设备'}开放 DeepSeek 付费请求并承担费用？`))) return
   const id=++sequence
@@ -39,7 +40,8 @@ async function run(action:'load'|'save'|'PAUSED'|'OPEN'|'TRIAL') {
   notice.value=error.value=''
   try {
     if(action!=='load') {
-      const result=await change(action==='save'?'quota':'scope',props.csrf,action==='PAUSED'?{scope:action}:
+      const result=await change(action==='save'?'quota':'scope',props.csrf,action==='PAUSED'||action==='EMERGENCY'?{scope:action}:
+        action==='RESET'?{scope:action,confirm:action,epoch:current!.epoch}:
         action==='save'?{version:current!.version,points:points.value,chat:chat.value,site:site.value,limits:limits.value.join(',')}:
         {scope:action,confirm:action,version:current!.version,epoch:current!.epoch,model:String(current!.model)})
       if(id!==sequence) return
@@ -71,6 +73,8 @@ onMounted(()=>run('load'))
     <h2>服务范围 · <span v-if="data">{{ scopes[data.scope] }}</span></h2>
     <div class="actions">
       <button class="stop" @click="run('PAUSED')">暂停新请求</button>
+      <button v-if="data?.scope==='EMERGENCY'" @click="run('RESET')">解除全停，保持暂停</button>
+      <button v-else-if="data?.site" class="stop" @click="run('EMERGENCY')">紧急全停（含试解析）</button>
       <button :disabled="!ready" @click="run('TRIAL')">仅本人试用</button>
       <button :disabled="!ready || !data?.tried" @click="run('OPEN')">向所有授权账号开放</button>
     </div>
@@ -81,6 +85,7 @@ onMounted(()=>run('load'))
       <div v-if="!data.verified">当前草稿未通过试解析或无法解密，不可启用。</div>
       <div v-if="!data.digest || !data.redis" role="alert">请部署者检查{{ !data.digest?'账本摘要密钥':'Redis' }}。仍可保存预算。</div>
       <div v-if="!data.compatible" role="alert">策略与当前价格不兼容，请检查数据库，不能覆盖。</div>
+      <a v-if="data.model && data.site" href="/manage/test">试解析</a>
       <a v-if="!data.model" href="/manage/models">先保存模型草稿</a>
     </template>
   </section>

@@ -26,10 +26,12 @@ class ManagementApi {
     private final OfficialService official;
     private final Admission admission;
     private final dev.codetui.syntax.ai.ModelDrafts drafts;
+    private final dev.codetui.syntax.ai.AdminTrial trials;
     private final PortalFiles files=new PortalFiles(Path.of("").toAbsolutePath());
 
     ManagementApi(LocalManagement management,LoginController login,GithubLogin github,OfficialService official,Admission admission,
-                  dev.codetui.syntax.ai.ModelDrafts drafts) {
+                  dev.codetui.syntax.ai.ModelDrafts drafts,dev.codetui.syntax.ai.AdminTrial trials) {
+        this.trials=trials;
         this.drafts=drafts;
         this.management=management;
         this.login=login;
@@ -57,15 +59,50 @@ class ManagementApi {
                     s.getWriter().write("{\"error\":\"REQUEST_DENIED\"}");
                 }))
                 .authorizeHttpRequests(a->a
-                    .requestMatchers(HttpMethod.GET,"/manage","/manage/","/manage/models","/manage/quota","/manage/assets/*",API+"session",API+"overview").permitAll()
+                    .requestMatchers(HttpMethod.GET,"/manage","/manage/","/manage/models","/manage/quota","/manage/test","/manage/assets/*",API+"session",API+"overview").permitAll()
                     .requestMatchers(HttpMethod.POST,API+"login",API+"verify",API+"lock",API+"logout").permitAll()
                     .requestMatchers(HttpMethod.GET,API+"models",API+"quota").permitAll()
                     .requestMatchers(HttpMethod.PUT,API+"quota").permitAll()
-                    .requestMatchers(HttpMethod.POST,API+"scope").permitAll()
+                    .requestMatchers(HttpMethod.POST,API+"scope",API+"models/deepseek-flash/check",API+"models/deepseek-flash/trial").permitAll()
                     .requestMatchers(HttpMethod.POST,API+"models",API+"models/deepseek-flash/rotate").permitAll()
                     .anyRequest().denyAll()).build();
     }
 
+    @PostMapping(value={API+"models/deepseek-flash/check",API+"models/deepseek-flash/trial"},consumes=FORM)
+    ResponseEntity<?> test(HttpServletRequest r,Principal principal) {
+        if(!management.trusted(r)) return denied();
+        var session=r.getSession();
+        try {
+            dev.codetui.syntax.ai.AdminTrial.Quote q;
+            synchronized(session) {
+                var state=stage(session,principal);
+                if(state!=Stage.READY) return ResponseEntity.status(state.status).body(Map.of("stage",state));
+                var fields=r.getParameterMap();
+                if(r.getRequestURI().endsWith("/check")) {
+                    require(fields.isEmpty());
+                    session.removeAttribute("trialQuote");
+                    q=trials.check();
+                    session.setAttribute("trialQuote",q);
+                    return ResponseEntity.ok(Map.of("key",q.key(),"maxMicros",q.maxMicros()));
+                }
+                require(fields.keySet().equals(java.util.Set.of("key","confirmMicros","text")) && fields.values().stream().allMatch(v->v.length==1));
+                q=(dev.codetui.syntax.ai.AdminTrial.Quote)session.getAttribute("trialQuote");
+                if(q==null || !q.key().toString().equals(r.getParameter("key"))) return ResponseEntity.status(409).body(Map.of("error","CHECK_AGAIN"));
+                require(number(r,"confirmMicros")==q.maxMicros());
+                session.removeAttribute("trialQuote");
+            }
+            String grant=session.getId();
+            return ResponseEntity.ok(trials.run(java.util.UUID.fromString(principal.getName()),r.getRemoteAddr(),q,r.getParameter("text"),()->{
+                synchronized(session) { return grant.equals(session.getId()) && stage(session,principal)==Stage.READY; }
+            }));
+        } catch(org.springframework.web.server.ResponseStatusException failure) {
+            return ResponseEntity.status(failure.getStatusCode()).body(Map.of("error",failure.getReason()));
+        } catch(IllegalArgumentException invalid) {
+            return ResponseEntity.badRequest().body(Map.of("error","INVALID_TRIAL"));
+        } catch(org.springframework.dao.DuplicateKeyException busy) {
+            return ResponseEntity.status(409).body(Map.of("error","BUSY"));
+        } catch(IllegalStateException expired) { return denied(); }
+    }
     @GetMapping(API+"models")
     ResponseEntity<?> models(HttpServletRequest r,Principal principal) {
         return modelRequest(r,principal,false);
@@ -97,7 +134,7 @@ class ManagementApi {
         }
     }
 
-    @GetMapping({"/manage","/manage/","/manage/models","/manage/quota","/manage/assets/{asset}"})
+    @GetMapping({"/manage","/manage/","/manage/models","/manage/quota","/manage/test","/manage/assets/{asset}"})
     ResponseEntity<?> portalFile(HttpServletRequest r,@PathVariable(name="asset",required=false) String asset) {
         if(!management.trusted(r)) return denied();
         try {
@@ -185,6 +222,7 @@ class ManagementApi {
         return Long.parseLong(text);
     }
     private String scope(Map<String,Object> row,Principal principal) {
+        if(Boolean.TRUE.equals(row.get("emergency"))) return "EMERGENCY";
         return !Boolean.FALSE.equals(row.get("paused")) ? "PAUSED" : row.get("trial_account")==null ? "OPEN" :
                 management.ownTrial(row,principal) ? "TRIAL" : "TRIAL_UNAVAILABLE";
     }
@@ -231,6 +269,10 @@ class ManagementApi {
                     require(points<10_000_000_000_000_000L);
                     ok=official.save(number(r,"version"),new BigDecimal(site).movePointRight(6).longValueExact(),points,
                             number(r,"chat"),r.getParameter("limits"),id,management.allowed);
+                } else if("EMERGENCY".equals(r.getParameter("scope")) || "RESET".equals(r.getParameter("scope"))) {
+                    boolean halt="EMERGENCY".equals(r.getParameter("scope"));
+                    require(halt ? fields.size()==1 : fields.keySet().equals(java.util.Set.of("scope","epoch","confirm")) && "RESET".equals(r.getParameter("confirm")));
+                    ok=official.emergency(halt,halt?0:number(r,"epoch"),id,management.allowed);
                 } else {
                     require(fields.containsKey("scope"));
                     var action=OfficialService.Access.valueOf(r.getParameter("scope"));

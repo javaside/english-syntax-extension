@@ -34,12 +34,14 @@ class GatewayTest {
         return JSON.writeValueAsString(Map.of("contract",1,"templateVersion",21,"payload",payload));
     }
     @BeforeAll void start() { start(fake); }
+    TrialFixture transport;
     void start(Provider fake) { start(fake,Map.of()); }
     void start(Provider fake,Map<String,Object> properties) {
         pg.start(); redis.start();
         var spring = new SpringApplication(Server.class);
         spring.addInitializers(ctx -> {
             if (properties.containsKey("test.local")) ctx.getEnvironment().setActiveProfiles("local");
+            if(transport!=null) ctx.getBeanFactory().registerSingleton("loopback",transport);
             if(fake!=null) ctx.getBeanFactory().registerSingleton("fake",fake);
             ctx.getEnvironment().getPropertySources().addFirst(new org.springframework.core.env.MapPropertySource("fixture",properties));
         });

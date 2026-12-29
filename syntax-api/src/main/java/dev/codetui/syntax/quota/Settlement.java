@@ -63,6 +63,14 @@ public class Settlement {
         settle(h,attemptId,outcome,clock.instant(),lookup);
     }
 
+    public void abandon(UUID request) {
+        var h=ledger.hold(request);
+        if(h.status().equals("RESERVED") || h.status().equals("FALLBACK")) release(h);
+    }
+    private void release(Ledger.Hold h) {
+        if(h.status().equals("RESERVED")) ledger.post(h.id(),null,h.day(),"SITE",SITE,-h.micros(),0);
+        ledger.complete(h,null,"RELEASED",0);
+    }
     public void expire(UUID request, Instant now) {
         var h = ledger.hold(request);
         if (now.isBefore(h.deadline())) return;
@@ -70,10 +78,7 @@ public class Settlement {
             case "DISPATCHED" -> settle(h,db.queryForObject("""
                     select id from quota_attempt where request_id=? order by ordinal desc limit 1
                     """,UUID.class,request),new Outcome(Kind.UNKNOWN,null,false),now,false);
-            case "RESERVED", "FALLBACK" -> {
-                if (h.status().equals("RESERVED")) ledger.post(request,null,h.day(),"SITE",SITE,-h.micros(),0);
-                ledger.complete(h,null,"RELEASED",0);
-            }
+            case "RESERVED", "FALLBACK" -> release(h);
         }
     }
 

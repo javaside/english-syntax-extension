@@ -19,7 +19,10 @@ public final class ModelDrafts {
     private final byte[] masterId;
     private final SecureRandom random=new SecureRandom();
 
-    ModelDrafts(Environment env,JdbcTemplate db) throws NoSuchAlgorithmException {
+    interface Transport { CompatibleProvider create(String key); }
+    private final Transport transport;
+    ModelDrafts(Environment env,JdbcTemplate db,Optional<Transport> fixture) throws NoSuchAlgorithmException {
+        transport=fixture.orElse(CompatibleProvider::flash);
         this.db=db;
         master=ModelMaster.load(env);
         masterId=master==null ? null : MessageDigest.getInstance("SHA-256").digest(master.getEncoded());
@@ -82,11 +85,11 @@ public final class ModelDrafts {
         Arrays.fill(key,(byte)0);
         return true;
     }
-    // Package only. Future authorized trial must pin both versions and close the provider.
+    // Package only. Authorized callers must pin both versions and close the provider.
     CompatibleProvider pinned(int version,long priceVersion) {
         var key=open(version,priceVersion);
         if(key==null) throw new IllegalStateException("MODEL_UNAVAILABLE");
-        try { return CompatibleProvider.flash(new String(key,US_ASCII)); }
+        try { return transport.create(new String(key,US_ASCII)); }
         finally { Arrays.fill(key,(byte)0); }
     }
 }

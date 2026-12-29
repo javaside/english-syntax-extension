@@ -78,11 +78,14 @@ public final class Admission {
     }
 
     Lease check(Principal actor, Job job, String source) {
+        return acquire(actor.accountId(),job,source);
+    }
+    public Lease acquire(UUID account,Job job,String source) {
         var limits=current();
         if (source == null || source.isBlank() || job == null || !valid(String.join(",",limits))) throw paused();
         var keys = new ArrayList<String>();
         for (String prefix : List.of("{ai}:rate:","{ai}:live:")) {
-            keys.add(prefix+"account:"+actor.accountId());
+            keys.add(prefix+"account:"+account);
             keys.add(prefix+"ip:"+source);
             keys.add(prefix+"site");
         }

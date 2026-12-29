@@ -4,7 +4,9 @@ import * as api from './api'
 import Dashboard from './Dashboard.vue'
 import Models from './Models.vue'
 import Quota from './Quota.vue'
-const quotaPage = location.pathname==='/manage/quota'
+import Trial from './Trial.vue'
+const trialPage=location.pathname==='/manage/test'
+const quotaPage = location.pathname==='/manage/quota' || trialPage
 const modelPage = location.pathname==='/manage/models'
 const catalog = ref<api.Catalog>()
 
@@ -129,6 +131,7 @@ onUnmounted(() => {
       </form>
       <small>验证后可查看 5 分钟。离开时请锁定后台。</small>
     </template>
+    <Trial v-else-if="trialPage && state?.stage==='READY'" :csrf="state.csrfToken" @expired="refresh()" />
     <Quota v-else-if="quotaPage && state?.stage==='READY'" :csrf="state.csrfToken" @expired="refresh()" />
     <Models v-else-if="catalog && state?.stage==='READY'" :initial="catalog" :csrf="state.csrfToken" @expired="refresh()" />
     <Dashboard v-else-if="snapshot" :data="snapshot" />

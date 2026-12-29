@@ -73,7 +73,7 @@ class AdminTest extends SharedQuotaTest {
                 return f;
             });
             assertEquals(503,claim.get());
-        } finally { db.update("update quota_active set paused=false,preload_paused=false"); }
+        } finally { db.update("update quota_active set emergency=false,paused=false,preload_paused=false"); }
         return count("quota_attempt where request_id='"+id+"'");
     }
     boolean auditContainsBody() {

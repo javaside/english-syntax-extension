@@ -17,6 +17,11 @@ jobs:
           distribution: zulu
           java-version: 21
           cache: gradle
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm ci && npm run build
+        working-directory: syntax-portal
       - name: 独立服务集成测试
         run: ./gradlew -p syntax-api test
 

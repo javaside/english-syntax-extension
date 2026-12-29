@@ -12,7 +12,7 @@ export type Session = z.infer<typeof sessionSchema>
 const setting = z.enum(['MISSING','CONFIGURED'])
 const amount = z.string().regex(/^\d+\.\d{6}$/)
 const overviewSchema = z.object({
-  scope:z.enum(['PAUSED','TRIAL','TRIAL_UNAVAILABLE','OPEN']),
+  scope:z.enum(['EMERGENCY','PAUSED','TRIAL','TRIAL_UNAVAILABLE','OPEN']),
   checks:z.object({database:z.literal('AVAILABLE'),redis:z.enum(['AVAILABLE','UNAVAILABLE']),
     model:setting.or(z.literal('DRAFT')),ledger:setting,limits:setting,policy:setting.or(z.literal('INCOMPATIBLE')),trial:z.enum(['NOT_RUN','VERIFIED'])}),
   nextAction:z.enum(['CHECK_REDIS','SET_MODEL','CHECK_LEDGER','SET_POLICY','RUN_TEST','SET_SCOPE']),
@@ -67,12 +67,12 @@ export type Overview = z.infer<typeof overviewSchema>
 export type Action = 'verify' | 'lock' | 'logout'
 export class DatabaseUnavailable extends Error {}
 
-async function request(path: string, csrf?: string, body?:URLSearchParams) {
+export async function request(path: string, csrf?: string, body?:URLSearchParams) {
   const headers: Record<string,string> = {Accept:'application/json'}
   if (csrf) headers['X-CSRF-TOKEN'] = csrf
   const response = await fetch('/api/admin/v1/'+path, {
     method:body?(path==='quota'?'PUT':'POST'):'GET', credentials:'same-origin', mode:'same-origin', redirect:'error',
-    cache:'no-store', signal:AbortSignal.timeout(12000), headers, body
+    cache:'no-store', signal:AbortSignal.timeout(path.endsWith('/trial')?135000:12000), headers, body
   })
   if (!response.headers.get('content-type')?.includes('application/json')) throw Error()
   const data = await response.json()

@@ -1,6 +1,8 @@
 # 协议与数据模型参考
 
-## W01–W03 本机管理（仅单一 local profile）
+## W01–W04 本机管理（仅单一 local profile）
+
+W04 `/manage/test`：READY 同源 CSRF 表单 POST `/api/admin/v1/models/deepseek-flash/check` 空表单，只查本地与 Redis；返回 key（会话单次 UUID，重查覆盖）、maxMicros（含降级）。同前缀 `/trial` 仅收 key、confirmMicros（等于报价）、text（≤800 UTF-16 单元、1–6 句，每句 ASCII 英文字母占字母至少 60%）。200 返回 key、result、ms、usage、micros；400 输入、401/403 授权、409 冲突、429 限额、502 上游或校验失败、503 配置或预算不可用，均不自动重放。`/scope` 增加 scope=EMERGENCY 紧急全停，解除传 scope=RESET、confirm=RESET 和 epoch，仅恢复为 PAUSED。
 
 W03 `/manage/quota`：READY 后 GET `/api/admin/v1/quota` 返回 version、epoch、points、chat（字符串）、site/used/reserved/minimum（元，六位小数）、minimumPoints、limits（六窗逗号串）、model（草稿版本）、scope、pressure、compatible、verified、tried、digest、redis。初始 version=0，site/limits=null。PUT `/quota` 精确单值字段 version、points、chat（正整数最多 16 位）、site（正数，最多 9+6 位）、limits（六个 1–9 位正整数）。POST `/scope` 暂停仅 scope=PAUSED；启用传 scope=TRIAL 或 OPEN、同值 confirm、version、epoch、model。两者均同源表单、X-CSRF-TOKEN；200 {saved:true} 后重新 GET，400 INVALID_POLICY，409 POLICY_CONFLICT 刷新核对，不重放。
 

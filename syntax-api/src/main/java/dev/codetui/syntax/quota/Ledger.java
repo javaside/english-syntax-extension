@@ -115,14 +115,14 @@ public final class Ledger {
                 r.getLong("hidden_max"), r.getLong("micros_per_point"));
     }
 
-    private ResponseStatusException gate(UUID account, String task, LocalDate day) {
+    private ResponseStatusException gate(UUID account, String task, LocalDate day,boolean trial) {
         if (!db.queryForObject("""
                 select exists(select from quota_active join quota_policy using(version)
                 join quota_bucket on day=? and kind='SITE' and owner=?
                 cross join lateral budget_level(used::numeric+reserved,site_limit) pressure
-                where not paused and pressure<>'ALL' and (? not in ('DETAIL','SENTENCE_DETAILS') or
+                where not emergency and paused=? and pressure<>'ALL' and (? not in ('DETAIL','SENTENCE_DETAILS') or
                 (not preload_paused and pressure<>'PRELOAD')))
-                """,Boolean.class,day,SITE,task)) return paused();
+                """,Boolean.class,day,SITE,trial,task)) return paused();
         if (db.queryForObject("select exists(select from quota_pause where account_id=? and until_at>?)",
                 Boolean.class,account,Timestamp.from(clock.instant())))
             return new ResponseStatusException(TOO_MANY_REQUESTS,"ACCOUNT_PAUSED");
@@ -179,9 +179,10 @@ public final class Ledger {
         } catch (GeneralSecurityException e) { throw new IllegalStateException(e); }
     }
 
-    private void checkDuplicate(Principal actor, UUID key, Job job, byte[] digest) {
+    private record Owner(UUID accountId,UUID deviceId,Integer model) {}
+    private void checkDuplicate(Owner actor, UUID key, Job job, byte[] digest) {
         db.query("select * from quota_request where account_id=? and idem_key=?", (r,i) -> {
-            if (!actor.deviceId().equals(r.getObject("device_id")) || !job.task().name().equals(r.getString("task"))
+            if (actor.model!=null || !actor.deviceId().equals(r.getObject("device_id")) || !job.task().name().equals(r.getString("task"))
                     || job.templateVersion() != r.getInt("template_version") || !MessageDigest.isEqual(digest,r.getBytes("digest")))
                 throw new ResponseStatusException(CONFLICT, "IDEMPOTENCY_CONFLICT");
             return new AlreadySubmitted(r.getObject("id", UUID.class), r.getString("status"), r.getLong("usage"));
@@ -207,12 +208,25 @@ public final class Ledger {
 
     /** A repair must consume its parent in the same commit as the new reservation. */
     public UUID reserve(Principal actor, UUID key, Job job, Bounds bounds, java.util.function.Consumer<UUID> onReserved) {
+        if(job.client()==Job.Client.ADMIN) throw paused();
+        return reserve(new Owner(actor.accountId(),actor.deviceId(),null),key,job,bounds,onReserved);
+    }
+    public UUID trial(UUID account,int model,UUID key,Job job,Bounds bounds) {
+        if(job.client()!=Job.Client.ADMIN || job.task()!=Job.Task.CORE || bounds.epoch==null) throw paused();
+        return reserve(new Owner(account,null,model),key,job,bounds,id->{});
+    }
+    private boolean administrator(UUID account,int model) {
+        if(allowed.isEmpty() || !IdentityService.lockGithub(db,account,allowed)) return false;
+        db.execute("lock table model_draft in share mode");
+        return model==db.queryForObject("select coalesce(max(version),0) from model_draft",Integer.class);
+    }
+    private UUID reserve(Owner actor,UUID key,Job job,Bounds bounds,java.util.function.Consumer<UUID> onReserved) {
         var hash = digest(job);
         var prompt = catalog.render(job);
         return tx.execute(s -> {
             var active = policy();
             checkDuplicate(actor,key,job,hash);
-            if(active==null || !permits(active,actor.accountId())) throw paused();
+            if(active==null || (actor.model==null ? !permits(active,actor.accountId()) : !administrator(actor.accountId(),actor.model))) throw paused();
             var p = active.price;
             var cost = p.maximum(prompt);
             if(bounds!=null) {
@@ -230,14 +244,14 @@ public final class Ledger {
             // Unique insert arbitrates even across different UTC bucket locks. Check before limits.
             if (db.update("""
                     insert into quota_request(id,account_id,device_id,idem_key,task,template_version,digest,
-                        policy_version,reserved_day,created_at,micros,points,client,scope_epoch) values (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                        policy_version,reserved_day,created_at,micros,points,client,scope_epoch,trial_model) values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                     on conflict(account_id,idem_key) do nothing
                     """, id,actor.accountId(),actor.deviceId(),key,job.task().name(),job.templateVersion(),hash,
-                    p.version(),day,Timestamp.from(clock.instant()),cost.micros(),cost.points(),job.client().name(),active.epoch) == 0) {
+                    p.version(),day,Timestamp.from(clock.instant()),cost.micros(),cost.points(),job.client().name(),active.epoch,actor.model) == 0) {
                 checkDuplicate(actor,key,job,hash);
                 throw paused();
             }
-            var failure = gate(actor.accountId(),job.task().name(),day);
+            var failure = gate(actor.accountId(),job.task().name(),day,actor.model!=null);
             if (failure != null) throw failure;
             if (site.remaining(p.siteLimit()) < cost.micros()) throw paused();
             if (account.remaining(p.accountLimit()) < cost.points() || chat && sub.remaining(p.chatLimit()) < cost.points())
@@ -305,18 +319,20 @@ public final class Ledger {
         var active = policy();
         var h = hold(id);
         if (!h.status.equals(fallback ? "FALLBACK" : "RESERVED")) throw claimed();
-        boolean authorized=active!=null && active.epoch==h.epoch && permits(active,h.account);
+        Integer model=db.queryForObject("select trial_model from quota_request where id=?",Integer.class,id);
+        boolean authorized=active!=null && active.epoch==h.epoch &&
+                (model==null ? permits(active,h.account) : administrator(h.account,model));
         boolean fresh = fallback || !day.equals(h.day);
         if (!fallback && h.day.isBefore(day)) lock(h.day,"SITE",SITE);
         var target = lock(day,"SITE",SITE);
         if (!fallback && h.day.isAfter(day)) lock(h.day,"SITE",SITE);
         lock(h.day,"ACCOUNT",h.account);
         if (h.task.equals("CHAT")) lock(h.day,"CHAT",h.account);
-        var failure = gate(h.account,h.task,day);
+        var failure = gate(h.account,h.task,day,model!=null);
         if (secret.length < 32 || !authorized || active.price.version()!=h.version ||
                 (fresh ? target.remaining(active.price.siteLimit()) < h.micros : target.used > active.price.siteLimit()-target.reserved))
             failure = paused();
-        if (failure == null && db.queryForList("""
+        if (failure == null && model==null && db.queryForList("""
                 select d.id from quota_request r join accounts a on a.public_id=r.account_id
                 join devices d on d.id=r.device_id and d.account_id=a.public_id
                 where r.id=? and lower(r.client)=d.client_id and not d.revoked and not a.disabled

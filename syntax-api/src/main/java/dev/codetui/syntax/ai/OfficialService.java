@@ -92,6 +92,18 @@ public final class OfficialService {
         return model>0 && db.queryForObject("select exists(select from model_verified where model_version=? and price_version=?)",
                 Boolean.class,model,VERSION) && drafts.readable(model,VERSION);
     }
+    public boolean emergency(boolean halt,long epoch,UUID account,String github) {
+        return tx.execute(s->{
+            var rows=db.queryForList("select version,scope_epoch,emergency from quota_active for update");
+            if(rows.isEmpty() || !authorized(account,github)) return false;
+            var row=rows.getFirst();
+            if(!halt && (!(boolean)row.get("emergency") || epoch!=(long)row.get("scope_epoch"))) return false;
+            db.update("update quota_active set paused=true,preload_paused=true,emergency=?",halt);
+            db.update("insert into admin_audit(operator,action,target,version) values(?,?,?,?)",
+                    "github:"+github,halt?"EMERGENCY":"RESET",account,row.get("version"));
+            return true;
+        });
+    }
     public enum Access { PAUSED, TRIAL, OPEN }
     public boolean switchAccess(Access action,long expected,long epoch,int model,UUID account,String github) {
         boolean stop=action==Access.PAUSED, trial=action==Access.TRIAL;
@@ -111,7 +123,7 @@ public final class OfficialService {
                 if(!trial && !tried(account,model)) return false;
                 if(db.update("""
                         update quota_active a set paused=false,preload_paused=false,trial_account=?,trial_github=?,model_version=?
-                        from quota_policy p where p.version=a.version and p.account_limit>=? and p.site_limit>?
+                        from quota_policy p where p.version=a.version and not a.emergency and p.account_limit>=? and p.site_limit>?
                         and p.site_limit> ? + coalesce((select used::numeric+reserved from quota_bucket where kind='SITE'
                             and day=(clock_timestamp() at time zone 'UTC')::date and owner='00000000-0000-0000-0000-000000000000'),0)
                         """,trial?account:null,trial?github:null,model,floorPoints(),floorMicros(),floorMicros())!=1) return false;

@@ -73,7 +73,8 @@ class TemplateTest {
                     .addObject().put("path", "").put("message", "missing");
             if (!id.equals("s3")) reject("repair", root.toString());
         }
-        for (var client : Job.Client.values()) {
+        assertThrows(IllegalArgumentException.class,()->Job.parse(Job.Client.ADMIN,"repair",root.toString()));
+        for (var client : java.util.List.of(Job.Client.CHROME,Job.Client.IDEA)) {
             assertTrue(catalog.render(Job.parse(client, "repair", root.toString())).endsWith("Invalid JSON:\n\n" + raw));
         }
         for (String unsafe : new String[]{"x".repeat(131073), "[".repeat(18) + "]".repeat(18),
@@ -92,7 +93,8 @@ class TemplateTest {
         p.put("raw", variant.get("raw").asString());
         var missing = p.get("groups").valueStream().filter(g -> g.get("sentenceId").equals(variant.get("sentenceId"))).findFirst().orElseThrow();
         p.putArray("groups").add(missing);
-        for (var client : Job.Client.values()) {
+        assertThrows(IllegalArgumentException.class,()->Job.parse(Job.Client.ADMIN,"repair",root.toString()));
+        for (var client : java.util.List.of(Job.Client.CHROME,Job.Client.IDEA)) {
             var actual = catalog.render(Job.parse(client, "repair", root.toString()));
             assertTrue(actual.endsWith("Invalid JSON:\n\n" + variant.get(client.name().toLowerCase(java.util.Locale.ROOT))));
         }

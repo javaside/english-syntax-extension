@@ -24,6 +24,75 @@ class FirstLearningTest {
         assertEquals(0,data.get("reserved").asLong());
         assertTrue(data.has("resetAt") && data.has("policyVersion"));
     }
+    @Test void paidTrialAndPinnedClient() throws Exception {
+        try(var http=new TrialFixture()) {
+            stack.transport=http;
+            var settings=Map.<String,Object>of("test.local",true,"local-console.github-id","42","models.master-key","ac".repeat(32));
+            stack.start(null,settings);
+            stack.setup();
+            stack.db.update("insert into identities select 'github','42',id from accounts where public_id=?",stack.account);
+            var drafts=stack.app.getBean(ModelDrafts.class);
+            var service=stack.app.getBean(OfficialService.class);
+            var trials=stack.app.getBean(AdminTrial.class);
+            String key="sk-fixture-0123456789abcdef";
+            drafts.save(false,"deepseek","deepseek-flash","0",key,"github:42");
+            assertTrue(service.save(0,2000000,1000,500,"60,60,60,4,4,4",stack.account,"42"));
+            var quote=trials.check();
+            java.util.function.Consumer<AdminTrial.Quote> send=q->trials.run(stack.account,"127.0.0.1",q,"Birds fly.",()->true);
+            stack.db.update("insert into quota_bucket values ((now() at time zone 'UTC')::date,'SITE','00000000-0000-0000-0000-000000000000',1999999,0)");
+            assertThrows(org.springframework.web.server.ResponseStatusException.class,()->send.accept(quote));
+            assertEquals(0,http.keys.size());
+            stack.db.update("update quota_bucket set used=0");
+            var auth=new java.util.concurrent.atomic.AtomicInteger();
+            assertThrows(org.springframework.web.server.ResponseStatusException.class,()->trials.run(stack.account,"127.0.0.1",trials.check(),"Birds fly.",()->auth.incrementAndGet()==1));
+            assertEquals(0,stack.db.queryForObject("select sum(reserved) from quota_bucket",Integer.class));
+            for(String mode:List.of("bad","gap","cut")) {
+                http.mode=mode;
+                assertThrows(org.springframework.web.server.ResponseStatusException.class,()->send.accept(trials.check()));
+                assertFalse(service.verified(1));
+            }
+            assertEquals(3,http.keys.size());
+            http.mode="fallback";
+            http.hook=()->stack.db.update("update quota_active set emergency=true,paused=true");
+            assertThrows(org.springframework.web.server.ResponseStatusException.class,()->send.accept(quote));
+            assertEquals(4,http.keys.size());
+            assertThrows(org.springframework.web.server.ResponseStatusException.class,trials::check);
+            assertFalse(service.verified(1));
+            http.hook=()->{};
+            stack.db.update("update quota_active set emergency=false,paused=true");
+            var latest=trials.check();
+            var entered=new java.util.concurrent.CountDownLatch(1);
+            var release=new java.util.concurrent.CountDownLatch(1);
+            http.hook=()->{
+                entered.countDown();
+                try { release.await(5,java.util.concurrent.TimeUnit.SECONDS); }
+                catch(InterruptedException e) { throw new AssertionError(e); }
+            };
+            try(var pool=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+                var running=pool.submit(()->send.accept(latest));
+                assertTrue(entered.await(5,java.util.concurrent.TimeUnit.SECONDS));
+                assertEquals("BUSY",assertThrows(org.springframework.web.server.ResponseStatusException.class,()->send.accept(trials.check())).getReason());
+                release.countDown();
+                running.get();
+            }
+            assertThrows(org.springframework.web.server.ResponseStatusException.class,()->send.accept(latest));
+            assertEquals(6,http.keys.size());
+            assertEquals(2,stack.db.queryForObject("select component_count from model_verified join quota_request on request_id=id where device_id is null and status='USED'",Integer.class));
+            assertTrue(service.verified(1));
+            assertEquals(503,stack.post(core()).statusCode());
+            assertTrue(service.switchAccess(OfficialService.Access.TRIAL,20261229,Long.parseLong(latest.epoch()),1,stack.account,"42"));
+            drafts.save(true,"deepseek","deepseek-flash","1",key+"2","github:42");
+            assertFalse(service.verified(2));
+            http.mode="ok";
+            stack.app.close();
+            stack.start(null,settings);
+            assertTrue(stack.app.getBean(OfficialService.class).verified(1));
+            assertEquals(200,stack.post(core()).statusCode());
+            assertEquals(7,http.keys.size());
+            assertEquals(Set.of("Bearer "+key),new HashSet<>(http.keys));
+            assertFalse(http.bodies.getLast().contains("Birds fly."));
+        }
+    }
     @Test void flashLifecycle() throws Exception {
         var calls=new CopyOnWriteArrayList<String>();
         var server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
