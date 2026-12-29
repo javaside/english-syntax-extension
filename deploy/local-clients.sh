@@ -27,7 +27,7 @@ const manifest = JSON.parse(readFileSync(file));
 if (manifest.key || manifest.host_permissions) throw Error('Review manifest identity and permissions');
 manifest.name += '（本机联调）';
 manifest.key = 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAl4afrZg5oxTjIIOTary65764BcEAQcBxWLfDjCmYHY8zR/nDPJkfCQn6v+VagbQQqQDt8kwDIu/5rTF/1JYqfam3dUK++Uqikh2HC/wOFbgI+WOQFexMI9t9X44Ywb8efv/QMtsCcPfiEF3kpL+R51D4HcMODxv/Okk3ngKTUb4PPwMe+7GUXItVk0tFS/R5GQqY553yFz5Rp2e7WytKwT8dEUqaolpGIfCGOpm+PymmP/cuUgTwNk2RmSPBTHwDCCxDbkzH6Ubi1sQwiA3nas4pXe68N6emigsjyfHh6imrtrPVe4F/tqC5+c8XfiH4SFLO8BxCYfOlJTdVdTsoBwIDAQAB';
-// Chrome match patterns grant the host, not a port. Pin the port in both compiled entry points.
+// Chrome match patterns grant the host, not a port. Pin the port in the shared build guard used by popup, options and SW.
 manifest.host_permissions = ['http://127.0.0.1/*'];
 manifest.optional_host_permissions = manifest.optional_host_permissions.filter(x => !manifest.host_permissions.includes(x));
 writeFileSync(file, JSON.stringify(manifest));

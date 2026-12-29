@@ -54,6 +54,106 @@ const primary = (): HTMLButtonElement =>
   document.querySelector<HTMLButtonElement>("[data-primary]")!;
 const subline = (): HTMLElement => document.querySelector<HTMLElement>("[data-subline]")!;
 
+describe("首次学习", () => {
+  it.each([
+    ["signedOut", undefined, "登录免费使用", "授权"],
+    ["signedIn", "AVAILABLE", "开始学习", "官方"],
+    ["signedIn", "PAUSED", "查看缓存", "暂停"],
+    ["signedIn", "NOT_CONFIGURED", "查看缓存", "尚未开通"],
+    ["signedIn", "EXHAUSTED", "查看缓存", "重置"],
+    ["offline", undefined, "查看缓存", "连接"],
+    ["expired", undefined, "重新授权", "失效"],
+  ] as const)("%s %s", async (state, serviceStatus, title, hint) => {
+    const login = vi.fn(() => Promise.resolve(true));
+    const subject = dependencies({
+      listProfiles: () => Promise.resolve([]),
+      official: {
+        origin: "https://fake.invalid",
+        login,
+        status: () =>
+          Promise.resolve({
+            mode: "official",
+            state,
+            serviceStatus,
+            generation: "g",
+            resetAt: "2030-01-01T00:00:00Z",
+          }),
+      },
+    });
+    const node = root();
+    await createPopupPage(node, subject);
+    expect(node.querySelectorAll("[data-primary]:not([hidden])")).toHaveLength(1);
+    expect(primary().textContent).toBe(title);
+    expect(subline().textContent).toContain(hint);
+    primary().click();
+    if (title === "查看缓存")
+      expect(subject.sendCommand).toHaveBeenCalledWith(
+        "START_SESSION",
+        expect.objectContaining({ cacheOnly: true, generation: "g" }),
+      );
+    else if (title !== "开始学习") {
+      expect(login).toHaveBeenCalledWith("g");
+      expect(subject.sendCommand).not.toHaveBeenCalled();
+    }
+  });
+  it("never upgrades a paused cache session after recovery", async () => {
+    const subject = dependencies({
+      getStatus: () => Promise.resolve(status({ state: "paused", cacheOnly: true })),
+      official: {
+        origin: "https://fake.invalid",
+        login: vi.fn(),
+        status: () => Promise.resolve({ mode: "official", state: "signedIn", generation: "g" }),
+      },
+    });
+    await createPopupPage(root(), subject);
+    expect(primary().textContent).toBe("继续查看缓存");
+    primary().click();
+    expect(subject.sendCommand).toHaveBeenCalledWith(
+      "START_SESSION",
+      expect.objectContaining({ cacheOnly: true }),
+    );
+  });
+  it("does not start on the Chrome Web Store", async () => {
+    await createPopupPage(
+      root(),
+      dependencies({
+        getActiveTab: () =>
+          Promise.resolve({ id: 5, url: "https://chromewebstore.google.com/detail/any" }),
+        official: {
+          origin: "https://fake.invalid",
+          login: vi.fn(),
+          status: () => Promise.resolve({ mode: "official", state: "signedIn", generation: "g" }),
+        },
+      }),
+    );
+    expect(primary().textContent).toBe("打开示例");
+  });
+  it("offers the sample on restricted pages but keeps custom profiles on articles", async () => {
+    const official = {
+      origin: "https://fake.invalid",
+      login: vi.fn(() => Promise.resolve(true)),
+      status: () =>
+        Promise.resolve({
+          mode: "custom" as const,
+          state: "signedOut" as const,
+          generation: "g",
+        }),
+    };
+    await createPopupPage(root(), dependencies({ official }));
+    expect(subline().textContent).toContain("DeepSeek");
+    await createPopupPage(
+      root(),
+      dependencies({
+        official: {
+          ...official,
+          status: () => Promise.resolve({ mode: "official", state: "signedIn", generation: "g" }),
+        },
+        getActiveTab: () => Promise.resolve({ id: 4, url: "chrome://settings" }),
+      }),
+    );
+    expect(primary().textContent).toBe("打开示例");
+  });
+});
 describe("Popup", () => {
   it("shows only a title row, one primary button and a model subline", async () => {
     await createPopupPage(root(), dependencies());

@@ -217,6 +217,14 @@ function pageRequest(body: PageRequestBody, documentId = "document-1"): RequestM
   };
 }
 
+const settingsSender = {
+  id: "extension-id",
+  url: "chrome-extension://extension-id/src/options/options.html",
+};
+const popupSender = {
+  id: "extension-id",
+  url: "chrome-extension://extension-id/src/popup/popup.html",
+};
 async function dispatch(
   listener: (
     message: unknown,
@@ -297,6 +305,90 @@ describe("service worker orchestration", () => {
     );
   });
 
+  it("pins an explicit official cache read across restart and rejects stale starts", async () => {
+    const subject = chromeMock(),
+      deps = dependencies({}, profiles, true);
+    deps.configRepository.serviceMode = () => Promise.resolve("official");
+    deps.officialAuth = {
+      accountId: () => Promise.resolve("A"),
+      status: () => Promise.resolve({ mode: "official", state: "offline" }),
+    } as unknown as ServiceWorkerDependencies["officialAuth"];
+    deps.scope = vi.fn(() => Promise.resolve(deps));
+    const analyze = vi.spyOn(deps.analysisService, "analyzeCore");
+    registerServiceWorker(deps, subject.api);
+    const send = subject.events.runtime.onMessage.listeners[0]!;
+    const popup = {
+      id: "extension-id",
+      url: "chrome-extension://extension-id/src/popup/popup.html",
+    };
+    const summary = await dispatch(
+      send,
+      { type: "OFFICIAL_ACCOUNT", action: "status", version: 1, requestId: "s" },
+      popup,
+    );
+    if (summary.type !== "OFFICIAL_STATUS") throw Error("missing status");
+    const start = { ...pageRequest({ type: "START_SESSION" }), cacheOnly: true };
+    expect(await dispatch(send, { ...start, generation: "old" }, popup)).toMatchObject({
+      type: "ERROR",
+    });
+    expect(subject.events.scripting.executeScript).not.toHaveBeenCalled();
+    expect(
+      await dispatch(send, { ...start, generation: summary.status.generation }, popup),
+    ).toMatchObject({ type: "SESSION_STATUS" });
+    const sent = subject.events.tabs.sendMessage.mock.calls[0]![1] as { documentId: string };
+    expect(sent).not.toHaveProperty("prefetchDetail");
+    expect(await dispatch(send, pageRequest({ type: "GET_SESSION_STATUS" }), popup)).toMatchObject({
+      status: { cacheOnly: true },
+    });
+    const restart = chromeMock(subject.sessionData);
+    registerServiceWorker(deps, restart.api);
+    expect(
+      await dispatch(
+        restart.events.runtime.onMessage.listeners[0]!,
+        pageRequest({ type: "ANALYZE_CORE", sentences: [sentence] }, sent.documentId),
+      ),
+    ).toMatchObject({ cacheOnly: true });
+    const miss = await dispatch(
+      restart.events.runtime.onMessage.listeners[0]!,
+      pageRequest(
+        {
+          type: "ANALYZE_DETAIL",
+          sentence,
+          core: {
+            schemaVersion: CORE_SCHEMA_VERSION,
+            sentenceId: sentence.sentenceId,
+            components: [],
+            modelProfileId: "cached",
+          },
+          focus: { startToken: 0, endToken: 0 },
+        },
+        sent.documentId,
+      ),
+    );
+    expect(miss).toMatchObject({
+      type: "ERROR",
+      error: { code: "NO_CACHE", message: "本机没有这条详解的缓存" },
+    });
+    expect(analyze).not.toHaveBeenCalled();
+    expect(deps.scope).toHaveBeenCalledWith(expect.anything(), "A");
+    analyze.mockRejectedValueOnce(Object.assign(Error(), { code: "AUTH_FAILED" }));
+    const denied = await dispatch(
+      send,
+      pageRequest({ type: "ANALYZE_CORE", sentences: [sentence] }, "official:other"),
+      { tab: { id: 7 } as chrome.tabs.Tab },
+    );
+    expect(denied).toMatchObject({ type: "ERROR", error: { code: "REQUEST_CANCELLED" } });
+    const isolated = chromeMock();
+    registerServiceWorker(deps, isolated.api);
+    const expired = await dispatch(
+      isolated.events.runtime.onMessage.listeners[0]!,
+      pageRequest({ type: "ANALYZE_CORE", sentences: [sentence] }, "official:other"),
+    );
+    expect(expired).toMatchObject({
+      type: "CORE_RESULT",
+      error: { message: "官方授权已失效，请打开扩展重新授权" },
+    });
+  });
   it("accepts a popup start command as an explicit extension UI action", async () => {
     const subject = chromeMock();
     registerServiceWorker(dependencies(), subject.api);
@@ -369,17 +461,41 @@ describe("service worker orchestration", () => {
     );
   });
 
+  it("rejects settings operations from content and embedded options", async () => {
+    const subject = chromeMock();
+    registerServiceWorker(dependencies(), subject.api);
+    const send = subject.events.runtime.onMessage.listeners[0]!;
+    for (const sender of [
+      { ...settingsSender, frameId: 1 },
+      { id: "extension-id", url: "https://example.org", tab: { id: 7 } as chrome.tabs.Tab },
+    ]) {
+      for (const message of [
+        { type: "TEST_PROFILE", profileId: "profile-a" },
+        { type: "CLEAR_CACHE" },
+        { type: "GET_CACHE_STATS" },
+        pageRequest({ type: "SWITCH_PROFILE", profileId: "profile-a" }),
+      ]) {
+        expect(
+          await dispatch(send, { version: 1, requestId: "test", ...message }, sender),
+        ).toMatchObject({ type: "ERROR", error: { code: "UNSUPPORTED_PAGE" } });
+      }
+    }
+  });
   it("runs a real profile probe and returns its JSON capability without secrets", async () => {
     const deps = dependencies();
     const subject = chromeMock();
     registerServiceWorker(deps, subject.api);
 
-    const response = await dispatch(subject.events.runtime.onMessage.listeners[0]!, {
-      version: 1,
-      requestId: "test-profile-1",
-      type: "TEST_PROFILE",
-      profileId: "profile-a",
-    });
+    const response = await dispatch(
+      subject.events.runtime.onMessage.listeners[0]!,
+      {
+        version: 1,
+        requestId: "test-profile-1",
+        type: "TEST_PROFILE",
+        profileId: "profile-a",
+      },
+      settingsSender,
+    );
 
     expect(deps.profileProbe).toHaveBeenCalledWith(
       expect.objectContaining({ id: "profile-a", apiKey: "SECRET-A" }),
@@ -403,12 +519,16 @@ describe("service worker orchestration", () => {
       const subject = chromeMock();
       registerServiceWorker(deps, subject.api);
 
-      const response = await dispatch(subject.events.runtime.onMessage.listeners[0]!, {
-        version: 1,
-        requestId: "test-profile-error",
-        type: "TEST_PROFILE",
-        profileId: "profile-a",
-      });
+      const response = await dispatch(
+        subject.events.runtime.onMessage.listeners[0]!,
+        {
+          version: 1,
+          requestId: "test-profile-error",
+          type: "TEST_PROFILE",
+          profileId: "profile-a",
+        },
+        settingsSender,
+      );
 
       expect(response).toMatchObject({
         type: "PROFILE_TEST_RESULT",
@@ -891,12 +1011,20 @@ describe("service worker orchestration", () => {
     const listener = subject.events.runtime.onMessage.listeners[0]!;
 
     await dispatch(listener, pageRequest({ type: "ANALYZE_CORE", sentences: [sentence] }));
-    await dispatch(listener, pageRequest({ type: "SWITCH_PROFILE", profileId: "profile-b" }));
+    await dispatch(
+      listener,
+      pageRequest({ type: "SWITCH_PROFILE", profileId: "profile-b" }),
+      popupSender,
+    );
     const profileB = await dispatch(
       listener,
       pageRequest({ type: "ANALYZE_CORE", sentences: [sentence] }),
     );
-    await dispatch(listener, pageRequest({ type: "SWITCH_PROFILE", profileId: "profile-a" }));
+    await dispatch(
+      listener,
+      pageRequest({ type: "SWITCH_PROFILE", profileId: "profile-a" }),
+      popupSender,
+    );
     const profileA = await dispatch(
       listener,
       pageRequest({ type: "ANALYZE_CORE", sentences: [sentence] }),
@@ -1102,12 +1230,16 @@ describe("service worker orchestration", () => {
     const listener = subject.events.runtime.onMessage.listeners[0]!;
 
     await dispatch(listener, pageRequest({ type: "ANALYZE_CORE", sentences: [sentence] }));
-    const test = await dispatch(listener, {
-      version: 1,
-      requestId: "test-profile-a",
-      type: "TEST_PROFILE",
-      profileId: "profile-a",
-    });
+    const test = await dispatch(
+      listener,
+      {
+        version: 1,
+        requestId: "test-profile-a",
+        type: "TEST_PROFILE",
+        profileId: "profile-a",
+      },
+      settingsSender,
+    );
     const afterTest = await dispatch(
       listener,
       pageRequest({ type: "ANALYZE_CORE", sentences: [sentence] }),

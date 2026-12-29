@@ -1,5 +1,7 @@
 # 构建、测试与发布
 
+Chrome `official.spec.ts` 用回环假服务切换 EXHAUSTED → AVAILABLE，多窗口换号通过导出分区核对而非在界面暴露 ID。`deploy/local-clients-test.mjs` 另在固定 ID 的本机构建中替换 SW 的 identity 和 fetch，主动关闭发起授权的弹窗页，检查返回设置页、NOT_CONFIGURED 与请求清单，不接真实栈。
+
 ## 在 IDEA 导入后端
 
 打开仓库根目录，在 Gradle 工具窗口同步所有 Gradle 项目。根 `settings.gradle.kts` 通过 `includeBuild("server")` 关联独立的 `syntax-server` 构建，使用 JDK 21。`./gradlew projects` 的 Included builds 应列出 `:server`，可运行 `./gradlew :server:compileJava` 或继续用 `./gradlew -p server compileJava`。仅客户端的归档不含后端，会跳过关联。

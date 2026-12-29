@@ -2,6 +2,7 @@ import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
 export async function fakeOfficialServer() {
   const requests: { path: string; stream: boolean; body: string; auth?: string }[] = [];
+  const quota = { remaining: 0, resetAt: "2026-12-29T00:00:00Z", serviceStatus: "EXHAUSTED" };
   let rotations = 0;
   const server = createServer((req, res) => {
     let body = "";
@@ -23,7 +24,7 @@ export async function fakeOfficialServer() {
           expires_in: 600,
         });
       if (path === "/api/v1/me") return json({ accountId: randomUUID() });
-      if (path === "/api/v1/quota") return json({ remaining: 0, resetAt: "2026-12-29T00:00:00Z" });
+      if (path === "/api/v1/quota") return json(quota);
       if (path === "/oauth2/revoke") return json({});
       const { payload } = JSON.parse(body) as {
         payload: { sentences?: { sentenceId: string }[]; question?: string };
@@ -59,6 +60,7 @@ export async function fakeOfficialServer() {
   if (!addr || typeof addr === "string") throw Error();
   return {
     requests,
+    quota,
     origin: `http://127.0.0.1:${addr.port}`,
     close() {
       server.closeAllConnections();

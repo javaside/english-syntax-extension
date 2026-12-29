@@ -144,6 +144,12 @@ export class ConfigRepository {
   async serviceMode(): Promise<"custom" | "official"> {
     return (await this.storage.get(MODE_KEY))[MODE_KEY] === "official" ? "official" : "custom";
   }
+  async customSelected() {
+    return (
+      (await this.storage.get(MODE_KEY))[MODE_KEY] === "custom" ||
+      (await this.listPublicProfiles()).length > 0
+    );
+  }
   setServiceMode(mode: "official" | "custom") {
     return this.storage.set({ [MODE_KEY]: mode });
   }

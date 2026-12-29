@@ -26,7 +26,7 @@ IDEA 宿主调用下述网关的 core、detail、correction、chat、repair（�
 
 ## Chrome 官方授权（构建默认关闭）
 
-`OFFICIAL_ACCOUNT` 只允许扩展自身顶层 `src/options/options.html`，status/partition 四键 version/requestId/type/action；login/logout/logoutClear/custom/official 必须加第五键 generation，SW 在换代前拒绝过期或切换中的命令。所有成功回包带 SW 随机 generation。partition 不联网；导入从点击选文件起固定代次，读完后开库前及操作后复核，导出和清空同样绑定显示代次。启用授权的构建拒绝无代次的旧 CLEAR_CACHE 路由。官方文件带 officialAccount，不自动迁移。`officialPreferenceOwner.v1` 与授权同写，仅含账号 ID 或 null；`officialPrefetch.v2:<账号>` 默认关，不继承旧 v1 全局同意。禁止传授权码、地址或令牌。`OFFICIAL_STATUS` 仅含模式、登录态、可选账号 UUID、剩余积分与重置时间、撤权失败提示标志。本地清除失败回 `ERROR/AUTH_FAILED`，不再查状态；只有本地已清而远端撤权失败才标 `revokeFailed`。content 入站与回包均拒绝。`serviceMode.v1` 独立于 profile，缺省 custom；`officialGrant.v1` 仅 SW 读写（受限 local，绑定源、账号和轮换刷新凭据，退出置空）。
+`OFFICIAL_ACCOUNT` 限扩展自身顶层 `src/options/options.html`，另允许自身顶层 `src/popup/popup.html` 精确地址仅 status/login（返回去除 accountId）。启用授权的构建从 popup 发起 START_SESSION 必带当前 generation，可选 cacheOnly:true；SW 不转发这两个字段，只读文档 ID 以 `official:cache:` 开头，重启仍只查缓存。status/partition 四键 version/requestId/type/action；login/logout/logoutClear/custom/official 必须加第五键 generation，SW 在换代前拒绝过期或切换中的命令。所有成功回包带 SW 随机 generation。partition 不联网；导入从点击选文件起固定代次，读完后开库前及操作后复核，导出和清空同样绑定显示代次。启用授权的构建拒绝无代次的旧 CLEAR_CACHE 路由。官方文件带 officialAccount，不自动迁移。`officialPreferenceOwner.v1` 与授权同写，仅含账号 ID 或 null；`officialPrefetch.v2:<账号>` 默认关，不继承旧 v1 全局同意。禁止传授权码、地址或令牌。`OFFICIAL_STATUS` 含模式、customSelected（已有自配或已明确选择）、登录态（signedOut/signedIn/offline/expired）、可选 serviceStatus、设置页可选账号 UUID、剩余积分与重置时间、撤权失败提示标志。本地清除失败回 `ERROR/AUTH_FAILED`，不再查状态；只有本地已清而远端撤权失败才标 `revokeFailed`。content 入站与回包均拒绝。`serviceMode.v1` 独立于 profile，缺省 custom；`officialGrant.v1` 仅 SW 读写（受限 local，绑定源、账号和轮换刷新凭据，退出置空）。
 
 `learningGeneration` 在 session 层通知选项页中止传输（避免订阅携带刷新凭据的 local 事件）；`learningReady` 通知切换完成，可能晚于操作回包。选项页在读取预载前按回包代次去重，异代完成通知触发状态刷新；`retiredLearningDocuments` 在 session 层记录切换时作废的文档，防止旧端口重连。退出可清当前官方账号库；本地清除失败也必须提示网页撤权，内存封锁不跨 SW 重启。
 
@@ -76,7 +76,7 @@ core 结构沿用 schema，modelProfileId 固定 `official`，不是路由参数
 | `STOP_SESSION`              | popup(见下注)        | —                                           | 转发页面 + `scheduler.cancelDocument`                    | ✅    | ✅       |
 | `GET_SESSION_STATUS`        | popup                | —                                           | 回 `activeTabs` 里的快照                                 | ❌    | ✅       |
 | `REANALYZE_VISIBLE`         | popup                | —                                           | 转发页面(会话须非 stopped)                               | ✅    | ✅       |
-| `SWITCH_PROFILE`            | popup / options      | `profileId`                                 | 设为启用 + pin 到该 tab                                  | ❌    | ✅       |
+| `SWITCH_PROFILE`            | popup                | `profileId`                                 | 设为启用 + pin 到该 tab                                  | ❌    | ✅       |
 | `ANALYZE_CORE`              | content              | `sentences[]`、`bypassCache?`、`offscreen?` | 核心解析主路径                                           | ❌    | ❌       |
 | `ANALYZE_DETAIL`            | content              | `sentence`、`core`、`focus`                 | 详解                                                     | ❌    | ❌       |
 | `PREFETCH_SENTENCE_DETAILS` | content              | `sentence`、`core`                          | 整句预载全部成分详解                                     | ❌    | ❌       |

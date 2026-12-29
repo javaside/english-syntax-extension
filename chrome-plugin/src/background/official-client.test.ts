@@ -192,6 +192,12 @@ it("routes detail, prefetch, correction and flat repair without custom metadata 
 });
 const auth = { access: vi.fn(() => Promise.resolve("access")) };
 const signal = new AbortController().signal;
+it("does not report AI_PAUSED as possible billing or bad credentials", async () => {
+  const client = new OfficialClient(origin, auth, () =>
+    Promise.resolve(Response.json({ code: "AI_PAUSED", dispatched: false }, { status: 503 })),
+  );
+  await expect(client.execute(job, signal, vi.fn())).rejects.toThrow(/暂停/);
+});
 const id = () => crypto.randomUUID();
 const valid = {
   sentenceId: "s",

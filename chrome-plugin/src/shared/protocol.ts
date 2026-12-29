@@ -48,7 +48,9 @@ export type AccountAction =
   "partition" | "login" | "logout" | "logoutClear" | "custom" | "official" | "status";
 export interface OfficialStatus {
   mode: "custom" | "official";
-  state: "signedOut" | "signedIn" | "offline";
+  state: "signedOut" | "signedIn" | "offline" | "expired";
+  serviceStatus?: "AVAILABLE" | "NOT_CONFIGURED" | "PAUSED" | "EXHAUSTED";
+  customSelected?: boolean;
   accountId?: string;
   remaining?: number;
   resetAt?: string;
@@ -57,7 +59,13 @@ export interface OfficialStatus {
 }
 export type RequestMessage =
   | (MessageBase & { type: "OFFICIAL_ACCOUNT"; action: AccountAction; generation?: string })
-  | (PageRequestBase & { type: "START_SESSION"; prefetchDetail?: true; tts?: true })
+  | (PageRequestBase & {
+      type: "START_SESSION";
+      generation?: string;
+      cacheOnly?: true;
+      prefetchDetail?: true;
+      tts?: true;
+    })
   | (PageRequestBase & { type: "TTS_SYNTHESIZE"; text: string })
   | (PageRequestBase & { type: "PAUSE_SESSION" })
   | (PageRequestBase & { type: "STOP_SESSION" })
@@ -586,7 +594,10 @@ export function isRequestMessage(value: unknown): value is RequestMessage {
       return hasOnlyKeys(value, pageOnlyKeys) && hasPageContext(value);
     case "START_SESSION":
       return (
-        hasOnlyKeys(value, [...pageOnlyKeys, "prefetchDetail", "tts"]) &&
+        hasOnlyKeys(value, [...pageOnlyKeys, "prefetchDetail", "tts", "generation", "cacheOnly"]) &&
+        (value.generation === undefined || isNonBlankString(value.generation)) &&
+        (value.cacheOnly === undefined ||
+          (value.cacheOnly === true && isNonBlankString(value.generation))) &&
         hasPageContext(value) &&
         (value.prefetchDetail === undefined || value.prefetchDetail === true) &&
         (value.tts === undefined || value.tts === true)

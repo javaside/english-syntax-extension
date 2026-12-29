@@ -40,6 +40,9 @@ try {
           url.endsWith('/me') ? {accountId:'12345678-1234-1234-1234-123456789abc'} : {remaining:42,resetAt:'2030-01-01T00:00:00Z'});
       };
     });
+    await login.waitFor({timeout:5000});
+    assert.equal(await page.locator('form:visible').count(), 0);
+    assert.equal(await page.locator('#official-logout:visible').count(), 0);
     await login.click({timeout:5000});
     await page.getByText(/今日剩余 42/).waitFor({timeout:5000});
     const {authURL, calls} = await sw.evaluate(() => ({authURL, calls}));
@@ -51,5 +54,39 @@ try {
     assert.equal(form.get('redirect_uri'), q.get('redirect_uri'));
     assert.equal(createHash('sha256').update(form.get('code_verifier')).digest('base64url'), q.get('code_challenge'));
     assert.deepEqual(calls.map(([url,,redirect]) => [url,redirect]), ['/oauth2/token','/api/v1/me','/api/v1/quota'].map(path => [origin+path,'error']));
+    assert.equal(await login.isVisible(), false);
+    assert.equal(await page.locator('#official-official').isVisible(), false);
+    assert.equal(await page.locator('a[href="'+origin+'/sample"]').isVisible(),true);
+    assert.equal(await page.locator('a[href="'+origin+'/account"]').isVisible(),true);
+    await page.getByText('账号与退出').click();
+    await page.locator('#official-logout').click();
+    await login.waitFor({timeout:5000});
+    await page.close();
+    await sw.evaluate(() => {
+      const launch = chrome.identity.launchWebAuthFlow;
+      chrome.identity.launchWebAuthFlow = args => new Promise(resolve => {
+        globalThis.finish = () => resolve(launch(args));
+      });
+      globalThis.calls = [];
+      globalThis.fetch = async (url,init) => {
+        calls.push(url);
+        return Response.json(url.endsWith('/token') ? {access_token:'second',refresh_token:'next',expires_in:600,token_type:'Bearer'} :
+          url.endsWith('/me') ? {accountId:'12345678-1234-1234-1234-123456789abc'} : {remaining:0,serviceStatus:'NOT_CONFIGURED',resetAt:'2030-01-01T00:00:00Z'});
+      };
+    });
+    const popup = await ctx.newPage();
+    await popup.goto(`chrome-extension://${actual}/${manifest.action.default_popup}`);
+    await popup.getByRole('button',{name:'登录免费使用'}).click({timeout:5000});
+    const deadline = Date.now() + 5000;
+    while (!await sw.evaluate(() => !!globalThis.finish)) assert.ok(Date.now()<deadline);
+    await popup.close();
+    const returned = ctx.waitForEvent('page',{timeout:5000});
+    await sw.evaluate(() => globalThis.finish());
+    const options = await returned;
+    await options.getByText(/已登录.*尚未开通/).waitFor({timeout:5000});
+    assert.equal(options.url(), `chrome-extension://${actual}/${manifest.options_ui.page}`);
+    assert.equal(await options.locator('#official-login').isVisible(),false);
+    assert.doesNotMatch(await options.locator('body').innerText(), /12345678-1234|NOT_CONFIGURED/);
+    assert.deepEqual(await sw.evaluate(() => calls), ['/oauth2/token','/api/v1/me','/api/v1/quota','/api/v1/quota'].map(path=>origin+path));
   }
 } finally { await ctx.close(); }

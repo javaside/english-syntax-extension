@@ -122,7 +122,7 @@ const ERROR_MESSAGES: Record<ExtensionErrorCode, string> = {
   UNSAFE_CONTENT_BLOCK: CONTEXT_INSTRUCTION,
   SENTENCE_TOO_LONG: "这句话太长",
   REQUEST_CANCELLED: "请求已取消",
-  NO_CACHE: "该成分暂无缓存详解，配置模型后可获取",
+  NO_CACHE: "本机没有这条详解的缓存",
 };
 
 /** OpenAI 兼容 /v1/audio/speech 合成(mp3);10s 超时,失败映射既有错误码。 */
@@ -506,10 +506,22 @@ export function registerServiceWorker(
     request: RequestMessage,
     sender: chrome.runtime.MessageSender,
   ): Promise<ResponseMessage> => {
-    const trustedExtensionUi =
-      sender.tab === undefined &&
-      sender.id === chromeApi.runtime.id &&
-      sender.url?.startsWith(`chrome-extension://${chromeApi.runtime.id}/`) === true;
+    const localFrame =
+      sender.id === chromeApi.runtime.id && (sender.frameId === undefined || sender.frameId === 0);
+    const popup =
+      localFrame &&
+      sender.url === `chrome-extension://${chromeApi.runtime.id}/src/popup/popup.html`;
+    const trustedExtensionUi = sender.tab === undefined && popup;
+    const options =
+      localFrame &&
+      sender.url === `chrome-extension://${chromeApi.runtime.id}/src/options/options.html`;
+    if (
+      (request.type === "SWITCH_PROFILE" && !trustedExtensionUi) ||
+      (["TEST_PROFILE", "CLEAR_CACHE", "GET_CACHE_STATS"].includes(request.type) &&
+        !options &&
+        !trustedExtensionUi)
+    )
+      return errorResponse(request.requestId, "UNSUPPORTED_PAGE");
     const trustedPageControl =
       trustedExtensionUi &&
       (request.type === "START_SESSION" ||
@@ -541,9 +553,7 @@ export function registerServiceWorker(
     if (request.type === "OFFICIAL_ACCOUNT") {
       if (
         !auth ||
-        sender.id !== chromeApi.runtime.id ||
-        sender.url !== `chrome-extension://${chromeApi.runtime.id}/src/options/options.html` ||
-        (sender.frameId !== undefined && sender.frameId !== 0)
+        (!options && !(popup && (request.action === "login" || request.action === "status")))
       )
         return errorResponse(request.requestId, "UNSUPPORTED_PAGE");
       const { action } = request;
@@ -611,6 +621,9 @@ export function registerServiceWorker(
           current.signal.throwIfAborted();
           const status = await auth.status();
           current.signal.throwIfAborted();
+          if (popup) delete status.accountId;
+          if (status.mode === "official" && status.state === "signedIn")
+            pausedProfiles.delete(officialProfile.id);
           if (revokeFailed) status.revokeFailed = true;
           return {
             type: "OFFICIAL_STATUS",
@@ -622,6 +635,9 @@ export function registerServiceWorker(
           if (action !== "status" && current === generation) {
             switching = false;
             void sessionArea?.set({ learningReady: epoch }).catch(() => undefined);
+            // 授权时原弹窗通常已关闭。只回到扩展，不复用授权前的标签或启动解析。
+            if (popup && action === "login")
+              void chromeApi.runtime.openOptionsPage().catch(() => undefined);
           }
         }
       } catch {
@@ -631,18 +647,23 @@ export function registerServiceWorker(
     const { signal } = generation;
     if (switching) return errorResponse(request.requestId, "REQUEST_CANCELLED");
     const official = (await dependencies.configRepository.serviceMode()) === "official";
+    const authFailure = () => {
+      const result = errorResponse(request.requestId, "AUTH_FAILED");
+      if (official) result.error.message = "官方授权已失效，请打开扩展重新授权";
+      return result;
+    };
+    const notice = (code: ExtensionErrorCode, message: string) => {
+      const result = errorResponse(request.requestId, code);
+      result.error.message = message;
+      return result;
+    };
     if (
       official &&
       ["EXPLAIN_DIAGNOSIS", "TTS_SYNTHESIZE", "SWITCH_PROFILE", "TEST_PROFILE"].includes(
         request.type,
       )
     )
-      return errorResponse(
-        request.requestId,
-        "CONFIG_MISSING",
-        undefined,
-        "官方服务不支持模型诊断、云朗读或自配模型操作",
-      );
+      return notice("CONFIG_MISSING", "官方服务不支持模型诊断、云朗读或自配模型操作");
     const control = ["STOP_SESSION", "PAUSE_SESSION", "GET_SESSION_STATUS"].includes(request.type);
     const accountId =
       official && !control ? await auth?.accountId().catch(() => undefined) : undefined;
@@ -654,14 +675,30 @@ export function registerServiceWorker(
           version: MESSAGE_VERSION,
           stats: { entries: 0, estimatedBytes: 0, limitBytes: 0 },
         };
-      return errorResponse(request.requestId, "AUTH_FAILED", undefined, "请登录官方账号");
+      return notice("AUTH_FAILED", auth ? "请打开扩展登录官方账号" : "此版本未启用官方服务");
     }
     const runtime = control
       ? dependencies
       : ((await dependencies.scope?.(signal, accountId)) ?? dependencies);
     signal.throwIfAborted();
+    // 只读性绑定文档而非额度快照；重连或服务恢复不能把缓存浏览升级为外发。
+    const readOnly = "documentId" in request && request.documentId.startsWith("official:cache:");
+    if (
+      readOnly &&
+      [
+        "CHAT_ASK",
+        "REANALYZE_WITH_FEEDBACK",
+        "PREFETCH_SENTENCE_DETAILS",
+        "TTS_SYNTHESIZE",
+      ].includes(request.type)
+    )
+      return notice("NO_CACHE", "当前仅查看本机缓存");
     const selected = (tabId: number) =>
-      official ? Promise.resolve(officialProfile) : profileFor(tabId);
+      readOnly
+        ? Promise.resolve(undefined)
+        : official
+          ? Promise.resolve(officialProfile)
+          : profileFor(tabId);
     const failed = (error: unknown) => {
       const response = errorResponse(request.requestId, errorCode(error));
       if (official && error instanceof ModelRequestError) {
@@ -719,7 +756,7 @@ export function registerServiceWorker(
             analyses: (await runtime.analysisService.lookupCore(request.sentences)).map(
               (analysis) => sanitizeCore(analysis, profile),
             ),
-            error: errorResponse(request.requestId, "AUTH_FAILED").error,
+            error: authFailure().error,
           });
           if (isProfilePaused(profile)) return cacheWithAuthError();
           const streaming =
@@ -749,7 +786,7 @@ export function registerServiceWorker(
                 requestId: request.requestId,
                 type: "CORE_RESULT",
                 analyses: outcome.result.map((analysis) => sanitizeCore(analysis, profile)),
-                error: errorResponse(request.requestId, "AUTH_FAILED").error,
+                error: authFailure().error,
               };
             }
             return {
@@ -804,7 +841,7 @@ export function registerServiceWorker(
               focus: request.focus,
             });
             return cached === undefined
-              ? errorResponse(request.requestId, "AUTH_FAILED")
+              ? authFailure()
               : {
                   version: MESSAGE_VERSION,
                   requestId: request.requestId,
@@ -918,7 +955,7 @@ export function registerServiceWorker(
           const profile = await selected(request.tabId);
           // chat 没有缓存兜底语义:无 profile 即配置缺失,不回落任何本地数据。
           if (profile === undefined) return errorResponse(request.requestId, "CONFIG_MISSING");
-          if (isProfilePaused(profile)) return errorResponse(request.requestId, "AUTH_FAILED");
+          if (isProfilePaused(profile)) return authFailure();
           const chatSink = (text: string): void => {
             const port = documentPorts.get(request.documentId);
             if (signal.aborted || port === undefined) return;
@@ -971,7 +1008,7 @@ export function registerServiceWorker(
         case "PREFETCH_SENTENCE_DETAILS": {
           const profile = await selected(request.tabId);
           if (profile === undefined) return errorResponse(request.requestId, "CONFIG_MISSING");
-          if (isProfilePaused(profile)) return errorResponse(request.requestId, "AUTH_FAILED");
+          if (isProfilePaused(profile)) return authFailure();
           try {
             const outcome = await runtime.analysisService.analyzeSentenceDetails(
               {
@@ -998,7 +1035,7 @@ export function registerServiceWorker(
         case "REANALYZE_WITH_FEEDBACK": {
           const profile = await selected(request.tabId);
           if (profile === undefined) return errorResponse(request.requestId, "CONFIG_MISSING");
-          if (isProfilePaused(profile)) return errorResponse(request.requestId, "AUTH_FAILED");
+          if (isProfilePaused(profile)) return authFailure();
           try {
             const outcome = await runtime.analysisService.reanalyzeWithFeedback(
               {
@@ -1041,33 +1078,48 @@ export function registerServiceWorker(
             acknowledgedType: request.type,
           };
         }
-        case "GET_SESSION_STATUS":
+        case "GET_SESSION_STATUS": {
+          const active = activeTabs.get(request.tabId);
           return {
             version: MESSAGE_VERSION,
             requestId: request.requestId,
             type: "SESSION_STATUS",
-            status: activeTabs.get(request.tabId)?.status ?? emptyStatus("stopped"),
+            status: active?.documentId.startsWith("official:cache:")
+              ? { ...active.status, cacheOnly: true }
+              : (active?.status ?? emptyStatus("stopped")),
           };
+        }
         case "START_SESSION": {
           if (!trustedExtensionUi) return errorResponse(request.requestId, "UNSUPPORTED_PAGE");
+          if ((auth || request.generation !== undefined) && request.generation !== epoch)
+            return errorResponse(request.requestId, "REQUEST_CANCELLED");
           const previous = activeTabs.get(request.tabId);
+          const cached = previous?.documentId.startsWith("official:cache:") === true;
+          if (cached && previous?.status.state !== "stopped" && !request.cacheOnly)
+            return errorResponse(request.requestId, "REQUEST_CANCELLED");
           const documentId =
-            trustedExtensionUi && previous !== undefined
+            previous && cached === !!request.cacheOnly
               ? previous.documentId
-              : freshId(request.tabId, official, request.documentId);
+              : request.cacheOnly
+                ? `official:cache:${generatedDocumentId(request.tabId)}`
+                : freshId(request.tabId, official, request.documentId);
           if (previous !== undefined && previous.documentId !== documentId) {
-            dependencies.scheduler.cancelDocument(previous.documentId);
+            retired.add(previous.documentId);
+            cancelTab(request.tabId, true);
           }
           await inject(request.tabId);
-          const profile = await activeProfile();
+          const profile = request.cacheOnly ? undefined : await activeProfile();
           const prefetchDetail =
             profile !== undefined && (await dependencies.configRepository.getPrefetchDetail());
           const status = emptyStatus("running", profile?.id);
+          if (request.cacheOnly) status.cacheOnly = true;
           signal.throwIfAborted();
           activeTabs.set(request.tabId, { documentId, status });
           persistActiveTabs();
           const ttsEnabled =
-            !official && (await dependencies.configRepository.loadTtsSource())?.enabled === true;
+            !official &&
+            !request.cacheOnly &&
+            (await dependencies.configRepository.loadTtsSource())?.enabled === true;
           signal.throwIfAborted();
           await sendPageCommand(request.tabId, documentId, {
             type: "START_SESSION",
@@ -1234,7 +1286,7 @@ export function registerServiceWorker(
             };
           }
           if (isProfilePaused(profile)) {
-            return { ...base, modelError: errorResponse(request.requestId, "AUTH_FAILED").error };
+            return { ...base, modelError: authFailure().error };
           }
           try {
             const model = await runtime.analysisService.explainDiagnosis(

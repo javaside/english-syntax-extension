@@ -530,6 +530,7 @@ export class ContentScriptRouter {
     if (
       !isRequestMessage(value) ||
       value.type === "OFFICIAL_ACCOUNT" ||
+      (value.type === "START_SESSION" && ("generation" in value || "cacheOnly" in value)) ||
       !("documentId" in value) ||
       !("tabId" in value)
     ) {

@@ -97,11 +97,15 @@ test("official SSE, switchDuringStream, buffered second account and no custom fa
     await grant(true);
     const options = await h.context.newPage();
     await options.goto(h.optionsUrl);
-    await expect(options.getByText(/今日剩余 0/)).toBeVisible();
-    const exported = async () => {
+    await expect(options.getByText(/今日额度不足.*重置/)).toBeVisible();
+    await expect(options.locator("form:visible")).toHaveCount(0);
+    Object.assign(fake.quota, { remaining: 78, serviceStatus: "AVAILABLE" });
+    await options.locator("#official-status").click();
+    await expect(options.getByText(/今日剩余 78/)).toBeVisible();
+    const exported = async (source = options) => {
       const [file] = await Promise.all([
-        options.waitForEvent("download"),
-        options.locator("[data-action=export-cache]").click(),
+        source.waitForEvent("download"),
+        source.locator("[data-action=export-cache]").click(),
       ]);
       const raw = readFileSync(await file.path(), "utf8");
       expect(raw).not.toMatch(/access1|refresh1|custom-key/);
@@ -111,11 +115,18 @@ test("official SSE, switchDuringStream, buffered second account and no custom fa
     await page.goto(h.pagesOrigin + "/error-single.html");
     const tabId = await h.tabIdFor(page.url());
     const start = async () => {
+      const { status } = (await h.dispatchFromUi({
+        version: 1,
+        requestId: "read",
+        type: "OFFICIAL_ACCOUNT",
+        action: "status",
+      })) as { status: { generation: string } };
       expect(
         await h.dispatchFromUi({
           requestId: "r",
           version: 1,
           type: "START_SESSION",
+          generation: status.generation,
           tabId,
           documentId: randomUUID(),
         }),
@@ -169,13 +180,14 @@ test("official SSE, switchDuringStream, buffered second account and no custom fa
     await expect(panel.locator(".assistant")).toContainText("官方回答");
     const other = await h.context.newPage();
     await other.goto(h.optionsUrl);
-    await expect(other.getByText(/今日剩余 0/)).toBeVisible();
+    await expect(other.getByText(/今日剩余 78/)).toBeVisible();
+    for (const p of [options, other]) await p.getByText("账号与退出").click();
     await other.locator("#official-clear").check();
     await options.locator("#official-logout").click();
-    await expect(other.getByText(/官方服务 · 未登录/)).toBeVisible();
+    await expect(other.getByText(/未登录 · 授权后自动使用官方服务/)).toBeVisible();
     await expect(other.locator("#official-clear")).not.toBeChecked();
     await expect(panel).toHaveCount(0);
-    await expect(options.getByText(/官方服务 · 未登录/)).toBeVisible();
+    await expect(options.getByText(/未登录 · 授权后自动使用官方服务/)).toBeVisible();
     await h.serviceWorker.evaluate(async () => {
       await chrome.storage.local.set({ "streamRendering.v1": false });
       Object.defineProperty(chrome.identity, "launchWebAuthFlow", {
@@ -188,10 +200,12 @@ test("official SSE, switchDuringStream, buffered second account and no custom fa
       });
     });
     await options.locator("#official-login").click();
-    await expect(options.getByText(/今日剩余 0/)).toBeVisible();
+    await expect(options.getByText(/今日剩余 78/)).toBeVisible();
     const second = await exported();
     expect(second.officialAccount).not.toBe(first.officialAccount);
-    await expect(other.getByText(second.officialAccount, { exact: false })).toBeVisible();
+    await expect(other.getByText(/今日剩余 78/)).toBeVisible();
+    expect((await exported(other)).officialAccount).toBe(second.officialAccount);
+    await expect(other.locator("body")).not.toContainText(second.officialAccount);
     expect(second.core).toEqual([]);
     await start();
     expect(
@@ -204,7 +218,8 @@ test("official SSE, switchDuringStream, buffered second account and no custom fa
     expect(JSON.stringify(fake.requests)).not.toContain("custom-key");
     expect(h.fakeModel.recordedOfKind("core")).toHaveLength(0);
     await options.locator("#official-custom").click();
-    await expect(options.getByText(/自行配置模型 ·/)).toBeVisible();
+    await expect(options.getByText(/当前使用自配模型/)).toBeVisible();
+    await expect(options.locator("form")).toBeVisible();
     const before = fake.requests.length;
     await start();
     expect(h.fakeModel.recordedOfKind("core")).toHaveLength(1);

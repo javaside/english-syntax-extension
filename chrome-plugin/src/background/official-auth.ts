@@ -31,6 +31,7 @@ function token(value: unknown): value is string {
 }
 
 export class RemoteRevokeError extends Error {}
+export class ExpiredGrant extends Error {}
 
 export class OfficialAuth {
   private logoutBlocked = false;
@@ -88,7 +89,15 @@ export class OfficialAuth {
       cache: "no-store",
       signal: AbortSignal.timeout(15000),
     });
-    check(result.ok && gen === this.generation);
+    check(gen === this.generation);
+    if (result.status === 401) throw new ExpiredGrant();
+    if (
+      path === "/oauth2/token" &&
+      result.status === 400 &&
+      ((await result.json()) as { error?: unknown }).error === "invalid_grant"
+    )
+      throw new ExpiredGrant();
+    check(result.ok);
     return result;
   }
   private async get(gen: number, path: string, bearer: string) {
@@ -257,13 +266,38 @@ export class OfficialAuth {
     const mode = await this.mode(),
       grant = await this.grant();
     check(gen === this.generation);
-    if (!grant) return { mode, state: "signedOut" };
+    const customSelected = mode === "custom" && (await this.repo.customSelected());
+    check(gen === this.generation);
+    if (!grant) return { mode, state: "signedOut", customSelected };
     check(!this.logoutBlocked);
-    if (!grant.refresh) return { mode, state: "offline", accountId: grant.accountId };
-    const summary: OfficialStatus = { mode, state: "signedIn", accountId: grant.accountId };
+    if (!grant.refresh)
+      return { mode, state: "expired", accountId: grant.accountId, customSelected };
+    const summary: OfficialStatus = {
+      mode,
+      state: "signedIn",
+      accountId: grant.accountId,
+      customSelected,
+    };
     if (mode === "official") {
       try {
-        const { remaining, resetAt } = await this.get(gen, "/api/v1/quota", await this.access());
+        const access = await this.access();
+        const { remaining, resetAt, serviceStatus } = await this.get(
+          gen,
+          "/api/v1/quota",
+          access,
+        ).catch(async (error: unknown) => {
+          if (!(error instanceof ExpiredGrant)) throw error;
+          check(gen === this.generation);
+          return this.get(gen, "/api/v1/quota", await this.access(access));
+        });
+        check(
+          serviceStatus === undefined ||
+            serviceStatus === "AVAILABLE" ||
+            serviceStatus === "NOT_CONFIGURED" ||
+            serviceStatus === "PAUSED" ||
+            serviceStatus === "EXHAUSTED",
+        );
+        summary.serviceStatus = serviceStatus;
         if (
           typeof remaining === "number" &&
           Number.isSafeInteger(remaining) &&
@@ -273,9 +307,9 @@ export class OfficialAuth {
         ) {
           summary.remaining = remaining;
           summary.resetAt = new Date(resetAt).toISOString();
-        }
-      } catch {
-        if (!(await this.grant())?.refresh) summary.state = "offline";
+        } else summary.state = "offline";
+      } catch (error) {
+        summary.state = error instanceof ExpiredGrant ? "expired" : "offline";
       }
     }
     check(gen === this.generation);

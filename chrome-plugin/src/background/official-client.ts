@@ -1,5 +1,5 @@
 import type { ModelProfile } from "./config-repository";
-import type { OfficialAuth } from "./official-auth";
+import { ExpiredGrant, type OfficialAuth } from "./official-auth";
 import type { SentenceInput, ChatTurn, ChatSurroundings } from "../shared/protocol";
 import type { CoreAnalysis, TokenRange } from "../shared/grammar";
 import type { RepairErrorGroup } from "./repair-errors";
@@ -52,6 +52,12 @@ function lost() {
 }
 function failure(status: number, code: unknown) {
   if (status === 401) return new ModelRequestError("AUTH_FAILED", "请重新登录官方账号", false);
+  if (code === "AI_PAUSED")
+    return new ModelRequestError(
+      "NETWORK_ERROR",
+      "官方服务尚未开通或已暂停，请在扩展中查看状态",
+      false,
+    );
   if (status === 429 || code === "QUOTA_EXHAUSTED")
     return new ModelRequestError(
       "RATE_LIMITED",
@@ -93,8 +99,13 @@ export class OfficialClient {
     let rejected: string | undefined;
     for (;;) {
       signal.throwIfAborted();
-      const token = await this.auth.access(rejected).catch(() => {
-        throw failure(401, null);
+      const token = await this.auth.access(rejected).catch((error: unknown) => {
+        if (error instanceof ExpiredGrant) throw failure(401, null);
+        throw new ModelRequestError(
+          "NETWORK_ERROR",
+          "无法连接官方服务，请检查网络或在扩展中查看账号状态",
+          false,
+        );
       });
       signal.throwIfAborted();
       const idle = new AbortController();

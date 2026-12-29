@@ -41,6 +41,7 @@ export interface ProfileTestResult {
   detail?: string;
 }
 
+import { learningStatus } from "../shared/learning-status";
 import type { AccountAction, OfficialStatus } from "../shared/protocol";
 interface OfficialPanel {
   origin: string;
@@ -373,16 +374,73 @@ export async function createOptionsPage(
     const clear = input("official-clear", "checkbox");
     const label = element("label");
     label.append(clear, "退出时清除此官方账号的本机分析缓存（默认保留）");
-    panel.append(
-      element("h2", "options-page__section-title", "学习服务"),
+    heading.textContent = "伴读设置";
+    intro.hidden = true;
+    const showForm = (show: boolean) => {
+      warning.hidden = profileSection.hidden = ttsSection.hidden = !show;
+    };
+    showForm(false);
+    const link = (path: string, text: string) => {
+      const a = element("a", undefined, text);
+      a.href = official.origin + path;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      return a;
+    };
+    const sample = link("/sample", "打开示例");
+    const actions = element("div", "options-page__actions");
+    const account = element("details");
+    account.hidden = true;
+    account.append(element("summary", undefined, "账号与退出"), label);
+    const privacy = element("details");
+    privacy.append(
+      element("summary", undefined, "官方服务如何使用数据？"),
       element(
         "p",
         undefined,
-        "官方模式将待分析文本及必要上下文发送至官方服务器及授权页列明的模型供应商，消耗每日共享积分。登录不会自动扫描或预载。官方模式不支持模型诊断解释和云朗读。开启详解预载将额外消耗积分。刷新凭据仅保存在本机扩展存储，非加密保险箱。",
+        "手动开始后，待解析文本及必要上下文会发送至官方服务器和授权页列明的模型供应商，使用每日共享积分。预载详解会额外消耗积分。官方服务不支持模型诊断解释和云朗读。登录凭据保存在本机扩展存储中，并非加密保险箱。",
       ),
-      status,
-      label,
     );
+    actions.append(sample, link("/account", "查看用量与设备"));
+    panel.append(
+      element("h2", "options-page__section-title", "学习服务"),
+      status,
+      actions,
+      account,
+      privacy,
+    );
+    const buttons = new Map<AccountAction, HTMLButtonElement>();
+    function present(result: OfficialStatus) {
+      const custom = result.mode === "custom" && result.customSelected === true;
+      const info = learningStatus(result);
+      showForm(custom);
+      const active = !custom && info.available;
+      sample.className = active ? "options-page__primary" : "";
+      const login = buttons.get("login")!;
+      login.hidden = !info.login;
+      login.textContent = custom ? "登录并切换到官方服务" : (info.login ?? "");
+      login.className = !custom && info.login ? "options-page__primary" : "";
+      buttons.get("official")!.hidden = !custom || !!info.login;
+      buttons.get("custom")!.hidden = custom;
+      const check = buttons.get("status")!;
+      check.hidden = custom || result.state === "signedOut";
+      check.className = !custom && !info.login && !active ? "options-page__primary" : "";
+      account.hidden = buttons.get("logout")!.hidden = !result.accountId;
+      if (account.hidden) account.open = false;
+      status.textContent =
+        (custom
+          ? "当前使用自配模型。" +
+            (result.state === "expired"
+              ? "官方授权已失效，不影响自配模型。"
+              : result.accountId
+                ? "官方账号已连接，切换后才会使用。"
+                : "")
+          : info.message) +
+        (active
+          ? "。回到英文网页，点击扩展选择「开始学习」，或将鼠标停在一段英文上按 Alt+T。"
+          : "") +
+        (result.revokeFailed ? " 请前往官网账号页撤销设备授权。" : "");
+    }
     let revision = 0;
     let mutating = false;
     const controls = (busy: boolean) => {
@@ -419,21 +477,17 @@ export async function createOptionsPage(
         void refreshStats().catch(() => {
           cacheStats.textContent = "统计暂不可用";
         });
-        const quota =
-          result.state === "offline"
-            ? "仅本机缓存可用，请重新登录"
-            : result.resetAt
-              ? `今日剩余 ${result.remaining} 积分，${new Date(result.resetAt).toLocaleString()} 重置`
-              : "额度暂不可用";
-        status.textContent = `${result.mode === "custom" ? "自行配置模型" : "官方服务"} · ${result.accountId ?? "未登录"} ${result.mode === "official" && result.accountId ? quota : ""}${result.revokeFailed ? " 请前往官网账号页撤销设备授权。" : ""}`;
+        present(result);
       } catch {
         if (current !== revision) return;
         displayed = undefined;
+        showForm(false);
+        buttons.get("status")!.hidden = false;
         clear.checked = false;
         status.textContent =
           action === "logout" || action === "logoutClear"
-            ? "退出未确认，请刷新额度核对账号。若本地清除失败，请前往官网账号页撤销设备授权。"
-            : "操作失败，请刷新额度核对账号。";
+            ? "退出未确认，请点击「重新检查」核对账号。若本地清除失败，请前往官网账号页撤销设备授权。"
+            : "操作失败，请点击「重新检查」核对账号。";
       } finally {
         if (current === revision) {
           mutating = false;
@@ -443,9 +497,9 @@ export async function createOptionsPage(
     };
     for (const [action, text] of [
       ["login", "登录免费使用"],
-      ["official", "使用官方服务"],
-      ["custom", "自行配置模型"],
-      ["status", "刷新额度"],
+      ["official", "切换到官方服务"],
+      ["custom", "改用自配模型"],
+      ["status", "重新检查"],
       ["logout", "退出登录"],
     ] as const) {
       const button = element("button", "options-page__button", text);
@@ -454,13 +508,17 @@ export async function createOptionsPage(
         "click",
         () => void run(action === "logout" && clear.checked ? "logoutClear" : action),
       );
-      panel.append(button);
+      buttons.set(action, button);
+      button.hidden = true;
+      if (action === "logout") account.append(button);
+      else actions.append(button);
     }
     profileSection.before(panel);
     official.observe?.((generation, ready) => {
       if (mutating || displayed?.generation === generation) return;
       ++revision;
       displayed = undefined;
+      showForm(false);
       clear.checked = prefetchInput.checked = false;
       controls(true);
       status.textContent = "账号切换中…";

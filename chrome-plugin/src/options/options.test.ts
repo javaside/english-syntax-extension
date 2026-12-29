@@ -106,7 +106,13 @@ describe("Options page", () => {
                 owner = "";
               }
               return owner
-                ? { mode: "official", state: "signedIn", generation: owner, accountId: owner }
+                ? {
+                    mode: "official",
+                    state: "signedIn",
+                    generation: owner,
+                    remaining: owner === "account-A" ? 1 : 2,
+                    accountId: owner,
+                  }
                 : {
                     mode: "official",
                     state: "signedOut",
@@ -117,7 +123,9 @@ describe("Options page", () => {
           },
         }),
       );
-      await vi.waitFor(() => expect(node.textContent).toContain(owner));
+      await vi.waitFor(() =>
+        expect(node.textContent).toContain(owner === "account-A" ? "今日剩余 1" : "今日剩余 2"),
+      );
       getPrefetchDetail.mockReturnValueOnce(pending);
       node.querySelector<HTMLButtonElement>("#official-logout")!.click();
       await vi.waitFor(() => expect(getPrefetchDetail).toHaveBeenCalledTimes(2));
@@ -126,7 +134,9 @@ describe("Options page", () => {
         owner = "account-B";
         notify(owner, false);
         notify(owner, true);
-        await vi.waitFor(() => expect(node.textContent).toContain(owner));
+        await vi.waitFor(() =>
+          expect(node.textContent).toContain(owner === "account-A" ? "今日剩余 1" : "今日剩余 2"),
+        );
       }
       finish(true);
       await pending;
@@ -134,7 +144,7 @@ describe("Options page", () => {
         await vi.waitFor(() => expect(node.textContent).toContain("未登录"));
         expect(node.textContent).toContain("请前往官网账号页撤销设备授权");
       } else {
-        expect(node.textContent).toContain(owner);
+        expect(node.textContent).toContain(owner === "account-A" ? "今日剩余 1" : "今日剩余 2");
         expect(node.querySelector<HTMLInputElement>("[data-prefetch-detail]")!.checked).toBe(false);
       }
     },
@@ -150,13 +160,16 @@ describe("Options page", () => {
             mode: "official" as const,
             state: "signedIn" as const,
             generation: owner,
+            remaining: owner === "account-A" ? 1 : 2,
             accountId: owner,
           }),
       };
       const subject = dependencies({ official });
       const node = root();
       await createOptionsPage(node, subject);
-      await vi.waitFor(() => expect(node.textContent).toContain(owner));
+      await vi.waitFor(() =>
+        expect(node.textContent).toContain(owner === "account-A" ? "今日剩余 1" : "今日剩余 2"),
+      );
       node.querySelector<HTMLButtonElement>("[data-action=import-cache]")!.click();
       const input = node.querySelector<HTMLInputElement>("[data-import-input]")!;
       let finish!: (s: string) => void;
@@ -167,13 +180,39 @@ describe("Options page", () => {
       if (phase === "read") input.dispatchEvent(new Event("change"));
       owner = "account-B";
       node.querySelector<HTMLButtonElement>("#official-status")!.click();
-      await vi.waitFor(() => expect(node.textContent).toContain(owner));
+      await vi.waitFor(() =>
+        expect(node.textContent).toContain(owner === "account-A" ? "今日剩余 1" : "今日剩余 2"),
+      );
       if (phase === "picker") input.dispatchEvent(new Event("change"));
       finish("{}");
       await vi.waitFor(() => expect(node.textContent).toMatch(/导入失败|导入完成/));
       expect(subject.importCacheFile).not.toHaveBeenCalled();
     },
   );
+  it("shows the custom form only after selecting it and never shows five actions", async () => {
+    const node = root();
+    await createOptionsPage(
+      node,
+      dependencies({
+        official: {
+          origin: "https://fake.invalid",
+          account: (action) =>
+            Promise.resolve({
+              mode: "custom",
+              state: "signedOut",
+              generation: "g",
+              customSelected: action === "custom",
+            }),
+        },
+      }),
+    );
+    const form = node.querySelector("form")!.closest("section")!;
+    expect(form.hidden).toBe(true);
+    expect(node.querySelector("#official-logout:not([hidden])")).toBeNull();
+    expect(node.querySelector('a[href="https://fake.invalid/sample"]')).not.toBeNull();
+    node.querySelector<HTMLButtonElement>("#official-custom")!.click();
+    await vi.waitFor(() => expect(form.hidden).toBe(false));
+  });
   it("requests only the pinned origin on login and stops if denied", async () => {
     const account = vi.fn(() =>
       Promise.resolve({ mode: "custom" as const, state: "signedOut" as const }),

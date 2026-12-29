@@ -91,7 +91,21 @@ body {
   overflow-wrap: anywhere;
 }
 
-.popup-page button:focus-visible {
+.popup-page a,
+.popup-page__retry {
+  display: inline-block;
+  font: inherit;
+  margin-top: 0.5rem;
+  color: LinkText;
+}
+.popup-page__retry {
+  border: 0;
+  background: none;
+  text-decoration: underline;
+  cursor: pointer;
+  margin-left: 0.75rem;
+}
+.popup-page :is(button, a):focus-visible {
   outline: 3px solid #ffbf47;
   outline-offset: 2px;
 }

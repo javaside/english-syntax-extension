@@ -245,13 +245,58 @@ it("failed local logout never refreshes the surviving grant", async () => {
   await f.auth.logout();
   expect((await f.restart().status()).state).toBe("signedOut");
 });
-function accountSender(auth: OfficialAuth, action: "login" | "logout") {
+it("popup can only read a redacted status and login once; SW returns to options", async () => {
+  const f = fake(),
+    open = vi.fn(async () => {}),
+    send = accountSender(f.auth, "login", open);
+  const popup = `chrome-extension://${id}/src/popup/popup.html`;
+  const old = (await send(popup, "status")).status.generation;
+  for (const url of [popup + "#x", origin, popup + "?x"])
+    expect(await send(url, "login", old)).toMatchObject({ type: "ERROR" });
+  for (const action of ["partition", "logout", "logoutClear", "custom", "official"])
+    expect(await send(popup, action, action === "partition" ? undefined : old)).toMatchObject({
+      type: "ERROR",
+    });
+  const result = await send(popup, "login", old);
+  expect(result).toMatchObject({ status: { mode: "official", remaining: 9 } });
+  expect(JSON.stringify(result)).not.toContain(accountId);
+  expect(open).toHaveBeenCalledOnce();
+  expect(await send(popup, "login", old)).toMatchObject({ type: "ERROR" });
+  expect(f.launch).toHaveBeenCalledOnce();
+});
+it.each(["NOT_CONFIGURED", "PAUSED", "EXHAUSTED", "AVAILABLE"])(
+  "reads %s despite positive remaining",
+  async (serviceStatus) => {
+    const f = fake();
+    await f.auth.login();
+    f.http.mockResolvedValueOnce(
+      Response.json({ serviceStatus, remaining: 8, resetAt: new Date().toISOString() }),
+    );
+    expect(await f.auth.status()).toMatchObject({ serviceStatus, state: "signedIn" });
+  },
+);
+it("distinguishes unavailable quota from revoked authorization", async () => {
+  const f = fake();
+  await f.auth.login();
+  f.http.mockRejectedValueOnce(Error());
+  expect(await f.auth.status()).toMatchObject({ state: "offline", accountId });
+  f.http
+    .mockResolvedValueOnce(new Response(null, { status: 401 }))
+    .mockResolvedValueOnce(Response.json({ error: "invalid_grant" }, { status: 400 }));
+  expect(await f.auth.status()).toMatchObject({ state: "expired", accountId });
+});
+function accountSender(
+  auth: OfficialAuth,
+  action: "login" | "logout",
+  openOptionsPage = vi.fn(async () => {}),
+) {
   let listener!: Parameters<typeof chrome.runtime.onMessage.addListener>[0];
   registerServiceWorker(
     { officialAuth: auth } as ServiceWorkerDependencies,
     {
       runtime: {
         id,
+        openOptionsPage,
         onMessage: {
           addListener: (fn: typeof listener) => {
             listener = fn;

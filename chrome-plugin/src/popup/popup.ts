@@ -1,15 +1,28 @@
-import { ConfigRepository, type PublicModelProfile } from "../background/config-repository";
+import { learningStatus } from "../shared/learning-status";
+import type { OfficialStatus } from "../shared/protocol";
+import {
+  officialBuild,
+  ConfigRepository,
+  type PublicModelProfile,
+} from "../background/config-repository";
 import { isSessionComplete, type ResponseMessage, type SessionStatus } from "../shared/protocol";
 import { MESSAGE_VERSION } from "../shared/versions";
 
 export interface PopupTabContext {
   tabId: number;
   url?: string;
+  generation?: string;
+  cacheOnly?: true;
 }
 
 export type PopupCommand = "START_SESSION" | "PAUSE_SESSION" | "STOP_SESSION";
 
 export interface PopupDependencies {
+  official?: {
+    origin: string;
+    status: () => Promise<OfficialStatus>;
+    login: (generation: string) => Promise<boolean>;
+  };
   listProfiles: () => Promise<PublicModelProfile[]>;
   getActiveProfileId: () => Promise<string | undefined>;
   getActiveTab: () => Promise<{ id?: number; url?: string }>;
@@ -42,6 +55,11 @@ function isSupportedUrl(url: string | undefined): boolean {
   if (url === undefined) return false;
   try {
     const parsed = new URL(url);
+    if (
+      parsed.hostname === "chromewebstore.google.com" ||
+      (parsed.hostname === "chrome.google.com" && parsed.pathname.startsWith("/webstore"))
+    )
+      return false;
     return parsed.protocol === "https:" || parsed.protocol === "http:";
   } catch {
     return false;
@@ -82,12 +100,23 @@ export async function createPopupPage(
 
   root.append(header, primary, subline);
 
-  const [profiles, activeProfileId, activeTab, prefetchDetail] = await Promise.all([
+  primary.disabled = true;
+  primary.textContent = "正在读取状态…";
+  const official = dependencies.official;
+  const [profiles, activeProfileId, activeTab, prefetchDetail, account] = await Promise.all([
     dependencies.listProfiles(),
     dependencies.getActiveProfileId(),
     dependencies.getActiveTab(),
     dependencies.getPrefetchDetail(),
+    official?.status().catch(() => undefined),
   ]);
+  if (official && !account?.generation) {
+    primary.disabled = false;
+    primary.textContent = "重新检查";
+    subline.textContent = "暂时无法读取账号状态。若正在授权，请先完成授权。";
+    primary.onclick = () => location.reload();
+    return;
+  }
   const context: PopupTabContext | undefined =
     activeTab.id === undefined ? undefined : { tabId: activeTab.id, url: activeTab.url };
   const supported = context !== undefined && isSupportedUrl(context.url);
@@ -100,7 +129,48 @@ export async function createPopupPage(
   const prefetchSuffix = prefetchDetail ? " · 预载详解已开启" : "";
   const modelLine =
     profile === undefined ? "" : `${profile.name} · ${profile.model}${prefetchSuffix}`;
-  const cacheOnly = profile === undefined;
+  const info =
+    account && (account.mode === "official" || (!profile && !account.customSelected))
+      ? learningStatus(account)
+      : undefined;
+  const cacheOnly = info ? !info.available : profile === undefined;
+  if (context && account) context.generation = account.generation;
+  const viewingCache = () => !!account && status.state !== "stopped" && status.cacheOnly === true;
+  if (official && info) {
+    gear.setAttribute("aria-label", "打开伴读设置");
+    const link = element("a", undefined, "用量与设备");
+    link.href = official.origin + "/account";
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    root.append(link);
+    if (!info.available && !info.login) {
+      const retry = element("button", "popup-page__retry", "重新检查");
+      retry.onclick = () => location.reload();
+      root.append(retry);
+    }
+  }
+  const login = () => {
+    if (!account?.generation || !official) return;
+    primary.disabled = true;
+    subline.textContent = "请在新窗口完成授权，然后回到英文网页打开扩展。";
+    void official
+      .login(account.generation)
+      .then((ok) => {
+        if (ok) {
+          subline.textContent = "请在设置页查看服务状态。";
+          return;
+        }
+        primary.disabled = false;
+        subline.textContent = "未授权访问官方服务。";
+      })
+      .catch(() => {
+        primary.disabled = false;
+        primary.textContent = "重新检查";
+        alternative = () => location.reload();
+        subline.textContent = "授权未完成，请检查账号状态。";
+      });
+  };
+  let alternative: (() => void) | undefined;
   let command: PopupCommand = "START_SESSION";
 
   const renderStatus = (): void => {
@@ -108,6 +178,32 @@ export async function createPopupPage(
       ? "尚未配置模型，仅显示已缓存的解析；点右上角 ⚙︎ 配置。"
       : modelLine;
     secondary.remove();
+    alternative = undefined;
+    secondary.textContent = "恢复网页原文";
+    if (info && official) {
+      primary.disabled = false;
+      subline.textContent = info.message + (info.available ? prefetchSuffix : "");
+      if (info.login && status.state === "stopped") {
+        primary.textContent = info.login;
+        alternative = login;
+        if (supported && (account?.state === "expired" || account?.mode === "custom")) {
+          secondary.textContent = "查看缓存";
+          secondary.disabled = false;
+          primary.after(secondary);
+        }
+        return;
+      }
+      if (!supported) {
+        primary.textContent = info.available ? "打开示例" : "查看服务状态";
+        alternative = info.available
+          ? () => {
+              void chrome.tabs.create({ url: official.origin + "/sample" });
+            }
+          : dependencies.openOptions;
+        subline.textContent += " 当前页面不支持解析。";
+        return;
+      }
+    }
     if (cacheOnly && !supported) {
       primary.textContent = "去配置模型";
       primary.dataset.action = "open-options";
@@ -126,12 +222,13 @@ export async function createPopupPage(
       primary.textContent = "恢复网页原文";
       command = "STOP_SESSION";
     } else if (status.state === "running") {
-      primary.textContent = cacheOnly
-        ? `缓存命中 ${status.ready}/${status.discovered} 句（点击暂停）`
-        : `解析中… ${status.ready + status.failed}/${status.discovered}（点击暂停）`;
+      primary.textContent =
+        cacheOnly || viewingCache()
+          ? `缓存命中 ${status.ready}/${status.discovered} 句（点击暂停）`
+          : `解析中… ${status.ready + status.failed}/${status.discovered}（点击暂停）`;
       command = "PAUSE_SESSION";
     } else if (status.state === "paused") {
-      primary.textContent = "继续学习";
+      primary.textContent = viewingCache() || (info && cacheOnly) ? "继续查看缓存" : "继续学习";
       command = "START_SESSION";
     } else {
       primary.textContent = cacheOnly ? "查看缓存" : "开始学习";
@@ -163,7 +260,12 @@ export async function createPopupPage(
     secondary.disabled = true;
     void (async () => {
       try {
-        const next = await dependencies.sendCommand(type, context);
+        const next = await dependencies.sendCommand(
+          type,
+          account && type === "START_SESSION" && (cacheOnly || viewingCache())
+            ? { ...context, cacheOnly: true }
+            : context,
+        );
         if (next !== undefined) status = next;
         renderStatus();
       } catch {
@@ -174,10 +276,11 @@ export async function createPopupPage(
   };
 
   primary.addEventListener("click", () => {
-    runCommand(command);
+    if (alternative) alternative();
+    else runCommand(command);
   });
   secondary.addEventListener("click", () => {
-    runCommand("STOP_SESSION");
+    runCommand(alternative === login ? "START_SESSION" : "STOP_SESSION");
   });
 
   renderStatus();
@@ -201,24 +304,40 @@ export async function createPopupPage(
 
 export function runtimeDependencies(): PopupDependencies {
   const repository = new ConfigRepository();
+  const build = officialBuild(chrome.runtime.id);
+  async function account(action: "login" | "status", generation?: string) {
+    const requestId = crypto.randomUUID();
+    const reply: ResponseMessage = await chrome.runtime.sendMessage({
+      type: "OFFICIAL_ACCOUNT",
+      version: MESSAGE_VERSION,
+      requestId,
+      action,
+      ...(generation ? { generation } : {}),
+    });
+    if (
+      reply.type !== "OFFICIAL_STATUS" ||
+      reply.requestId !== requestId ||
+      !reply.status.generation
+    )
+      throw Error();
+    return reply.status;
+  }
   return {
+    official: build
+      ? {
+          origin: build.origin,
+          status: () => account("status"),
+          login: async (generation) => {
+            if (!(await chrome.permissions.request({ origins: [build.origin + "/*"] })))
+              return false;
+            await account("login", generation);
+            return true;
+          },
+        }
+      : undefined,
     listProfiles: async () =>
-      (await repository.serviceMode()) === "official"
-        ? [
-            {
-              id: "official",
-              name: "官方服务",
-              model: "共享积分",
-              baseUrl: "",
-              timeoutMs: 60000,
-              jsonSchemaSupport: "unknown",
-            },
-          ]
-        : repository.listPublicProfiles(),
-    getActiveProfileId: async () =>
-      (await repository.serviceMode()) === "official"
-        ? "official"
-        : repository.getActiveProfileId(),
+      (await repository.serviceMode()) === "official" ? [] : repository.listPublicProfiles(),
+    getActiveProfileId: () => repository.getActiveProfileId(),
     getActiveTab: async () => {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
       return { id: tab?.id, url: tab?.url };
@@ -234,7 +353,15 @@ export function runtimeDependencies(): PopupDependencies {
       return response.type === "SESSION_STATUS" ? response.status : EMPTY_STATUS;
     },
     sendCommand: async (type, context) => {
+      if (build && type === "START_SESSION") {
+        const [current] = await chrome.tabs.query({ active: true, currentWindow: true });
+        if (current?.id !== context.tabId || current.url !== context.url || current.pendingUrl)
+          throw Error();
+      }
       const response: ResponseMessage = await chrome.runtime.sendMessage({
+        ...(type === "START_SESSION" && context.generation
+          ? { generation: context.generation, ...(context.cacheOnly ? { cacheOnly: true } : {}) }
+          : {}),
         version: MESSAGE_VERSION,
         requestId: `popup:${type}:${crypto.randomUUID()}`,
         type,
