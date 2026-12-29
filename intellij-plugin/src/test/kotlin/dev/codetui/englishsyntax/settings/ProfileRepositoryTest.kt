@@ -45,6 +45,32 @@ class ProfileRepositoryTest {
     override fun release(profileId: String) {}
   }
 
+  @Test fun customProbeDoesNotOccupyEdt() = runBlocking {
+    val repo = repository()
+    repo.save(profile(), "key")
+    val observed = kotlinx.coroutines.CompletableDeferred<Boolean>()
+    val settings = EnglishSyntaxConfigurable(repo, ProfileState(), connectionProbe = {
+      observed.complete(javax.swing.SwingUtilities.isEventDispatchThread())
+      EnglishSyntaxConfigurable.ConnectionProbeResult(true, "ok")
+    }, profileRefresh = {}, background = { task -> java.util.concurrent.ForkJoinPool.commonPool().execute(task) }, pauseControl = noopPauseControl)
+    javax.swing.SwingUtilities.invokeAndWait { settings.runConnectionAction() }
+    assertFalse(kotlinx.coroutines.withTimeout(3000) { observed.await() })
+  }
+
+  @Test fun officialApplyNeverOverwritesHiddenCustomProfile() = runBlocking {
+    val vault = FakeCredentialStore()
+    val state = ProfileState()
+    val repo = repository(vault, state)
+    repo.save(profile(), "keep")
+    vault.put("service", CredentialStore.OFFICIAL_MODE, "official")
+    val settings = EnglishSyntaxConfigurable(repo, state, profileRefresh = {}, background = immediateBackground, pauseControl = noopPauseControl)
+    settings.form.apiKey = ""
+    settings.form.cacheLimitMb = 60
+    settings.applyForm()
+    assertEquals(60, state.state.cacheLimitMb)
+    assertEquals("keep", repo.apiKey("profile-1"))
+  }
+
   private fun profile(
     baseUrl: String = "https://api.example.com/v1/",
     headers: Map<String, String> = emptyMap(),

@@ -83,10 +83,63 @@ class OfficialAuthTest {
   private val exchanging = CompletableDeferred<Unit>()
   private val opened = CompletableDeferred<URI>()
   private var challenge = ""
+  private var status = "AVAILABLE"
+  private var denied = false
+
+  @Test fun recheckCannotTurnCacheOnlyGestureIntoPaidScan() = runBlocking {
+    login()
+    status = "PAUSED"
+    auth.serviceView(false)
+    val gen = auth.generation
+    var resets = 0
+    auth.onInvalidate = { resets++ }
+    status = "AVAILABLE"
+    assertEquals(ServiceAction.SAMPLE, auth.serviceView(false).primary)
+    assertEquals(1, resets)
+    assertFails { auth.learningAccess(null, gen) }
+    assertEquals("access0", auth.learningAccess(null, auth.generation))
+  }
+
+  @Test fun firstLearningUsesOneActionWithoutRevealingIdentity() = runBlocking {
+    val first = auth.serviceView(false)
+    assertEquals(ServiceAction.LOGIN, first.primary)
+    assertFalse(first.custom || first.account)
+    assertTrue(auth.serviceView(true).custom)
+    login()
+    assertTrue(auth.official())
+    for ((code, reason) in mapOf("AVAILABLE" to "可用", "NOT_CONFIGURED" to "未开通", "PAUSED" to "暂停", "EXHAUSTED" to "额度不足")) {
+      status = code
+      val view = auth.serviceView(true)
+      assertEquals(if (code == "AVAILABLE") ServiceAction.SAMPLE else ServiceAction.RECHECK, view.primary)
+      assertFalse(view.custom || view.toString().contains(id))
+      assertContains(view.message, reason)
+      assertContains(view.message, "12 积分")
+      assertContains(view.message, "重置")
+      if (code != "AVAILABLE") assertFails { auth.learningAccess(null, auth.generation) }
+    }
+    offline = true
+    assertContains(auth.serviceView(false).message, "离线")
+    assertEquals(id, auth.accountId())
+    offline = false
+    denied = true
+    val expired = auth.serviceView(false)
+    assertEquals(ServiceAction.REAUTHORIZE, expired.primary)
+    assertContains(expired.message, "失效")
+    assertEquals(id, auth.partition(auth.generation))
+    auth.select(false)
+    assertTrue(auth.serviceView(false).custom)
+    assertEquals(1, refreshCalls)
+  }
   private val auth = OfficialAuth(store, "https://test.invalid", { url -> opened.complete(url) }) { path, form, bearer ->
     when (path) {
       "/api/v1/me" -> { check(bearer == "access0"); """{"accountId":"$id"}""" }
-      "/api/v1/quota" -> { check(bearer == "access0"); """{"remaining":12,"resetAt":"2030-01-01T00:00:00Z"}""" }
+      "/api/v1/quota" -> {
+        check(!javax.swing.SwingUtilities.isEventDispatchThread())
+        check(bearer == "access$refreshCalls")
+        if (offline) throw java.io.IOException("access0")
+        if (denied) throw GrantRejected()
+        """{"remaining":12,"resetAt":"2030-01-01T00:00:00Z","serviceStatus":"$status"}"""
+      }
       "/oauth2/revoke" -> {
         check(form["client_id"] == "idea")
         revoked = form.getValue("token")
@@ -196,6 +249,18 @@ class OfficialAuthTest {
     assertFails { auth.access() }
     assertEquals(0, refreshCalls)
     assertNull(auth.accountId())
+  }
+
+  @Test fun defaultBuildOffersCustomWithoutShowingLoginOrOverridingOfficialChoice() = runBlocking {
+    val first = repo.serviceView()
+    assertFalse(first.custom)
+    assertEquals(ServiceAction.CUSTOM, first.primary)
+    login()
+    assertFalse(repo.serviceView().custom)
+    assertTrue(repo.officialSelected())
+    repo.selectCustom()
+    assertTrue(repo.serviceView().custom)
+    assertFalse(repo.officialSelected())
   }
 
   @Test fun disabledBuildStillKnowsOfficialSelection() = runBlocking {

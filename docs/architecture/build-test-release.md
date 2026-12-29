@@ -52,7 +52,7 @@ SYNTAX_DRILL_TARGET=development-desktop bash deploy/restore-check.sh
 
 `OfficialSessionTest` 使用临时 SQLite、回环 HTTP 假网关和 `official-ai-v1.json` IDEA 向量，覆盖任务、换代与缓存。Gradle 2025.1 基线门禁不等于 2025.1 或 2026 GUI 沙箱验收。
 
-IDEA `OfficialAuthTest` 使用真实 IPv4 回环套接字、注入的浏览器和假授权传输，不访问官网或真实 PasswordSafe。`SecretIsolationTest` 同时拒绝页面夹带 OAuth 字段。`OFFICIAL_ORIGIN` 保持 null，授权单测不代表真实浏览器、系统密码库或供应商联调已验收。
+IDEA `OfficialAuthTest` 使用真实 IPv4 回环套接字、注入的浏览器和假授权传输，不访问官网或真实 PasswordSafe。首学状态测试覆盖四态额度、断网、失效与只读恢复；`OfficialSessionTest` 拦截未配置手势和已切换目标；`ProfileRepositoryTest` 检查隐藏表单与后台连接探测。`bash deploy/local-clients.sh` 只打包 HEAD，须在提交后验证本机源及授权回调。`SecretIsolationTest` 同时拒绝页面夹带 OAuth 字段。`OFFICIAL_ORIGIN` 保持 null，授权单测不代表真实浏览器、系统密码库或供应商联调已验收。
 
 `official.spec.ts` 单独构建匹配临时扩展 ID 的假源，在真实 Chromium SW 内替换身份回调和 fetch 目的地，访问回环 `fake-official-server.ts`，按路径、令牌和流模式断言，并开两个设置页验证退出、清缓存选择复位及换号同步。`SYNTAX_OFFLINE_E2E=1` 仅供离线测试跳过 Vite 插件远程 manifest schema 下载，发布构建不得设置。
 

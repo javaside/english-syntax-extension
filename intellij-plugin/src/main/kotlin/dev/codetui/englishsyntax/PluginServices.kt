@@ -72,7 +72,7 @@ internal class ServiceRoutes(
   private val custom: OpenAiCompatibleClient,
   private val gatewayFactory: (Long, () -> Boolean) -> OfficialClient = { generation, current ->
     val owner = checkNotNull(auth)
-    OfficialClient(owner.origin, { owner.access(it, generation) }, current)
+    OfficialClient(owner.origin, { owner.learningAccess(it, generation) }, current)
   },
 ) {
   private val scheduler = RequestScheduler(concurrency = 4)
@@ -94,7 +94,8 @@ internal class ServiceRoutes(
     val gateway = snapshot.cache.officialAccount?.let { gatewayFactory(snapshot.generation, snapshot::current) }
     val port = AnalysisService(custom, snapshot.cache, scheduler, official = gateway, current = snapshot::current,
       commit = { snapshot.commit(it) })
-    return dev.codetui.englishsyntax.session.PreviewSessionManager.Binding(port, gateway != null, snapshot::current)
+    return dev.codetui.englishsyntax.session.PreviewSessionManager.Binding(port, gateway != null, snapshot::current,
+      emptyCustomCache = gateway == null && snapshot.cache.stats().entries == 0)
   }
 }
 

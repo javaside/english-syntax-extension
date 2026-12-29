@@ -84,7 +84,11 @@ class OfficialClient internal constructor(
     repeat(2) {
       guard()
       val token = try { access(rejected) } catch (e: CancellationException) { throw e }
-        catch (_: Exception) { throw failure(401) }
+        catch (e: dev.codetui.englishsyntax.settings.CacheOnly) {
+          throw ExtensionFailure(ErrorCode.CONFIG_MISSING, e.reason, false)
+        }
+        catch (_: dev.codetui.englishsyntax.settings.GrantRejected) { throw failure(401) }
+        catch (_: Exception) { throw ExtensionFailure(ErrorCode.NETWORK_ERROR, "官方服务连接失败，请检查网络和学习服务设置", false) }
       guard()
       try {
         val request = HttpRequest.newBuilder(URI("$origin/api/v1/ai/${job.task}"))
@@ -169,6 +173,9 @@ class OfficialClient internal constructor(
     }
     check(!sse)
     val result = Json.parseToJsonElement(decode()).jsonObject
+    if (status == 503 && result["code"] == JsonPrimitive("AI_PAUSED") && result["dispatched"] == JsonPrimitive(false)) {
+      throw ExtensionFailure(ErrorCode.CONFIG_MISSING, "官方服务未开通或已暂停，请在学习服务设置中查看状态", false)
+    }
     if (status == 401 && mayRefresh && result["dispatched"] == JsonPrimitive(false)) return null
     if (status != 200 || "text" !in result || "status" in result) throw failure(status, result["code"]?.jsonPrimitive?.content)
     return OfficialResult(result.id(), result.string("text").also { check(it.isNotEmpty()) })

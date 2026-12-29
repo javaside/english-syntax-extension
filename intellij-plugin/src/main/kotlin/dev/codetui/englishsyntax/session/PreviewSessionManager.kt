@@ -19,7 +19,12 @@ class PreviewSessionManager(
   private val ttsRepository: dev.codetui.englishsyntax.settings.TtsSourceRepository? = null,
   private val binding: (suspend () -> Binding)? = null,
 ) {
-  class Binding(val port: AnalysisServicePort, val official: Boolean, val current: () -> Boolean)
+  class Binding(val port: AnalysisServicePort, val official: Boolean, val current: () -> Boolean,
+                val emptyCustomCache: Boolean) {
+    constructor(port: AnalysisServicePort, official: Boolean, current: () -> Boolean) : this(port, official, current, false)
+  }
+
+  internal fun needsSetup(route: Binding?) = route?.emptyCustomCache == true && profileProvider() == null
   private val resets = mutableMapOf<String, () -> Unit>()
   private val ports = mutableMapOf<String, AnalysisServicePort>()
   @Volatile private var epoch = 0L

@@ -11,6 +11,20 @@ class ProfileRepository(
 
   internal suspend fun officialSelected() = credentials.get("service", CredentialStore.OFFICIAL_MODE) == "official"
 
+  internal suspend fun serviceView(): ServiceView {
+    val hasProfile = list().isNotEmpty()
+    officialAuth?.let { return it.serviceView(hasProfile) }
+    val mode = credentials.get("service", CredentialStore.OFFICIAL_MODE)
+    val custom = mode != "official" && (mode == "custom" || hasProfile)
+    return ServiceView(ServiceAction.CUSTOM,
+      if (custom) "此版本使用自配模型。" else "此版本不提供官方服务，请选择自配模型。", false, custom)
+  }
+
+  internal suspend fun selectCustom() {
+    val auth = officialAuth
+    if (auth == null) credentials.put("service", CredentialStore.OFFICIAL_MODE, "custom") else auth.select(false)
+  }
+
   fun list(): List<ModelProfile> = profileState.state.profiles.map(::fromStored)
 
   suspend fun save(

@@ -220,7 +220,7 @@ class EnglishSyntaxConfigurable(
     var ttsApiKey: String = "",
   )
 
-  val form = Form()
+  val form = Form(cacheLimitMb = profileState.state.cacheLimitMb, streamRendering = profileState.state.streamRendering)
   var actionStatus: String = ""
     private set
   var cacheStatus: String = ""
@@ -236,7 +236,9 @@ class EnglishSyntaxConfigurable(
 
   private fun setStatus(text: String) {
     actionStatus = text
-    statusLabel?.text = text
+    val label = statusLabel ?: return
+    if (javax.swing.SwingUtilities.isEventDispatchThread()) label.text = text
+    else javax.swing.SwingUtilities.invokeLater { if (label === statusLabel && actionStatus == text) label.text = text }
   }
 
   private fun setCacheStatus(text: String) {
@@ -244,8 +246,18 @@ class EnglishSyntaxConfigurable(
     cacheStatusLabel?.text = text
   }
 
+  private var customVisible = repository.officialAuth == null
+  // Apply must complete before Settings closes. Pump modal events while IO unlocks the vault.
+  private fun <T> settingsIo(work: suspend () -> T): T {
+    fun run() = runBlocking(kotlinx.coroutines.Dispatchers.IO) { work() }
+    if (statusLabel == null || !javax.swing.SwingUtilities.isEventDispatchThread()) return run()
+    return com.intellij.openapi.progress.ProgressManager.getInstance().runProcessWithProgressSynchronously(
+      com.intellij.openapi.util.ThrowableComputable<T, Exception> { run() }, "更新句法学习设置", false, null as Project?)
+  }
+
   init {
-    resetForm()
+    // No vault access while constructing the configurable on the EDT.
+    if (!javax.swing.SwingUtilities.isEventDispatchThread()) resetForm()
   }
 
   private var loginJob: kotlinx.coroutines.Job? = null
@@ -258,64 +270,107 @@ class EnglishSyntaxConfigurable(
   }
 
   override fun createPanel() = panel {
-    refreshCacheStatus()
-    repository.officialAuth?.let { auth ->
-      group("学习服务（立即生效）") {
-        row { label("授权范围：学习、读取本人额度。登录不会自动扫描。") }
-        row { label("分析文本及必要上下文将发送至官方及授权页列明的供应商。") }
-        row { label("每日积分与 Chrome 共享；退出默认保留本机缓存，不自动切换服务。") }
-        val status = javax.swing.JLabel("正在读取服务状态…")
-        row { cell(status) }
-        fun perform(login: Boolean = false, action: suspend () -> Unit) {
-          val revision = ++statusRevision
-          loginJob?.cancel()
-          val job = kotlinx.coroutines.Job()
-          loginJob = if (login) job else null
-          status.text = if (login) "请在系统浏览器中授权…" else "正在更新…"
-          background.dispatch {
-            var generation = auth.generation
-            val message = try {
-              runBlocking(job) {
-                try { action() } finally { generation = auth.generation }
-                if (!auth.official()) return@runBlocking "自行配置模型"
-                val account = auth.accountId() ?: return@runBlocking "官方服务：未登录"
-                val quota = runCatching { auth.quota() }.getOrNull()
-                  ?: return@runBlocking "账号 $account：无法读取额度，请检查网络或重新登录"
-                val reset = quota.resetAt.atZone(java.time.ZoneId.systemDefault()).toLocalDateTime()
-                "账号 $account · 今日剩余 ${quota.remaining} 积分 · 本地时间 $reset 重置"
-              }
-            } catch (_: RemoteRevokeError) {
-              "本地已退出，远程撤权失败，请前往官网账号页撤销此设备。"
+    customVisible = false
+    val auth = repository.officialAuth
+    val status = javax.swing.JLabel("正在读取学习服务…")
+    var showCustom: (Boolean) -> Unit = {}
+    var cacheReady: (Boolean) -> Unit = {}
+    var loaded = false
+    var view: ServiceView? = null
+    var displayedGeneration = auth?.generation
+    val primary = javax.swing.JButton().apply { isVisible = false }
+    var renderLinks: (ServiceView?) -> Unit = {}
+    fun perform(login: Boolean = false, action: suspend () -> Unit = {}) {
+      val revision = ++statusRevision
+      val expected = displayedGeneration
+      val job = kotlinx.coroutines.Job()
+      loginJob = if (login) job else null
+      status.text = if (login) "请在系统浏览器中授权…" else "正在读取学习服务…"
+      primary.isVisible = false
+      renderLinks(null)
+      showCustom(false)
+      cacheReady(false)
+      val needsLoad = !loaded
+      background.dispatch {
+        var generation = expected
+        var warning = ""
+        var stats = "暂无缓存信息"
+        var snapshot: Form? = null
+        val next = try {
+          runBlocking(job) {
+            try {
+              if (expected == auth?.generation) action()
+            } catch (e: RemoteRevokeError) {
+              warning = e.message.orEmpty()
             } catch (_: Exception) {
-              "操作失败，请检查回环端口、网络和密码保险箱后重试。退出失败请在官网撤销此设备。"
-            } finally { job.complete() }
-            javax.swing.SwingUtilities.invokeLater {
-              if (revision == statusRevision && generation == auth.generation) {
-                status.text = message
-                refreshCacheStatus()
-              }
+              warning = "操作未完成，请检查网络、回环端口和密码保险箱。退出失败请在账号页撤权。"
             }
+            generation = auth?.generation
+            val state = repository.serviceView()
+            generation = state.revision ?: generation
+            if (state.custom && needsLoad) snapshot = readForm()
+            stats = runCatching { cacheOperations.stats().let { "${it.entries} entries, ${formatBytes(it.estimatedBytes)}" } }.getOrDefault(stats)
+            state
           }
+        } catch (_: Exception) {
+          ServiceView(ServiceAction.RECHECK, "无法读取服务，请检查密码保险箱后重试。", false)
+        } finally { job.complete() }
+        javax.swing.SwingUtilities.invokeLater {
+          if (revision != statusRevision) return@invokeLater
+          displayedGeneration = auth?.generation
+          if (generation != displayedGeneration) return@invokeLater perform()
+          showCustom(next.custom)
+          snapshot?.let { installForm(it); this@EnglishSyntaxConfigurable.reset(); loaded = true }
+          view = next
+          status.text = next.message
+          setStatus(warning)
+          setCacheStatus(stats)
+          cacheReady(true)
+          primary.text = next.primary.label
+          primary.isVisible = !next.custom || auth != null
+          renderLinks(next)
         }
-        row {
-          button("登录免费使用") { perform(login = true) { auth.login() } }
-          button("使用官方服务") { perform { auth.select(true) } }
-          button("自行配置模型") { perform { auth.select(false) } }
-          button("退出官方账号") { perform { auth.logout() } }
-        }
-        row {
-          button("退出并清除此账号本机缓存") {
-            val generation = auth.generation
-            if (clearConfirmation.confirm()) perform {
-              auth.logout(generation) { service<AnalysisServiceService>().partitions.open(it).clear() }
-            }
-          }
-          label("官方模式仅支持本地朗读，不使用云端语音。")
-        }
-        perform {}
       }
     }
-    group(EnglishSyntaxBundle.message("settings.profile.group")) {
+    fun browse(path: String) { auth?.let { com.intellij.ide.BrowserUtil.browse(it.origin + path) } }
+    primary.addActionListener {
+      when (view?.primary) {
+        ServiceAction.LOGIN, ServiceAction.REAUTHORIZE -> perform(login = true) { auth!!.login() }
+        ServiceAction.SAMPLE -> browse("/sample")
+        ServiceAction.OFFICIAL -> perform { auth!!.select(true) }
+        ServiceAction.CUSTOM -> perform { repository.selectCustom() }
+        else -> perform()
+      }
+    }
+    group("账号与学习服务（立即生效）") {
+      row { cell(status) }
+      if (auth != null) {
+        row { label("登录授权学习与查询额度，不自动扫描。解析时文本及必要上下文发往官方及授权页所列供应商。") }
+        row { label("每日积分与 Chrome 共享；官方仅本地朗读。退出保留缓存，清除请在退出前单独操作。") }
+      }
+      row { cell(primary) }
+      val hint = javax.swing.JLabel()
+      row { cell(hint) }
+      if (auth != null) {
+        val account = row {
+          link("账号与用量") { browse("/account") }
+          link("退出账号") { perform { auth.logout(displayedGeneration) } }
+        }.visible(false)
+        val custom = row { link("自行配置模型") { perform { auth.select(false) } } }.visible(false)
+        renderLinks = { state ->
+          account.visible(state?.account == true)
+          custom.visible(state?.custom == false)
+          hint.text = when {
+            state == null -> ""
+            state.primary == ServiceAction.SAMPLE -> "复制示例到 .md，打开预览，悬停英文段按 Alt+T；整篇用 工具 → 句法学习 → 开始句法学习。"
+            state.account && !state.custom -> "仍可在 Markdown 预览中按 Alt+T 查看本机已缓存的段落。"
+            state.custom -> "继续使用原模型，或切换到官方服务。"
+            else -> "授权后返回 Markdown 预览，悬停英文段按 Alt+T。"
+          }
+        }
+      }
+    }
+    val profiles = group(EnglishSyntaxBundle.message("settings.profile.group")) {
       row(EnglishSyntaxBundle.message("settings.profile.active")) {
         button(EnglishSyntaxBundle.message("settings.profile.new")) { newProfile() }
       }
@@ -351,7 +406,7 @@ class EnglishSyntaxConfigurable(
         button(EnglishSyntaxBundle.message("settings.profile.activate")) { activateForm() }
       }
     }
-    group(EnglishSyntaxBundle.message("settings.behavior.group")) {
+    val behavior = group(EnglishSyntaxBundle.message("settings.behavior.group")) {
       row(EnglishSyntaxBundle.message("settings.cache.limit")) {
         intTextField(10..200).bindIntText(form::cacheLimitMb).align(AlignX.FILL)
       }
@@ -366,7 +421,7 @@ class EnglishSyntaxConfigurable(
         checkBox(EnglishSyntaxBundle.message("settings.streamRendering")).bindSelected(form::streamRendering)
       }
     }
-    group(EnglishSyntaxBundle.message("settings.tts.group")) {
+    val speech = group(EnglishSyntaxBundle.message("settings.tts.group")) {
       row {
         checkBox(EnglishSyntaxBundle.message("settings.tts.enabled")).bindSelected(form::ttsEnabled)
       }
@@ -394,6 +449,13 @@ class EnglishSyntaxConfigurable(
       statusLabel = javax.swing.JLabel("") as javax.swing.JLabel?
       cell(statusLabel!!)
     }
+    cacheReady = { behavior.enabled(it) }
+    showCustom = { visible ->
+      customVisible = visible
+      profiles.visible(visible)
+      speech.visible(visible)
+    }
+    perform()
   }
 
   /** profile 列表变化后重建面板（BoundConfigurable 支持 revalidate）。 */
@@ -434,7 +496,7 @@ class EnglishSyntaxConfigurable(
   }
 
   fun refreshCacheStatus(): Boolean = try {
-    val stats = runBlocking { cacheOperations.stats() }
+    val stats = settingsIo { cacheOperations.stats() }
     setCacheStatus("${stats.entries} entries, ${formatBytes(stats.estimatedBytes)}")
     true
   } catch (error: Exception) {
@@ -447,7 +509,7 @@ class EnglishSyntaxConfigurable(
     val generation = repository.officialAuth?.generation ?: 0L
     if (!clearConfirmation.confirm()) return false
     return try {
-      val before = runBlocking {
+      val before = settingsIo {
         if (cacheOperations is ServiceCacheOperations) {
           val route = service<AnalysisServiceService>().routes.capture(generation)
           route.commit {
@@ -538,7 +600,7 @@ class EnglishSyntaxConfigurable(
   }
 
   fun deleteForm(): Boolean = try {
-    runBlocking { repository.delete(form.id) }
+    settingsIo { repository.delete(form.id) }
     // F6：profile 删除时清掉暂停表条目（纯内存操作）——死 key 不得让同 id 重建的新
     // profile 继承旧暂停。
     pauseControl.release(form.id)
@@ -564,7 +626,10 @@ class EnglishSyntaxConfigurable(
     baseline = form.copy()
   }
 
-  fun resetForm() = runBlocking {
+  fun resetForm() = installForm(runBlocking(kotlinx.coroutines.Dispatchers.IO) { readForm() })
+
+  private suspend fun readForm(): Form {
+    val form = Form()
     val profile = repository.active() ?: repository.list().firstOrNull()
     if (profile == null) {
       form.id = "default"
@@ -588,13 +653,31 @@ class EnglishSyntaxConfigurable(
     form.cacheLimitMb = profileState.state.cacheLimitMb
     form.streamRendering = profileState.state.streamRendering
     // 生产 service() 恒可用;runCatching 只为无平台的单测环境兜底(回落表单默认)。
-    val tts = runCatching { runBlocking { tts().load() } }.getOrNull()
+    val tts = runCatching { tts() }.getOrNull()?.load()
     form.ttsEnabled = tts?.enabled ?: false
     form.ttsBaseUrl = tts?.baseUrl ?: form.ttsBaseUrl
     form.ttsModel = tts?.model ?: form.ttsModel
     form.ttsVoice = tts?.voice ?: form.ttsVoice
     // IDEA 沿用 profile 的密钥回显现状(Chrome 端不回显是它自己的取舍)。
     form.ttsApiKey = tts?.apiKey ?: ""
+    return form
+  }
+
+  private fun installForm(snapshot: Form) {
+    form.id = snapshot.id
+    form.name = snapshot.name
+    form.baseUrl = snapshot.baseUrl
+    form.model = snapshot.model
+    form.headers = snapshot.headers
+    form.timeoutMs = snapshot.timeoutMs
+    form.apiKey = snapshot.apiKey
+    form.ttsEnabled = snapshot.ttsEnabled
+    form.ttsBaseUrl = snapshot.ttsBaseUrl
+    form.ttsApiKey = snapshot.ttsApiKey
+    form.ttsModel = snapshot.ttsModel
+    form.ttsVoice = snapshot.ttsVoice
+    form.cacheLimitMb = snapshot.cacheLimitMb
+    form.streamRendering = snapshot.streamRendering
     baseline = form.copy()
     actionStatus = ""
   }
@@ -620,16 +703,15 @@ class EnglishSyntaxConfigurable(
   override fun isModified(): Boolean = super.isModified() || isFormModified()
 
   fun applyForm(): Unit {
-    runBlocking {
-      // tts 先独立保存:绝不与 profile 校验互相连坐(真机根因),且与
-      // 「Save speech source」按钮共用同一实现。
+    if (!customVisible || settingsIo { repository.officialSelected() }) {
+      profileState.state.cacheLimitMb = form.cacheLimitMb
+      profileState.state.streamRendering = form.streamRendering
+      baseline = form.copy()
+      return
+    }
+    settingsIo {
+      // tts 独立保存，不与 profile 校验互相连坐。
       runCatching { persistTtsSource() }.onFailure { setStatus("Speech source not saved: ${it.message}") }
-      if (form.model.isBlank() && form.baseUrl.isBlank() && repository.officialSelected()) {
-        profileState.state.cacheLimitMb = form.cacheLimitMb
-        profileState.state.streamRendering = form.streamRendering
-        baseline = form.copy()
-        return@runBlocking
-      }
       val headers = parseHeaders(form.headers)
       val current = repository.list().firstOrNull { it.id == form.id }
       repository.save(
@@ -674,7 +756,7 @@ class EnglishSyntaxConfigurable(
    * 与 applyForm 共用同一持久化实现,两条路写入完全一致。
    */
   fun saveTtsSourceOnly(): Boolean = try {
-    runBlocking { persistTtsSource() }
+    settingsIo { persistTtsSource() }
     setStatus("Speech source saved: ${form.ttsModel}")
     true
   } catch (error: Exception) {
@@ -697,7 +779,7 @@ class EnglishSyntaxConfigurable(
   }
 
   fun runTtsTestAction(): Boolean {
-    if (runBlocking { repository.officialSelected() }) {
+    if (settingsIo { repository.officialSelected() }) {
       setStatus("官方模式仅支持本地朗读")
       return false
     }
@@ -745,7 +827,26 @@ class EnglishSyntaxConfigurable(
       setStatus("Test connection failed: profile not found")
       return false
     }
-    val result = runBlocking { connectionProbe.probe(profile) }
+    if (javax.swing.SwingUtilities.isEventDispatchThread()) {
+      val revision = statusRevision
+      val auth = repository.officialAuth
+      val generation = auth?.generation
+      setStatus("正在测试连接…")
+      background.dispatch {
+        val result = runBlocking {
+          if (repository.officialSelected() || generation != auth?.generation) return@runBlocking null
+          connectionProbe.probe(profile)
+        }
+        javax.swing.SwingUtilities.invokeLater {
+          if (result != null && revision == statusRevision && generation == auth?.generation) finishProbe(profile, result)
+        }
+      }
+      return true
+    }
+    return finishProbe(profile, runBlocking { connectionProbe.probe(profile) })
+  }
+
+  private fun finishProbe(profile: ModelProfile, result: ConnectionProbeResult): Boolean {
     val text = if (result.success) "Test connection: ${result.message}" else "Test connection failed: ${result.message}"
     setStatus(text)
     if (result.success) {

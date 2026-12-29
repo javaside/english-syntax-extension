@@ -159,6 +159,14 @@ describe("PreviewRenderer", () => {
     expect(document.querySelectorAll(".english-syntax-component")).toHaveLength(2);
   });
 
+  it.each(["官方服务尚未开通", "官方服务已暂停", "今日额度不足"])("shows only allowlisted official reason: %s", (reason) => {
+    const { renderer } = setup();
+    renderer.renderCoreError("s1", "b1", "CONFIG_MISSING", reason, []);
+    expect(document.querySelector(".english-syntax-error")?.textContent).toContain(reason);
+    renderer.renderCoreError("s1", "b1", "CONFIG_MISSING", reason + " secret", []);
+    expect(document.querySelector(".english-syntax-error")?.textContent).not.toContain("secret");
+  });
+
   it("shows failure with original text and retry, and retry is restored on second error", () => {
     const { renderer, element, detailRequests } = setup();
     const tokens = [

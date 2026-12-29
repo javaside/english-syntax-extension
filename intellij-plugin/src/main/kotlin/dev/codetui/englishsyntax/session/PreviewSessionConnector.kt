@@ -33,8 +33,8 @@ object PreviewSessionConnector {
    * 顺序不可拆——会话初始为 STOPPED，先于 start 到达的 VISIBLE_BLOCKS 会被丢弃。
    */
   fun start(panel: EnglishSyntaxPreviewPanel, manager: PreviewSessionManager,
-            failed: () -> Unit = {}, started: () -> Unit = {}) {
-    connect(panel, manager, failed) { session ->
+            failed: () -> Unit = {}, targetCurrent: () -> Boolean = { true }, started: () -> Unit = {}) {
+    connect(panel, manager, failed, targetCurrent) { session ->
       panel.autoScan = true
       manager.setActive(panel.previewId)
       session.start()
@@ -49,18 +49,22 @@ object PreviewSessionConnector {
    * **不碰 [EnglishSyntaxPreviewPanel.autoScan]**——保持手动模式，除非已有整篇会话把它置过 true。
    * 会话是否已启动也不用管：[PreviewSession.parseExplicitBlock] 会在 STOPPED 时轻量启动。
    */
-  fun parseHovered(panel: EnglishSyntaxPreviewPanel, manager: PreviewSessionManager, failed: () -> Unit = {}) {
-    connect(panel, manager, failed) {
+  fun parseHovered(panel: EnglishSyntaxPreviewPanel, manager: PreviewSessionManager,
+                   targetCurrent: () -> Boolean = { true }, failed: () -> Unit = {}) {
+    connect(panel, manager, failed, targetCurrent) {
       panel.requestParseHoveredBlock()
       LOGGER.info("parseHovered: requested for previewId=${panel.previewId}")
     }
   }
 
   fun connect(panel: EnglishSyntaxPreviewPanel, manager: PreviewSessionManager,
-              failed: () -> Unit = {}, connected: (PreviewSession) -> Unit = {}) {
+              failed: () -> Unit = {}, targetCurrent: (() -> Boolean)? = null, connected: (PreviewSession) -> Unit = {}) {
+    val generation = panel.generation
+    fun current() = !panel.isDisposed() && panel.generation == generation && targetCurrent?.invoke() != false
     manager.withBinding({ route ->
-      if (!panel.isDisposed()) connected(wire(panel, manager, route))
-    }, { if (!panel.isDisposed()) failed() })
+      if (!current()) return@withBinding
+      if (targetCurrent != null && manager.needsSetup(route)) failed() else connected(wire(panel, manager, route))
+    }, { if (current()) failed() })
   }
 
   private fun wire(panel: EnglishSyntaxPreviewPanel, manager: PreviewSessionManager,

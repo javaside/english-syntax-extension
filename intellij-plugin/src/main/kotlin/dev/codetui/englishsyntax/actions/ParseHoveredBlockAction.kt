@@ -53,8 +53,10 @@ class ParseHoveredBlockAction(
       ActionNotifier.warn(project, "句法学习服务不可用：请检查设置页配置")
       return
     }
-    PreviewSessionConnector.parseHovered(panel, manager) {
-      ActionNotifier.warn(project, "学习服务不可用，请检查服务选择或重新登录官方账号")
+    PreviewSessionConnector.parseHovered(panel, manager, targetCurrent = {
+      !project.isDisposed && EnglishSyntaxPreviewPanel.findWrappedPanel(project) === panel
+    }) {
+      ActionNotifier.setup(project)
     }
   }
 

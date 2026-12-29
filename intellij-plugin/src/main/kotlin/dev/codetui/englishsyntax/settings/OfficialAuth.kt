@@ -20,7 +20,20 @@ import java.util.UUID
 // Release gate, never a profile or user preference.
 internal val OFFICIAL_ORIGIN: String? = null
 internal class RemoteRevokeError : Exception("本地已退出，请在官网账号页撤销此设备授权")
-internal data class OfficialQuota(val remaining: Long, val resetAt: Instant)
+internal class GrantRejected : Exception("授权已失效")
+internal enum class Availability(val reason: String) {
+  AVAILABLE("官方服务可用"), NOT_CONFIGURED("官方服务尚未开通"), PAUSED("官方服务已暂停"), EXHAUSTED("今日额度不足")
+}
+internal data class OfficialQuota(val remaining: Long, val resetAt: Instant, val status: Availability)
+internal enum class ServiceAction(val label: String) {
+  LOGIN("登录免费使用"), REAUTHORIZE("重新授权"), SAMPLE("打开英文示例"), RECHECK("重新检查"),
+  OFFICIAL("切换到官方服务"), CUSTOM("切换到自配模型")
+}
+internal data class ServiceView(
+  val primary: ServiceAction, val message: String, val account: Boolean,
+  val custom: Boolean = false, val cacheReason: String? = null, val revision: Long? = null,
+)
+internal class CacheOnly(val reason: String) : Exception()
 
 private fun encode(fields: Map<String, String>) = fields.entries.joinToString("&") {
   it.key + "=" + URLEncoder.encode(it.value, Charsets.UTF_8)
@@ -38,6 +51,11 @@ private class OfficialHttp(private val origin: String) {
     else request.header("Content-Type", "application/x-www-form-urlencoded")
       .POST(HttpRequest.BodyPublishers.ofString(encode(fields)))
     val response = client.send(request.build(), HttpResponse.BodyHandlers.ofString())
+    if (response.statusCode() in setOf(401, 403) ||
+      (response.statusCode() == 400 && fields["grant_type"] == "refresh_token" &&
+        runCatching { Json.parseToJsonElement(response.body()).jsonObject["error"] == JsonPrimitive("invalid_grant") }.getOrDefault(false))) {
+      throw GrantRejected()
+    }
     check(response.statusCode() in 200..299)
     response.body()
   }
@@ -101,6 +119,7 @@ internal class OfficialAuth(
     try { work() }
     catch (e: CancellationException) { throw e }
     catch (e: RemoteRevokeError) { throw e }
+    catch (e: GrantRejected) { throw e }
     catch (_: Exception) { error("授权不可用，请检查本机回环端口或重新登录") }
   }
 
@@ -247,13 +266,59 @@ internal class OfficialAuth(
     }
   }
 
-  suspend fun quota(): OfficialQuota {
+  suspend fun quota(gen: Long = generation): OfficialQuota = safe {
+    val bearer = access(null, gen)
+    val reply = try { get("/api/v1/quota", bearer) } catch (_: GrantRejected) {
+      get("/api/v1/quota", access(bearer, gen))
+    }
+    val remaining = reply.number("remaining")
+    check(remaining >= 0 && gen == generation)
+    OfficialQuota(remaining, Instant.parse(reply.text("resetAt")), Availability.valueOf(reply.text("serviceStatus")))
+  }
+
+  // Gate only cache misses, never switch a document to another service. Recheck from Settings.
+  @Volatile private var restriction: Pair<Long, String?>? = null
+  suspend fun learningAccess(rejected: String?, gen: Long): String {
+    restriction?.takeIf { it.first == gen }?.second?.let { throw CacheOnly(it) }
+    return access(rejected, gen)
+  }
+
+  suspend fun serviceView(hasProfile: Boolean): ServiceView = safe {
     val gen = generation
-    return safe {
-      val reply = get("/api/v1/quota", access())
-      val remaining = reply.number("remaining")
-      check(remaining >= 0 && gen == generation)
-      OfficialQuota(remaining, Instant.parse(reply.text("resetAt")))
+    val mode = commits.withLock { store.get("service", CredentialStore.OFFICIAL_MODE) }
+    val signed = accountId() != null
+    if (mode != "official") {
+      val custom = mode == "custom" || hasProfile
+      return@safe ServiceView(if (signed) ServiceAction.OFFICIAL else ServiceAction.LOGIN,
+        if (custom) "当前使用自配模型，切换服务不会删除配置。" else "登录后可使用官方服务，无需填写 API Key。", signed, custom)
+    }
+    val expired = ServiceView(ServiceAction.REAUTHORIZE, "授权已失效，请重新授权。", true, cacheReason = "请重新登录官方账号")
+    if (!signed && commits.withLock { lastAccount == null || blocked }) {
+      return@safe ServiceView(ServiceAction.LOGIN, "官方服务：未登录", false)
+    }
+    val view = if (!signed) expired else try {
+      val quota = quota(gen)
+      val reset = java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm")
+        .withZone(java.time.ZoneId.systemDefault()).format(quota.resetAt)
+      ServiceView(if (quota.status == Availability.AVAILABLE) ServiceAction.SAMPLE else ServiceAction.RECHECK,
+        "已登录 · ${quota.status.reason} · 剩余 ${quota.remaining} 积分 · $reset 本地时间重置", true,
+        cacheReason = quota.status.takeUnless { it == Availability.AVAILABLE }?.reason)
+    } catch (e: CancellationException) { throw e }
+      catch (_: GrantRejected) { expired }
+      catch (_: Exception) {
+        if (accountId() == null) expired.copy(message = "离线或刷新中断，无法确认授权，请联网后重新授权。")
+        else ServiceView(ServiceAction.RECHECK, "已登录 · 离线或额度服务不可达，请检查网络。", true,
+          cacheReason = "官方服务连接失败，请检查网络和学习服务设置")
+      }
+    commit(gen) {
+      val restricted = restriction?.takeIf { it.first == gen }?.second != null
+      if (restricted != (view.cacheReason != null)) {
+        // Never upgrade a read-only preview in place; keep the valid in-memory grant.
+        generation++
+        onInvalidate()
+      }
+      restriction = generation to view.cacheReason
+      view.copy(revision = generation)
     }
   }
 

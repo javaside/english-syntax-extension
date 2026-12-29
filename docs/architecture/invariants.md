@@ -1,5 +1,7 @@
 # 不变量与陷阱
 
+**IDEA 授权或恢复可用不等于同意扫描。** 无配置且无自配缓存时必须在启动与悬停手势接线前引导设置；只读转可用必须废弃旧会话，否则旧预览滚动会产生付费请求。`OfficialSessionTest.firstGestureOffersSetupInsteadOfScanningEmptyCache`、`OfficialAuthTest.recheckCannotTurnCacheOnlyGestureIntoPaidScan` 覆盖。隐藏的自配表单不得在 Apply 时覆盖原凭据（`ProfileRepositoryTest.officialApplyNeverOverwritesHiddenCustomProfile`）。
+
 **查看缓存不是解析许可。** 不能只换按钮文案或只关预载，否则额度恢复后，未命中句会被自动发送。SW 用只读文档 ID 绑定到整个会话，切换读写模式换文档，重启依旧只查缓存。`service-worker.test.ts` 的 pins an explicit official cache read 用例覆盖跨重启、账号分区及旧代次拒绝；同套件拒绝网页与子框架伪造设置操作。
 
 **旧快照不能单独上线。** 快照会复活其后注销的设备；必须离线校验并导入独立、最新、完整的删除日志，再由 `Retention` 启动重放。`deploy/restore-check.sh` 先证明快照中确有旧设备，再检查删除账号、身份、设备归零且对照账号存活。缺日志或校验失败不能恢复流量。

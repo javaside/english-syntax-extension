@@ -101,6 +101,47 @@ class OfficialSessionTest {
     assertEquals("安全actionac", seen.joinToString(""))
   }
 
+  @Test fun pausedGatewayIsNotALostPaidStream() = runBlocking {
+    replies.add(503 to """{"code":"AI_PAUSED","dispatched":false}""")
+    val failure = assertFailsWith<ExtensionFailure> { client.execute(Job("core", buildJsonObject {})) {} }
+    assertContains(failure.message.orEmpty(), "学习服务设置")
+    assertEquals(1, calls.size)
+    assertEquals(0, rotations)
+  }
+
+  @Test fun firstGestureOffersSetupInsteadOfScanningEmptyCache() = runBlocking {
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val routes = dev.codetui.englishsyntax.ServiceRoutes(partitions, null, { false }, OpenAiCompatibleClient())
+    val manager = PreviewSessionManager(scope, null, { null }, binding = routes::binding)
+    val scripts = CopyOnWriteArrayList<String>()
+    val panel = dev.codetui.englishsyntax.markdown.EnglishSyntaxPreviewPanel(transportOverride = dev.codetui.englishsyntax.markdown.HostMessageTransport { scripts.add(it) })
+    try {
+      val result = CompletableDeferred<Boolean>()
+      PreviewSessionConnector.start(panel, manager, failed = { result.complete(true) }) { result.complete(false) }
+      assertTrue(withTimeout(3000) { result.await() })
+      val hover = CompletableDeferred<Unit>()
+      PreviewSessionConnector.parseHovered(panel, manager) { hover.complete(Unit) }
+      withTimeout(3000) { hover.await() }
+      assertFalse(panel.autoScan)
+      assertTrue(scripts.isEmpty())
+      assertNull(manager.session(panel.previewId))
+    } finally { scope.cancel() }
+  }
+
+  @Test fun staleTargetNeverStartsAfterBinding() = runBlocking {
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val service = AnalysisService(OpenAiCompatibleClient(), partitions.open(id), scheduler, official = client)
+    val manager = PreviewSessionManager(scope, null, { null }, binding = { PreviewSessionManager.Binding(service, true) { true } })
+    val panel = dev.codetui.englishsyntax.markdown.EnglishSyntaxPreviewPanel(transportOverride = dev.codetui.englishsyntax.markdown.HostMessageTransport {})
+    val checked = CompletableDeferred<Unit>()
+    try {
+      PreviewSessionConnector.start(panel, manager, targetCurrent = { checked.complete(Unit); false })
+      withTimeout(3000) { checked.await() }
+      javax.swing.SwingUtilities.invokeAndWait { assertFalse(panel.autoScan) }
+      assertNull(manager.session(panel.previewId))
+    } finally { scope.cancel() }
+  }
+
   @Test fun bindingDoesNotRunOnEdt() = runBlocking {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val observed = CompletableDeferred<Boolean>()

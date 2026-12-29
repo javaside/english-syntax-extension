@@ -136,7 +136,7 @@
 | `settings/TtsSourceRepository.kt`                            | 云端朗读语音源持久化:非密钥进 ProfileState(`tts*` 字段),apiKey 只进 PasswordSafe(固定条目 `tts-source`);load 组装 TtsSourceConfig,save 三态密钥(null 保留/blank 删/覆写) |
 | `model/OfficialClient.kt` | IDEA 结构化任务、幂等键、SSE/缓冲回执、静默超时与拒绝重放；`integration/OfficialSessionTest.kt` 使用回环假服务 |
 | `PluginServices.kt` 内的 `ServiceRoutes` | 绑定服务、账号代次、SQLite 分区和会话分析端口，设置页复用分区快照 |
-| `settings/OfficialAuth.kt` | 宿主 OAuth、PasswordSafe 轮换、代次、服务选择与额度；生产无默认源 |
+| `settings/OfficialAuth.kt` | 宿主 OAuth、PasswordSafe 轮换、代次、服务选择、额度与只读门；ServiceView 给设置页唯一主操作；生产无默认源 |
 | `settings/LoopbackCallback.kt` | 单次 IPv4 回环授权码监听与校验 |
 | `settings/ProfileRepository.kt`                       | Profile 仓库:敏感字段走 CredentialStore(PasswordSafe)                                                                                                                                                                            |
 | `settings/CredentialStore.kt`                         | 凭据存储抽象:密钥只进 PasswordSafe,永不入 state                                                                                                                                                                                  |
