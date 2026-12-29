@@ -17,7 +17,7 @@ const warning=computed(()=>{
   const cap=micros(site.value)
   if(d.site!==site.value && remaining*10n<=cap) return '保存后达到九成预算，将暂停详解。'
   if(d.site!==site.value && remaining*5n<=cap) return '保存后达到八成预算，请核对。'
-  if(remaining<=micros(d.minimum) || Number(points.value)<d.minimumPoints) return '剩余预算或积分不足一次基础解析预留。'
+  if(remaining<micros(d.minimum) || Number(points.value)<d.minimumPoints) return '剩余预算或积分不足一次基础解析预留。'
   if(Number(chat.value)<66) return '追问积分不足以预留 8192 个输出 Token。'
   return ''
 })

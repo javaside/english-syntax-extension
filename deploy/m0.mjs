@@ -113,7 +113,7 @@ try {
     await expect(article.locator('.component')).toHaveCount(0);
     expect(requests).toEqual(cancel ? [] : ['/oauth2/token','/api/v1/me','/api/v1/quota']);
     const result = await popup();
-    await expect.poll(result.text).toMatch(cancel ? /登录免费使用/ : subject==='42' ? /已登录.*尚未开通/ : /已登录.*已暂停/);
+    await expect.poll(result.text).toMatch(cancel ? /登录免费使用/ : subject==='42' ? /已登录.*官方服务尚未开通/ : /已登录.*此账号尚未开通/);
     await result.close();
   }
   await authorize(true);
@@ -124,7 +124,7 @@ try {
   const account = await ctx.newPage();
   await account.goto(optionsURL);
   await expect(account.locator('#official-login')).not.toBeVisible();
-  await expect(account.getByText(subject==='42' ? /已登录.*尚未开通/ : /已登录.*已暂停/)).toBeVisible();
+  await expect(account.getByText(subject==='42' ? /已登录.*官方服务尚未开通/ : /已登录.*此账号尚未开通/)).toBeVisible();
   expect(requests.slice(0,3)).toEqual(['/oauth2/token','/api/v1/me','/api/v1/quota']);
   console.log('M0 login + consent + trusted options',subject);
   const paused = async () => {
@@ -135,7 +135,7 @@ try {
   };
   if (subject==='43') {
     const restricted = await popup();
-    await expect.poll(restricted.text).toMatch(/已登录.*已暂停/);
+    await expect.poll(restricted.text).toMatch(/已登录.*此账号尚未开通/);
     await restricted.click('查看缓存');
     await expect.poll(restricted.text).toMatch(/缓存命中|恢复网页原文|未命中/);
     await expect(article.locator('.component')).toHaveCount(0);
@@ -150,27 +150,43 @@ try {
     console.log('M0 offline without forced login');
   } else {
     const panel = await ctx.newPage();
-    await panel.goto(origin+'/console');
-    await panel.locator('[name=code]').fill('0123456789abcdef01234567');
-    await panel.getByText('验证并进入').click();
-    await expect(panel.locator('#recent')).toBeVisible();
-    async function confirm(action) {
-      const status=await panel.evaluate(async action=>{
-        const api='/api/admin/v1/';
-        const {csrfToken}=await (await fetch(api+'session')).json();
-        const {version,epoch,model}=await (await fetch(api+'quota')).json();
-        const budget=action==='budget';
-        const body=new URLSearchParams(budget?{version,site:'2',points:'2000',chat:'500',limits:'4,4,4,1,1,1'}:
-          {version,epoch,model,scope:'TRIAL',confirm:'TRIAL'});
-        return (await fetch(api+(budget?'quota':'scope'),{method:budget?'PUT':'POST',headers:{'X-CSRF-TOKEN':csrfToken},body})).status;
-      },action);
-      expect(status).toBe(200);
+    const click = name => panel.getByRole('button',{name,exact:true}).click();
+    const link = name => panel.getByRole('link',{name,exact:true}).click();
+    const show = text => panel.getByText(text,{exact:true}).waitFor();
+    async function enable() {
+      await show('已暂停');
+      panel.once('dialog',d=>d.accept());
+      await click('仅本人试用');
+      await panel.locator('h2 span').getByText('仅本人试用').waitFor();
     }
-    await confirm('budget');
-    await expect.poll(async()=>panel.evaluate(async()=> (await (await fetch('/api/admin/v1/quota')).json()).scope)).toBe('PAUSED');
-    await confirm('trial');
+    await panel.goto(origin+'/manage/');
+    await panel.getByLabel('一次性口令').fill('0123456789abcdef01234567');
+    await click('验证并查看概览');
+    await show('尚未设置模型');
+    await link('模型管理');
+    await panel.getByLabel('API Key').fill('sk-fixture-only-0123456789');
+    await click('保存草稿');
+    await show('草稿已保存，尚未验证。');
+    await link('返回概览');
+    await link('积分与预算');
+    await panel.getByLabel('每人每日积分').fill('2000');
+    await panel.getByLabel('其中追问上限').fill('500');
+    await panel.getByLabel('全站每日预算（元）').fill('2');
+    await click('保存预算与限流');
+    await show('已保存，服务范围未变。');
+    await show('已暂停');
+    await expect(panel.getByRole('button',{name:'仅本人试用'})).toBeDisabled();
+    await link('试解析');
+    await click('检查配置');
+    await show('配置检查通过，尚未连接上游。');
+    await panel.getByLabel('英文原文').fill('The young engineer fixed the broken printer this morning.');
+    panel.once('dialog',d=>d.accept());
+    await click('付费试解析一次');
+    await show('修好了');
+    await link('前往仅本人试用');
+    await enable();
     await account.locator('#official-status').click();
-    await expect(account.getByText(/今日剩余 2000/)).toBeVisible();
+    await expect(account.getByText(/今日剩余 1998/)).toBeVisible();
     expect(requests.filter(path=>path.startsWith('/api/v1/ai/'))).toEqual([]);
     const sample = ctx.waitForEvent('page');
     await account.locator(`a[href="${origin}/sample"]`).click();
@@ -178,7 +194,10 @@ try {
     await expect(example.locator('article')).toBeVisible();
     await example.close();
     await expect(article.locator('.component')).toHaveCount(0);
-    await expect(panel.locator('#recent')).toContainText('暂无派发记录');
+    await link('返回概览');
+    await link('最近调用');
+    await show('网页试解析 · CORE');
+    await expect(panel.getByRole('button',{name:'查看详情'})).toHaveCount(1);
     console.log('M0 trial ready, no automatic dispatch');
     ctx.on('response', r => {const u=new URL(r.url()); if(u.pathname.startsWith('/api/')) console.log('M0',u.pathname,r.status());});
     async function learn(label='开始学习') {
@@ -198,18 +217,25 @@ try {
     await article.reload();
     await learn();
     await panel.reload();
-    const attempts = panel.locator('#recent article');
-    await expect(attempts).toHaveCount(3);
-    for (const task of ['CORE','DETAIL','CHAT'])
-      await expect(attempts.filter({hasText:task})).toContainText('500 / 100 / 0');
-    console.log('M0 core, detail, chat + reload cache; 3 metered attempts');
-    await panel.locator('button[value=pause]').click();
+    const rows = panel.locator('section.policy');
+    await expect(rows).toHaveCount(4);
+    for (const task of ['网页试解析 · CORE','Chrome · CORE','Chrome · DETAIL','Chrome · CHAT']) {
+      const row = rows.filter({hasText:task});
+      await row.getByRole('button',{name:'查看详情'}).click();
+      await expect(row.locator('article')).toContainText('500 / 100 / 0');
+      await expect(row.locator('article')).toContainText('估算 0.001800 元');
+    }
+    console.log('M0 trial, core, detail, chat + reload cache; 4 metered attempts');
+    await link('返回概览');
+    await link('积分与预算');
+    await click('暂停新请求');
+    await show('已暂停新请求。');
     await article.reload();
     await paused();
     await learn('查看缓存');
-    await confirm('trial');
+    await enable();
     await account.locator('#official-status').click();
-    await expect(account.getByText(/今日剩余 1994/)).toBeVisible();
+    await expect(account.getByText(/今日剩余 1992/)).toBeVisible();
     console.log('M0 pause, cache and restore');
   }
   expect(requests.filter(path=>path.startsWith('/api/v1/ai/'))).toEqual(subject==='42' ?

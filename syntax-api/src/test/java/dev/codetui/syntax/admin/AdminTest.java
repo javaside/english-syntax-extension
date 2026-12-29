@@ -143,11 +143,14 @@ class AdminTest extends SharedQuotaTest {
                 if(i==800) assertTrue(count("security_event where event='WARN'")>0);
                 if(i==900) {
                     assertThrows(ResponseStatusException.class,()->ledger.reserve(actor,UUID.randomUUID(),task));
-                    assertThrows(ResponseStatusException.class,()->ledger.claim(held));
+                    // Other commitments alone must reach PRELOAD, excluding this hold.
+                    db.update("update quota_bucket set reserved=900+(select micros from quota_request where id=?) where kind='SITE'",held);
+                    assertEquals("SITE_BUDGET",assertThrows(ResponseStatusException.class,()->ledger.claim(held)).getReason());
                     assertNotNull(reserve());
                 }
                 if(i==1000) {
                     assertThrows(ResponseStatusException.class,this::reserve);
+                    db.update("update quota_bucket set reserved=1001 where kind='SITE'");
                     assertThrows(ResponseStatusException.class,()->ledger.claim(core));
                 }
             }

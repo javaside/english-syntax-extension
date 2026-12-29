@@ -88,11 +88,13 @@ if [[ $1 == bootstrap-unused ]]; then
   container=$(dc ps -q db)
   [[ $container =~ ^[a-f0-9]{64}$ ]] || exit 2
   [[ $("${docker_local[@]}" inspect --format '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Name}}{{end}}{{end}}' "$container") == syntaxreallocal_postgres ]] || exit 2
-  read -r -p '仅限已备份、从未发放过主密钥或账本密钥的旧库。已核对 IDEA、环境、配置和备份，无丢失或轮换风险，且已停应用？输入 NEVER-ISSUED：' answer
-  [[ $answer == NEVER-ISSUED ]] || exit 2
+  echo '仅限已停应用并备份、从未配置或使用模型、策略或账本的本地安装。不得有已发主密钥或正式摘要密钥。'
+  echo '仅允许曾生成但从未使用且已删除的临时 digest。已核对 IDEA、环境、历史配置和备份；有丢失、回滚或不确定请退出。'
+  read -r -p '确认以上条件并首次发放两把密钥，输入 UNUSED-INSTALLATION：' answer
+  [[ $answer == UNUSED-INSTALLATION ]] || exit 2
   # Pass the proof only after successful COMMIT. No Docker or SQL error can mean empty.
   proof=$("${docker_local[@]}" exec -i "$container" psql -XqAtw -v ON_ERROR_STOP=1 -U syntax_real -d syntax_real < deploy/bootstrap-unused.sql)
-  python3 -I deploy/local-master.py bootstrap <<< "$proof"
+  python3 -I deploy/local-master.py bootstrap "$answer" <<< "$proof"
   echo '首次发放完成，请分开安全备份密钥与数据库。'
   exit 0
 fi

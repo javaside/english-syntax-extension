@@ -147,6 +147,14 @@ class LedgerTest {
     private void denied(int status, Runnable action) {
         assertEquals(status, assertThrows(ResponseStatusException.class, action::run).getStatusCode().value());
     }
+    @Test void sameDayExactHoldCanDispatchOnlyOnce() {
+        policy(30,100,30,1,20);
+        var id=ledger.reserve(chrome,randomUUID(),core("Go"));
+        denied(503, () -> ledger.reserve(chrome,randomUUID(),core("Go")));
+        assertNotNull(ledger.claim(id));
+        denied(409, () -> ledger.claim(id));
+        denied(503, () -> ledger.reserve(chrome,randomUUID(),core("Go")));
+    }
     @Test void closedAndExact() {
         denied(503, () -> ledger.reserve(chrome,randomUUID(),core("Go")));
         policy(Long.MAX_VALUE,Long.MAX_VALUE,30,Long.MAX_VALUE,20);

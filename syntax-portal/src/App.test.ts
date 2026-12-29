@@ -123,6 +123,15 @@ test('超限且依赖故障仍可暂停；冲突不重放',async()=>{
   expect(request).toHaveBeenNthCalledWith(4,'/api/admin/v1/scope',expect.objectContaining({method:'POST'}))
 })
 
+test('剩余金额及积分恰好等于预留下界时不误报不足',async()=>{
+  history.replaceState(null,'','/manage/quota')
+  mount(ready,[200,{scope:'PAUSED',points:'75',chat:'70',version:'20261229',epoch:'5',model:2,
+    site:'0.100000',used:'0.020000',reserved:'0.005000',pressure:'OPEN',limits:'1,2,3,4,5,6',minimum:'0.075000',minimumPoints:75,
+    verified:false,tried:false,digest:true,redis:true,compatible:true}])
+  await vi.waitFor(()=>expect(text()).toContain('保存预算与限流'))
+  expect(text()).not.toContain('不足一次基础解析')
+})
+
 test('数据库错误不冒充登录失效', async () => {
   mount([503,{error:'DATABASE_UNAVAILABLE'}])
   await vi.waitFor(() => expect(text()).toContain('数据库'))

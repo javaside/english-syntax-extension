@@ -115,12 +115,12 @@ public final class Ledger {
                 r.getLong("hidden_max"), r.getLong("micros_per_point"));
     }
 
-    private ResponseStatusException gate(UUID account, String task, LocalDate day,boolean trial) {
+    private ResponseStatusException gate(UUID account, String task, LocalDate day,boolean trial,long ownHold) {
         String pressure=db.query("""
-                select budget_level(used::numeric+reserved,site_limit) from quota_active join quota_policy using(version)
+                select budget_level(used::numeric+reserved-?,site_limit) from quota_active join quota_policy using(version)
                 join quota_bucket on day=? and kind='SITE' and owner=?
                 where not emergency and paused=? and (? not in ('DETAIL','SENTENCE_DETAILS') or not preload_paused)
-                """,rs->rs.next()?rs.getString(1):null,day,SITE,trial,task);
+                """,rs->rs.next()?rs.getString(1):null,ownHold,day,SITE,trial,task);
         if(pressure==null) return paused();
         if(pressure.equals("ALL") || pressure.equals("PRELOAD") && Set.of("DETAIL","SENTENCE_DETAILS").contains(task))
             return new ResponseStatusException(SERVICE_UNAVAILABLE,"SITE_BUDGET");
@@ -256,7 +256,7 @@ public final class Ledger {
                 checkDuplicate(actor,key,job,hash);
                 throw paused();
             }
-            var failure = gate(actor.accountId(),job.task().name(),day,actor.model!=null);
+            var failure = gate(actor.accountId(),job.task().name(),day,actor.model!=null,0);
             if (failure != null) throw failure;
             if (site.remaining(p.siteLimit()) < cost.micros()) throw new ResponseStatusException(SERVICE_UNAVAILABLE,"SITE_BUDGET");
             if (account.remaining(p.accountLimit()) < cost.points() || chat && sub.remaining(p.chatLimit()) < cost.points())
@@ -333,7 +333,8 @@ public final class Ledger {
         if (!fallback && h.day.isAfter(day)) lock(h.day,"SITE",SITE);
         lock(h.day,"ACCOUNT",h.account);
         if (h.task.equals("CHAT")) lock(h.day,"CHAT",h.account);
-        var failure = gate(h.account,h.task,day,model!=null);
+        // Only same-day first dispatch already holds this amount. Check the full bucket below.
+        var failure = gate(h.account,h.task,day,model!=null,fresh ? 0 : h.micros);
         if (secret.length < 32 || !authorized || active.price.version()!=h.version ||
                 (fresh ? target.remaining(active.price.siteLimit()) < h.micros : target.used > active.price.siteLimit()-target.reserved))
             failure = paused();

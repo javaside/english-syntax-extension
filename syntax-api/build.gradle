@@ -61,6 +61,8 @@ tasks.register('m0', JavaExec) {
         workingDir extension.parentFile.parentFile
         systemProperty 'user.home', workingDir.absolutePath
         environment 'DOCKER_CONFIG', workingDir.absolutePath
+        systemProperty 'spring.config.location', 'classpath:/'
+        copy { from '../syntax-portal/dist'; into new File(workingDir, 'syntax-portal/dist') }
         args file('../deploy/m0.mjs'), extension
     }
 }

@@ -446,7 +446,15 @@ class LocalLoginTest {
         assertTrue(request("/account",null).body().contains("服务可用"));
         denied(()->ledger.claim(stale));
         assertTrue(request("/console",null).body().contains("暂停新请求"));
-        assertEquals(200,admin("quota",budget.replace("900","800").replace("version=0","version="+version),headers).statusCode());
+        String used=json.readTree(admin("quota",null).body()).get("used").asString();
+        int attempts=sql.queryForObject("select count(*) from quota_attempt",Integer.class);
+        assertEquals(200,admin("quota",budget.replace("900","800").replace("1.25",used).replace("version=0","version="+version),headers).statusCode());
+        var lowered=json.readTree(admin("quota",null).body());
+        assertEquals("OPEN",lowered.get("scope").asString());
+        assertEquals("ALL",lowered.get("pressure").asString());
+        assertEquals("SITE_BUDGET",assertThrows(ResponseStatusException.class,
+                ()->ledger.reserve(owner,UUID.randomUUID(),job)).getReason());
+        assertEquals(attempts,sql.queryForObject("select count(*) from quota_attempt",Integer.class));
         assertEquals(3,sql.queryForObject("select count(*) from quota_policy",Integer.class));
         assertEquals(302,request("/console",token+"&action=pause").statusCode());
         account=request("/account",null).body();
@@ -476,7 +484,7 @@ class LocalLoginTest {
         return token;
     }
 
-    dev.codetui.syntax.ai.TrialFixture transport;
+    Object transport; // Test-only ModelDrafts.Transport (package-private in ai).
     ConfigurableApplicationContext boot(boolean configured) {
         return boot(configured,"42");
     }
@@ -583,6 +591,12 @@ class LocalLoginTest {
             assertEquals("",occupied.getStdout());
             // Recreate only this disposable database's schema for the successful first-run case.
             var flyway=org.flywaydb.core.Flyway.configure().cleanDisabled(false).dataSource(pg.getJdbcUrl(),pg.getUsername(),pg.getPassword()).load();
+            flyway.clean();
+            flyway.migrate();
+            var archived=pg.execInContainer("psql","-XqAtw","-v","ON_ERROR_STOP=1","-U","syntax_real","-d","syntax_real",
+                    "-c","insert into usage_archive values(current_date,'SITE',0,1,now())","-f","/tmp/proof.sql");
+            assertEquals(0,archived.getExitCode(),archived.getStderr());
+            assertEquals("",archived.getStdout());
             flyway.clean();
             flyway.migrate();
             var first=pg.execInContainer(cmd);

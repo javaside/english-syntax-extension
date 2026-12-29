@@ -1,5 +1,7 @@
 # 不变量与陷阱
 
+- `Ledger` 在同日首次认领时，仅压力分级扣除当前请求已锁定的预留，否则刚好用满预算会误拒 503 SITE_BUDGET。全桶硬上限仍含本次；新预留、跨日与降级不得扣除。`LedgerTest.sameDayExactHoldCanDispatchOnlyOnce`、`AdminTest.thresholds` 覆盖等额、其他请求触发九成与越限。
+
 - Chrome 空 refresh 不能证明授权失效：断网或 SW 被终止可能丢失轮换响应。保留账号定位但绝不回填旧令牌，`official-auth.test.ts` 覆盖重启、缓存和请求次数。
 - Flash 非 stop 不成功，但不能在 finish_reason 处提前放弃后续用量，否则兼容流的费用证据丢失。`ProviderTest.flashStreamFinalUsage` 覆盖同帧和独立尾帧。
 

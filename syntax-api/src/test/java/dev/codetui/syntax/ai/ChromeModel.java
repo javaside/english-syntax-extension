@@ -7,15 +7,17 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static dev.codetui.syntax.ai.Job.*;
 
 /** Only replace the Flash upstream, not its cost bounds, wire codec or service policy. */
-public final class ChromeModel implements AutoCloseable {
+public final class ChromeModel implements AutoCloseable, ModelDrafts.Transport {
     public final CopyOnWriteArrayList<Task> calls = new CopyOnWriteArrayList<>();
     private final HttpServer http;
-    private final CompatibleProvider flash;
-    public Provider provider() { return flash; }
+    public CompatibleProvider create(String key) {
+        if (!"sk-fixture-only-0123456789".equals(key)) throw new AssertionError("Unexpected fixture");
+        return CompatibleProvider.flash(http.getAddress().getPort(),key);
+    }
 
     public ChromeModel() throws Exception {
         http = HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
-        flash = CompatibleProvider.flash(http.getAddress().getPort(),"dummy");
+
         http.createContext("/chat/completions", x -> {
             try(x) {
                 var wire = JSON.readTree(x.getRequestBody());
@@ -49,5 +51,5 @@ public final class ChromeModel implements AutoCloseable {
         });
         http.start();
     }
-    public void close() { flash.close(); http.stop(0); }
+    public void close() { http.stop(0); }
 }
