@@ -6,6 +6,11 @@ export function learningStatus(s: OfficialStatus) {
   const quota = s.remaining === undefined ? "" : ` · 今日剩余 ${s.remaining} 积分${reset}`;
   if (s.state === "signedOut")
     return { login: "登录免费使用", message: "未登录 · 授权后自动使用官方服务，不会自动解析。" };
+  if (s.state === "refreshUnknown")
+    return {
+      login: "重新授权",
+      message: "官方授权刷新结果未知。本机缓存仍可用。为安全起见，请联网后重新授权以恢复在线解析。",
+    };
   if (s.state === "expired")
     return { login: "重新授权", message: "登录已失效。重新授权后才能解析新内容，本机缓存仍可用。" };
   if (s.state === "offline")

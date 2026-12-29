@@ -73,7 +73,11 @@ export class OfficialAuth {
       "refresh" in g &&
       (g.refresh === null || token(g.refresh))
     )
-      return { accountId: g.accountId, refresh: g.refresh };
+      return {
+        accountId: g.accountId,
+        refresh: g.refresh,
+        expired: "expired" in g && g.expired === true,
+      };
     return undefined;
   }
   private async permit(gen: number) {
@@ -231,13 +235,26 @@ export class OfficialAuth {
       });
       return { accountId: grant.accountId, refresh: grant.refresh };
     });
-    return (
-      await this.exchange(
-        gen,
-        { grant_type: "refresh_token", refresh_token: grant.refresh },
-        grant.accountId,
-      )
-    ).value;
+    try {
+      return (
+        await this.exchange(
+          gen,
+          { grant_type: "refresh_token", refresh_token: grant.refresh },
+          grant.accountId,
+        )
+      ).value;
+    } catch (error) {
+      if (error instanceof ExpiredGrant)
+        await this.commit(gen, () =>
+          this.repo.writeGrant({
+            origin: this.build.origin,
+            accountId: grant.accountId,
+            refresh: null,
+            expired: true,
+          }),
+        );
+      throw error;
+    }
   }
   async logout(onAccount?: (id: string) => void): Promise<void> {
     const gen = this.invalidate();
@@ -271,7 +288,12 @@ export class OfficialAuth {
     if (!grant) return { mode, state: "signedOut", customSelected };
     check(!this.logoutBlocked);
     if (!grant.refresh)
-      return { mode, state: "expired", accountId: grant.accountId, customSelected };
+      return {
+        mode,
+        state: grant.expired ? "expired" : "refreshUnknown",
+        accountId: grant.accountId,
+        customSelected,
+      };
     const summary: OfficialStatus = {
       mode,
       state: "signedIn",
@@ -309,7 +331,12 @@ export class OfficialAuth {
           summary.resetAt = new Date(resetAt).toISOString();
         } else summary.state = "offline";
       } catch (error) {
-        summary.state = error instanceof ExpiredGrant ? "expired" : "offline";
+        summary.state =
+          error instanceof ExpiredGrant
+            ? "expired"
+            : (await this.grant())?.refresh === null
+              ? "refreshUnknown"
+              : "offline";
       }
     }
     check(gen === this.generation);

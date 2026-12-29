@@ -360,13 +360,7 @@ class EnglishSyntaxConfigurable(
         renderLinks = { state ->
           account.visible(state?.account == true)
           custom.visible(state?.custom == false)
-          hint.text = when {
-            state == null -> ""
-            state.primary == ServiceAction.SAMPLE -> "复制示例到 .md，打开预览，悬停英文段按 Alt+T；整篇用 工具 → 句法学习 → 开始句法学习。"
-            state.account && !state.custom -> "仍可在 Markdown 预览中按 Alt+T 查看本机已缓存的段落。"
-            state.custom -> "继续使用原模型，或切换到官方服务。"
-            else -> "授权后返回 Markdown 预览，悬停英文段按 Alt+T。"
-          }
+          hint.text = state?.hint.orEmpty()
         }
       }
     }

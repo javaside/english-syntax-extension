@@ -79,6 +79,29 @@ function fillRequiredProfile(): void {
 }
 
 describe("Options page", () => {
+  it.each([
+    ["refreshUnknown", "刷新结果未知"],
+    ["offline", "检查网络"],
+    ["expired", "失效"],
+  ] as const)("explains %s and cached access", async (state, hint) => {
+    const node = root();
+    await createOptionsPage(
+      node,
+      dependencies({
+        official: {
+          origin: "https://fake.invalid",
+          observe: () => undefined,
+          account: () =>
+            Promise.resolve({ mode: "official", state, generation: "g", accountId: "a" }),
+        },
+      }),
+    );
+    await vi.waitFor(() => expect(node.textContent).toContain(hint));
+    expect(node.textContent).toContain("本机缓存仍可用");
+    const login = node.querySelector<HTMLButtonElement>("#official-login")!;
+    expect(login.hidden).toBe(state === "offline");
+    if (!login.hidden) expect(login.textContent).toBe("重新授权");
+  });
   it.each(["own", "external"])(
     "handles %s learningReady while logout awaits prefetch settings",
     async (source) => {

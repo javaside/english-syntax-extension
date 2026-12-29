@@ -63,6 +63,7 @@ describe("首次学习", () => {
     ["signedIn", "EXHAUSTED", "查看缓存", "重置"],
     ["offline", undefined, "查看缓存", "连接"],
     ["expired", undefined, "重新授权", "失效"],
+    ["refreshUnknown", undefined, "重新授权", "刷新结果未知"],
   ] as const)("%s %s", async (state, serviceStatus, title, hint) => {
     const login = vi.fn(() => Promise.resolve(true));
     const subject = dependencies({
@@ -85,6 +86,15 @@ describe("首次学习", () => {
     expect(node.querySelectorAll("[data-primary]:not([hidden])")).toHaveLength(1);
     expect(primary().textContent).toBe(title);
     expect(subline().textContent).toContain(hint);
+    if (state === "refreshUnknown") {
+      expect(subline().textContent).toContain("本机缓存仍可用");
+      node.querySelector<HTMLButtonElement>("[data-secondary]")!.click();
+      expect(subject.sendCommand).toHaveBeenCalledWith(
+        "START_SESSION",
+        expect.objectContaining({ cacheOnly: true, generation: "g" }),
+      );
+      return;
+    }
     primary().click();
     if (title === "查看缓存")
       expect(subject.sendCommand).toHaveBeenCalledWith(

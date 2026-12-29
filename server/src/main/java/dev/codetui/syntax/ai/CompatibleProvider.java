@@ -125,7 +125,7 @@ final class CompatibleProvider implements Provider, AutoCloseable {
         final long idle=TimeUnit.MILLISECONDS.toNanos(rules.silenceMillis());
         volatile long deadline=System.nanoTime()+idle;
         Usage usage;
-        boolean emitted,stopped;
+        boolean emitted,finished,stopped;
         Reader(int input,int max,Consumer<String> delta) { this.input=input; this.max=max; this.delta=delta; }
         boolean expired() { return System.nanoTime()-deadline>=0 || Thread.currentThread().isInterrupted(); }
         void watch(Thread worker) {
@@ -158,7 +158,7 @@ final class CompatibleProvider implements Provider, AutoCloseable {
                 if(flash) {
                     if(prompt==0 || completion==0 || u.has("total_tokens") && count(u.get("total_tokens"),input+max)!=prompt+completion)
                         throw new IOException();
-                    if(!reasoning.isMissingNode()) count(reasoning,completion);
+                    if(!reasoning.isMissingNode() && !reasoning.isNull()) count(reasoning,completion);
                     // DeepSeek includes reasoning in completion_tokens at the same output rate.
                     usage=new Usage(prompt,completion,0);
                 } else {
@@ -172,10 +172,12 @@ final class CompatibleProvider implements Provider, AutoCloseable {
             }
             var choice=choices.get(0);
             if(flash) {
-                if(stopped) throw new IOException();
+                if(finished) throw new IOException();
                 if(choice.hasNonNull("finish_reason")) {
-                    if(!"stop".equals(choice.path("finish_reason").stringValue())) throw new IOException();
-                    stopped=true;
+                    finished=true;
+                    stopped="stop".equals(choice.path("finish_reason").stringValue());
+                    // Failed completion: drain a possible usage-only frame, never emit the failed delta.
+                    if(!stopped) return;
                 }
             }
             var message=choice.path(stream?"delta":"message");

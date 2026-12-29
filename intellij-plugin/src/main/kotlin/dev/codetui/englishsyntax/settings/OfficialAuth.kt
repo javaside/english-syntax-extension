@@ -26,13 +26,20 @@ internal enum class Availability(val reason: String) {
 }
 internal data class OfficialQuota(val remaining: Long, val resetAt: Instant, val status: Availability)
 internal enum class ServiceAction(val label: String) {
-  LOGIN("登录免费使用"), REAUTHORIZE("重新授权"), SAMPLE("打开英文示例"), RECHECK("重新检查"),
+  LOGIN("登录免费使用"), REAUTHORIZE("重新授权"), SAMPLE("打开英文示例（可选）"), RECHECK("重新检查"),
   OFFICIAL("切换到官方服务"), CUSTOM("切换到自配模型")
 }
 internal data class ServiceView(
   val primary: ServiceAction, val message: String, val account: Boolean,
   val custom: Boolean = false, val cacheReason: String? = null, val revision: Long? = null,
-)
+) {
+  val hint: String get() = when {
+    primary == ServiceAction.SAMPLE -> "在 Markdown 预览中悬停英文段按 Alt+T；整篇用 工具 → 句法学习 → 开始句法学习。"
+    account && !custom -> "仍可在 Markdown 预览中按 Alt+T 查看本机已缓存的段落。"
+    custom -> "继续使用原模型，或切换到官方服务。"
+    else -> "授权后返回 Markdown 预览，悬停英文段按 Alt+T。"
+  }
+}
 internal class CacheOnly(val reason: String) : Exception()
 
 private fun encode(fields: Map<String, String>) = fields.entries.joinToString("&") {

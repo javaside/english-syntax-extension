@@ -1,5 +1,7 @@
 # 协议与数据模型参考
 
+Chrome `OfficialStatus.state` 的 `refreshUnknown` 区别于 `offline`（检查网络后重试）和 `expired`（明确失效）。弹窗和设置提示本机缓存仍可用、联网后重新授权；弹窗查看缓存仅发送 `cacheOnly: true`。
+
 隔离示例的官方入口限制请求体 256 KiB，超限 413，按连接来源限流返回 429，管理路径不对外。代理覆盖来源和 HTTPS 转发头，丢弃 Forwarded；应用使用 framework 解析，仅可在受控私网信任固定入口。演练内模拟 HTTPS 头，未验证 TLS。
 
 ## 官网与本机控制台

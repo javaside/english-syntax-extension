@@ -13,7 +13,8 @@ it("offline quota refresh preserves only the cache locator until explicit logout
   const cache = await AnalysisCache.open({ accountId: a });
   await cache.putCore("offline", "official", "cached");
   f.http.mockRejectedValueOnce(Error("offline"));
-  expect(await f.restart().status()).toMatchObject({ accountId: a, state: "offline" });
+  for (let i = 0; i < 2; i++)
+    expect(await f.restart().status()).toMatchObject({ accountId: a, state: "refreshUnknown" });
   expect(JSON.stringify(f.data)).not.toContain("refresh0");
   const restarted = f.restart();
   const partition = await restarted.accountId();
@@ -284,6 +285,7 @@ it("distinguishes unavailable quota from revoked authorization", async () => {
     .mockResolvedValueOnce(new Response(null, { status: 401 }))
     .mockResolvedValueOnce(Response.json({ error: "invalid_grant" }, { status: 400 }));
   expect(await f.auth.status()).toMatchObject({ state: "expired", accountId });
+  expect(await f.restart().status()).toMatchObject({ state: "expired", accountId });
 });
 function accountSender(
   auth: OfficialAuth,

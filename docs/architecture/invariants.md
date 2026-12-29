@@ -1,5 +1,8 @@
 # 不变量与陷阱
 
+- Chrome 空 refresh 不能证明授权失效：断网或 SW 被终止可能丢失轮换响应。保留账号定位但绝不回填旧令牌，`official-auth.test.ts` 覆盖重启、缓存和请求次数。
+- Flash 非 stop 不成功，但不能在 finish_reason 处提前放弃后续用量，否则兼容流的费用证据丢失。`ProviderTest.flashStreamFinalUsage` 覆盖同帧和独立尾帧。
+
 **IDEA 授权或恢复可用不等于同意扫描。** 无配置且无自配缓存时必须在启动与悬停手势接线前引导设置；只读转可用必须废弃旧会话，否则旧预览滚动会产生付费请求。`OfficialSessionTest.firstGestureOffersSetupInsteadOfScanningEmptyCache`、`OfficialAuthTest.recheckCannotTurnCacheOnlyGestureIntoPaidScan` 覆盖。隐藏的自配表单不得在 Apply 时覆盖原凭据（`ProfileRepositoryTest.officialApplyNeverOverwritesHiddenCustomProfile`）。
 
 **查看缓存不是解析许可。** 不能只换按钮文案或只关预载，否则额度恢复后，未命中句会被自动发送。SW 用只读文档 ID 绑定到整个会话，切换读写模式换文档，重启依旧只查缓存。`service-worker.test.ts` 的 pins an explicit official cache read 用例覆盖跨重启、账号分区及旧代次拒绝；同套件拒绝网页与子框架伪造设置操作。

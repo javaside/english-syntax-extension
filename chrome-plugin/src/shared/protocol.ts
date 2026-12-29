@@ -48,7 +48,7 @@ export type AccountAction =
   "partition" | "login" | "logout" | "logoutClear" | "custom" | "official" | "status";
 export interface OfficialStatus {
   mode: "custom" | "official";
-  state: "signedOut" | "signedIn" | "offline" | "expired";
+  state: "signedOut" | "signedIn" | "offline" | "refreshUnknown" | "expired";
   serviceStatus?: "AVAILABLE" | "NOT_CONFIGURED" | "PAUSED" | "EXHAUSTED";
   customSelected?: boolean;
   accountId?: string;

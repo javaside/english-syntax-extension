@@ -94,7 +94,12 @@ class OfficialAuthTest {
     var resets = 0
     auth.onInvalidate = { resets++ }
     status = "AVAILABLE"
-    assertEquals(ServiceAction.SAMPLE, auth.serviceView(false).primary)
+    val ready = auth.serviceView(false)
+    assertEquals(ServiceAction.SAMPLE, ready.primary)
+    assertContains(ready.primary.label, "可选")
+    assertContains(ready.hint, "Markdown 预览")
+    assertContains(ready.hint, "Alt+T")
+    assertContains(ready.hint, "开始句法学习")
     assertEquals(1, resets)
     assertFails { auth.learningAccess(null, gen) }
     assertEquals("access0", auth.learningAccess(null, auth.generation))

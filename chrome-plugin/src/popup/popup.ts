@@ -186,7 +186,12 @@ export async function createPopupPage(
       if (info.login && status.state === "stopped") {
         primary.textContent = info.login;
         alternative = login;
-        if (supported && (account?.state === "expired" || account?.mode === "custom")) {
+        if (
+          supported &&
+          (account?.state === "expired" ||
+            account?.state === "refreshUnknown" ||
+            account?.mode === "custom")
+        ) {
           secondary.textContent = "查看缓存";
           secondary.disabled = false;
           primary.after(secondary);

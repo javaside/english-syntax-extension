@@ -156,7 +156,9 @@ export class ConfigRepository {
   async readGrant(): Promise<unknown> {
     return (await this.storage.get("officialGrant.v1"))["officialGrant.v1"];
   }
-  writeGrant(grant: { origin: string; accountId: string; refresh: string | null } | null) {
+  writeGrant(
+    grant: { origin: string; accountId: string; refresh: string | null; expired?: true } | null,
+  ) {
     // Popup and options may read the preference owner, never the grant.
     return this.storage.set({
       "officialGrant.v1": grant,

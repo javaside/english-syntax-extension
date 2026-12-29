@@ -191,6 +191,41 @@ class ProviderTest {
         assertFalse(logs.list.isEmpty());
         for(var event:logs.list) assertFalse(event.getFormattedMessage().contains("private-"));
     }
+    @Test void flashStreamFinalUsage() {
+        try(var flash=CompatibleProvider.flash(server.getAddress().getPort(),"private-key")) {
+            var plan=flash.prepare(Job.Task.CHAT,"question");
+            String start="""
+                    data: {"choices":[{"delta":{"role":"assistant","content":null},"finish_reason":null}],"usage":null}
+
+                    data: {"choices":[{"delta":{"content":"Hello","reasoning_content":null},"finish_reason":null}],"usage":null}
+
+                    """;
+            String stop="data: {\"choices\":[{\"delta\":{\"content\":\"\"},\"finish_reason\":\"stop\"}]";
+            String units="\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":11,\"total_tokens\":18,\"prompt_cache_hit_tokens\":0,\"prompt_cache_miss_tokens\":7";
+            String done="}\n\ndata: [DONE]\n\n";
+            String sample=start+stop+","+units+"}"+done;
+            String split=start+stop.replace("{\"content\":\"\"}","{}")+",\"usage\":null}\n\ndata: {\"choices\":[],"+units+"}"+done;
+            for(String stream:List.of(sample,split,sample.replace(units,units+",\"completion_tokens_details\":{\"reasoning_tokens\":null}"))) {
+                scripts.add(stream);
+                var text=new StringBuilder();
+                var result=plan.attempt().invoke(false,text::append);
+                assertEquals(dev.codetui.syntax.quota.Settlement.Kind.USED,result.kind());
+                assertEquals(new dev.codetui.syntax.quota.Settlement.Usage(7,11,0),result.usage());
+                assertEquals("Hello",text.toString());
+            }
+            for(String stream:List.of(sample,split)) {
+                scripts.add(stream.replace("stop","length"));
+                var result=plan.attempt().invoke(false,t->{});
+                assertEquals(dev.codetui.syntax.quota.Settlement.Kind.PLATFORM_ERROR,result.kind());
+                assertEquals(new dev.codetui.syntax.quota.Settlement.Usage(7,11,0),result.usage());
+            }
+            for(String invalid:List.of(start+stop+done,sample.replace("\"stop\"","null"),sample.replace("18","19"),
+                    sample.replace("11","999999").replace("18","1000006"),sample.replace("data: [DONE]",""))) {
+                scripts.add(invalid);
+                assertEquals(dev.codetui.syntax.quota.Settlement.Kind.PLATFORM_ERROR,plan.attempt().invoke(false,t->{}).kind());
+            }
+        }
+    }
     @Test void flashRejectsIncompleteOrInconsistentEvidence() {
         try(var flash=CompatibleProvider.flash(server.getAddress().getPort(),"private-key")) {
             var plan=flash.prepare(Job.Task.CHAT,"question");

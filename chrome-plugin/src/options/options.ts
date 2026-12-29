@@ -432,9 +432,11 @@ export async function createOptionsPage(
           ? "当前使用自配模型。" +
             (result.state === "expired"
               ? "官方授权已失效，不影响自配模型。"
-              : result.accountId
-                ? "官方账号已连接，切换后才会使用。"
-                : "")
+              : result.state === "refreshUnknown"
+                ? info.message
+                : result.accountId
+                  ? "官方账号已连接，切换后才会使用。"
+                  : "")
           : info.message) +
         (active
           ? "。回到英文网页，点击扩展选择「开始学习」，或将鼠标停在一段英文上按 Alt+T。"
