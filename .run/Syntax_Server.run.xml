@@ -1,0 +1,11 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="Syntax Server" type="Application" factoryName="Application">
+    <option name="MAIN_CLASS_NAME" value="dev.codetui.syntax.Server" />
+    <module name="syntax-server.main" />
+    <option name="WORKING_DIRECTORY" value="$PROJECT_DIR$/server" />
+    <option name="PROGRAM_PARAMETERS" value="--spring.profiles.active=local --spring.config.location=classpath:/ --spring.config.additional-location=file:../.real-local/idea.properties,optional:file:../.real-local/github.properties" />
+    <method v="2">
+      <option name="Make" enabled="true" />
+    </method>
+  </configuration>
+</component>

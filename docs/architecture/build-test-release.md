@@ -1,8 +1,14 @@
 # 构建、测试与发布
 
+## 在 IDEA 导入后端
+
+打开仓库根目录，在 Gradle 工具窗口同步所有 Gradle 项目。根 `settings.gradle.kts` 通过 `includeBuild("server")` 关联独立的 `syntax-server` 构建，使用 JDK 21。`./gradlew projects` 的 Included builds 应列出 `:server`，可运行 `./gradlew :server:compileJava` 或继续用 `./gradlew -p server compileJava`。仅客户端的归档不含后端，会跳过关联。
+
 ## 正式 Server 的本机 GitHub 登录
 
 在下述开发 Mac 环境另需 Python 3、离线 Gradle 缓存和 `postgres:17-alpine`、`redis:8-alpine`。新建独立 [GitHub OAuth App](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps)，首页 `http://127.0.0.1:18765/login/page`，回调精确填写 `http://127.0.0.1:18765/login/github/callback`。仅本人可信机器使用 HTTP 回环。
+
+IDEA 开发：在根目录 `bash deploy/real-local.sh infra` 仅启动 PostgreSQL 和 Redis，并生成 Git 忽略、仅本人可读的 `.real-local/idea.properties`。已有 demo 占用 18765 时先 `bash deploy/local.sh stop`。从仓库根目录直接运行 `Server.java` 时，只需启用 `local`，该 profile 会自动导入 `.real-local/idea.properties` 和可选的 `.real-local/github.properties`。若缺少数据库配置，Flyway 会报 `no password was provided`，先执行上述 infra 命令，不要把口令写进仓库。也可同步 Gradle 后选 `Syntax Server` 直接 Run/Debug（JDK 21，工作目录为 server）。若 IDE 模块命名不同，在 Edit Configurations 的 classpath 选择包含 `dev.codetui.syntax.Server` 的 main 模块。GitHub 可选：执行 configure 后重启，或在本地环境中提供两个变量，勿写入共享运行配置。不要同时执行 up 和 IDEA Run。
 
 ```bash
 bash deploy/real-local.sh configure  # 终端不回显，依次输入 Client ID 与 secret
@@ -10,7 +16,7 @@ bash deploy/real-local.sh up         # 前台运行正式 bootJar；Ctrl-C 后�
 bash deploy/real-local.sh stop       # 仅停 syntaxreallocal，保留卷
 ```
 
-也可由秘密管理器同时注入 `LOGIN_GITHUB_ID`、`LOGIN_GITHUB_SECRET`，优先于 `.real-local/github`。不要在命令行写值、启用跟踪或上传 `.real-local/`（目录 700，文件 600；数据库密码需与卷一同保留）。OAuth 配置不交给 Gradle 或 Compose。无配置时页面提示不可用，不启动邮件或模型模拟。仅绑定 127.0.0.1，Postgres 19766、Redis 19767；18765 与 demo 互斥，冲突时不会自动停服。切换栈后客户端须退出旧账号再登录，旧令牌不可通用。Chrome ID `gncenmibgbfjkolajppdkpehhomdlcna`；IDEA 使用动态回环端口。
+也可由秘密管理器同时注入 `LOGIN_GITHUB_ID`、`LOGIN_GITHUB_SECRET`，优先于 `.real-local/github.properties`（旧版 `.real-local/github` 仅供脚本 up 兼容，IDEA 请重新 configure）。不要在命令行写值、启用跟踪或上传 `.real-local/`（目录 700，文件 600；数据库密码需与卷一同保留）。OAuth 配置不交给 Gradle 或 Compose。无配置时页面提示不可用，不启动邮件或模型模拟。仅绑定 127.0.0.1，Postgres 19766、Redis 19767；18765 与 demo 互斥，冲突时不会自动停服。切换栈后客户端须退出旧账号再登录，旧令牌不可通用。Chrome ID `gncenmibgbfjkolajppdkpehhomdlcna`；IDEA 使用动态回环端口。
 
 `./gradlew --offline -p server test --tests '*LocalLoginTest'` 用随机端口启动正式 Spring、独立 PostgreSQL 和仅测试的回环 GitHub，验证上游 S256、取消/失败/过期、网页跳转及两种客户端的授权确认、换票与 `/api/v1/me`，不访问真实 GitHub。
 

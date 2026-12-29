@@ -13,8 +13,8 @@ with socket.socket() as s:
     try: s.bind(("127.0.0.1", 18765))
     except OSError: sys.exit("127.0.0.1:18765 已占用或不可用（可能是 demo）。未停止或更改任何服务，请在端口空闲后重试。")'
     ;;
-  configure|stop) ;;
-  *) echo 'bash deploy/real-local.sh configure | up | stop' >&2; exit 2 ;;
+  configure|infra|stop) ;;
+  *) echo 'bash deploy/real-local.sh configure | infra | up | stop' >&2; exit 2 ;;
 esac
 
 private=.real-local
@@ -22,7 +22,7 @@ private=.real-local
 mkdir -p "$private"
 [[ -O $private ]] || exit 2
 chmod 700 "$private"
-for file in github db cache.conf; do
+for file in github db cache.conf idea.properties github.properties; do
   path=$private/$file
   [[ ! -L $path && ( ! -e $path || ( -f $path && -O $path ) ) ]] || exit 2
   if [[ -e $path ]]; then chmod 600 "$path"; fi
@@ -34,8 +34,8 @@ if [[ $1 == configure ]]; then
   [[ $client =~ ^[a-zA-Z0-9._-]+$ && $secret =~ ^[a-zA-Z0-9._-]+$ ]] || exit 2
   tmp=$(mktemp "$private/github.XXXXXXXX")
   trap 'rm -f "$tmp"' EXIT
-  printf '%s\n%s\n' "$client" "$secret" > "$tmp"
-  mv "$tmp" "$private/github"
+  printf 'login.github.id=%s\nlogin.github.secret=%s\n' "$client" "$secret" > "$tmp"
+  mv "$tmp" "$private/github.properties"
   exit 0
 fi
 
@@ -51,13 +51,21 @@ docker_local=("${clean[@]}" "DOCKER_HOST=unix://$sock" COMPOSE_DISABLE_ENV_FILE=
 dc() { "${docker_local[@]}" compose --env-file /dev/null -p syntaxreallocal -f deploy/real-local.yaml "$@"; }
 if [[ $1 == stop ]]; then dc stop; exit 0; fi
 
-"${clean[@]}" ./gradlew --offline -p server bootJar
+if [[ $1 == up ]]; then "${clean[@]}" ./gradlew --offline -p server bootJar; fi
 if [[ ! -f $private/db ]]; then openssl rand -hex 32 > "$private/db"; fi
 if [[ ! -f $private/cache.conf ]]; then
   password=$(openssl rand -hex 32)
   printf 'requirepass %s\n' "$password" > "$private/cache.conf"
 fi
+dbpass=$(<"$private/db")
+cacheline=$(<"$private/cache.conf")
+[[ $dbpass =~ ^[a-f0-9]{64}$ && $cacheline =~ ^requirepass\ [a-f0-9]{64}$ ]] || exit 2
+tmp=$(mktemp "$private/idea.XXXXXXXX")
+trap 'rm -f "$tmp"' EXIT
+printf 'spring.datasource.password=%s\nspring.data.redis.password=%s\n' "$dbpass" "${cacheline#requirepass }" > "$tmp"
+mv "$tmp" "$private/idea.properties"
 dc up -d --wait --wait-timeout 100 --no-build --pull never
+if [[ $1 == infra ]]; then exit 0; fi
 # execve env only: never pass credentials via env(1) arguments or Compose.
 exec python3 -I -c '
 import os, re, sys
@@ -65,7 +73,7 @@ from pathlib import Path
 root = Path(".real-local")
 client = os.getenv("LOGIN_GITHUB_ID", "")
 secret = os.getenv("LOGIN_GITHUB_SECRET", "")
-if not client and not secret and (root / "github").is_file():
+if not client and not secret and not (root / "github.properties").exists() and (root / "github").is_file():
     fields = (root / "github").read_bytes().splitlines()
     if len(fields) != 2: sys.exit("请重新配置 GitHub 登录。")
     client, secret = (item.decode("ascii", "replace") for item in fields)
@@ -73,7 +81,9 @@ if client or secret:
     if not all(re.fullmatch(r"[a-zA-Z0-9._-]+", v) for v in (client, secret)):
         sys.exit("请同时配置有效的 Client ID 和 secret。")
 env = {k:os.environ[k] for k in ("PATH", "HOME", "JAVA_HOME") if k in os.environ}
-env.update(LOGIN_GITHUB_ID=client, LOGIN_GITHUB_SECRET=secret,
+if client:
+    env.update(LOGIN_GITHUB_ID=client, LOGIN_GITHUB_SECRET=secret)
+env.update(SPRING_CONFIG_ADDITIONAL_LOCATION="optional:file:.real-local/github.properties",
            SPRING_DATASOURCE_PASSWORD=(root / "db").read_text().strip(),
            SPRING_DATA_REDIS_PASSWORD=(root / "cache.conf").read_text().split()[1])
 os.execvpe("java", ["java", "-jar", "server/build/libs/syntax-server.jar",

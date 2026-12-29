@@ -21,3 +21,8 @@ dependencyResolutionManagement {
 
 rootProject.name = "english-syntax-extension"
 include(":intellij-plugin")
+
+// 本地客户端打包只归档插件源码，不包含独立的后端工程。
+if (file("server/settings.gradle").isFile) {
+  includeBuild("server")
+}
