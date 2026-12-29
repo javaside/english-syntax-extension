@@ -185,6 +185,10 @@ node .superpowers/acceptance/run-core-gold-evaluation.mjs \
 
 `LoginTest` 使用 PostgreSQL 17、进程内假邮件和 127.0.0.1 假 GitHub，通过真实 HTTP 校验会话轮换、CSRF、state、绑定与发码成本保护。测试客户端在回环 HTTP 上手动回送并检查 Secure Cookie，不降低服务器 Cookie 安全配置；禁止接入真实邮件或身份方。
 
+**仅限可信单用户 Mac 联调**：仓库根 `deploy/local.sh up <实际扩展id>`（32 位 a–p），`deploy/local.sh status`、`deploy/local.sh stop`。仅接受本机 Docker Desktop desktop-linux，无 Docker 覆盖变量。需预缓存 Gradle 及依赖、local.yaml 所列镜像，不拉取。`localRuntime` 使用独立目录，不打进 bootJar。固定项目 syntaxofficiallocal，重建容器沿用 pg、kv、keys 专属卷；不要并行操作多个工作树，运行中勿 clean。Java、数据库、Redis 仅在内部网络，只有固定反代映射回环。切勿用真实身份或敏感文本：本机进程可读收件箱，HTTP 测试 Cookie 改名且无 Secure，Cookie 不隔离端口，收件箱反代不转发 Cookie。停止后保留账号、设备、积分和限流；会话与收件箱不持久化。
+
+双端测试构建指向 `http://127.0.0.1:18765`，从插件发起授权（IDEA 动态回环不变），用 `reader@example.test` 发码，另开 `http://127.0.0.1:18766/` 刷新，在原授权窗口重新填写同一邮箱和验证码、允许授权。仅模拟邮件和模型，沿用真实 CSRF、PKCE、限流及结算；每日每账号 10000 分，追问子限额 2000。示例复制 **The young engineer fixed the broken printer this morning.**（黄金集 basic-svo-1），点击详解、追问主语；其他输入仅片段占位，不保证通过校验。Node 22 `node deploy/local-test.mjs <同一id>` 走两套 HTTP 授权、计费及模拟回答，截获回调不跟随，消耗两次发码。
+
 `server` 在仓库根运行 `./gradlew -p server test`（Java 21、Gradle 9.0.0、Spring Boot 4.1.3）。本地完整门禁 `./gradlew -p server clean test bootJar`，有意升级依赖时追加 `--write-locks` 并审查锁文件。需要 Docker，BootstrapTest 通过 Testcontainers 启动 PostgreSQL 17，验证匿名拒绝、空库迁移、重启与冲突时启动失败；不注入生产秘密。
 
 push 到 main 与所有 PR 触发,四个 job:`server`(独立 Java 服务)、`chrome`(Node 22,`chrome-plugin/` 里跑全部前端门禁)、`intellij`(JDK21 + Gradle,先在 `intellij-plugin/` 里 `npm ci && npm test` 跑 web 测试)、`contracts`(契约向量)。chrome job 主链:

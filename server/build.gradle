@@ -36,3 +36,12 @@ processResources {
 }
 
 test { useJUnitPlatform() }
+
+// Exploded local classpath, never part of bootJar or the production Docker context.
+tasks.register('localRuntime', Sync) {
+    dependsOn testClasses
+    into layout.buildDirectory.dir('local')
+    from(sourceSets.main.output) { into 'classes' }
+    from(sourceSets.test.output) { include 'local/**'; into 'classes' }
+    from(configurations.runtimeClasspath) { into 'lib' }
+}

@@ -1,0 +1,77 @@
+x-service: &service
+  networks: [isolated]
+  logging: {driver: none}
+  mem_limit: 256m
+  pull_policy: never
+x-health: &health
+  interval: 2s
+  timeout: 3s
+  retries: 40
+services:
+  init:
+    <<: *service
+    image: alpine:3.20
+    volumes: [keys:/keys]
+    entrypoint: [sh, -ec]
+    command:
+      - |
+        cd /keys
+        umask 077
+        for key in spring.datasource.password spring.data.redis.password login.key quota.digest-key; do
+          if ! test -s "$$key"; then
+            head -c 48 /dev/urandom | base64 | tr -d '\n' > temp
+            test "$$(wc -c < temp)" -eq 64
+            mv temp "$$key"
+          fi
+        done
+        printf 'requirepass %s\nappendonly yes\n' "$$(cat spring.data.redis.password)" > redis.conf
+        chmod 444 *
+  db:
+    <<: *service
+    image: postgres:17-alpine
+    depends_on: {init: {condition: service_completed_successfully}}
+    volumes: [pg:/var/lib/postgresql/data, keys:/keys:ro]
+    environment:
+      POSTGRES_USER: demo
+      POSTGRES_PASSWORD_FILE: /keys/spring.datasource.password
+    healthcheck:
+      <<: *health
+      test: [CMD, pg_isready, -U, demo]
+  redis:
+    <<: *service
+    image: redis:8-alpine
+    depends_on: {init: {condition: service_completed_successfully}}
+    volumes: [kv:/data, keys:/keys:ro]
+    command: [redis-server, /keys/redis.conf]
+    healthcheck:
+      <<: *health
+      test: [CMD-SHELL, 'REDISCLI_AUTH=$$(cat /keys/spring.data.redis.password) redis-cli ping | grep -qx PONG']
+  app:
+    <<: *service
+    image: eclipse-temurin:21-jre-alpine
+    depends_on: {db: {condition: service_healthy}, redis: {condition: service_healthy}}
+    mem_limit: 768m
+    read_only: true
+    tmpfs: [/tmp]
+    user: '10001:10001'
+    volumes: [keys:/run/demo:ro, '../server/build/local:/demo:ro']
+    environment:
+      OAUTH_CHROME_ID: '${DEMO_ID:-}'
+    entrypoint: [java, -cp, '/demo/classes:/demo/lib/*', local.Demo]
+    healthcheck:
+      <<: *health
+      test: [CMD, wget, -qO-, 'http://127.0.0.1:8080/health/live']
+  web:
+    <<: *service
+    image: nginx:1.28-alpine
+    networks: [isolated, edge]
+    depends_on: {app: {condition: service_healthy}}
+    volumes: ['./local.conf:/etc/nginx/conf.d/default.conf:ro']
+    ports: ['127.0.0.1:18765:8080', '127.0.0.1:18766:8081']
+networks:
+  isolated: {internal: true}
+  edge: {}
+volumes:
+  pg: {}
+  kv: {}
+  keys: {}
