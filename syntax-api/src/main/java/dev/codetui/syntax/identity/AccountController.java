@@ -16,9 +16,12 @@ class AccountController {
     private final org.springframework.security.oauth2.server.authorization.OAuth2AuthorizationService grants;
     private final dev.codetui.syntax.ai.OfficialService service;
     private final java.util.Optional<LocalConsole> console;
+    private final java.util.Optional<LocalManagement> management;
     AccountController(DeviceSessionService devices, dev.codetui.syntax.ai.OfficialService service,
+                      java.util.Optional<LocalManagement> management,
                       java.util.Optional<LocalConsole> console,
                       org.springframework.security.oauth2.server.authorization.OAuth2AuthorizationService grants) {
+        this.management = management;
         this.service = service;
         this.console = console;
         this.devices = devices;
@@ -53,7 +56,8 @@ class AccountController {
         return "consent";
     }
 
-    @GetMapping("/") String home(Principal user, Model model) {
+    @GetMapping("/") String home(Principal user, Model model, HttpServletRequest request) {
+        model.addAttribute("manage",management.filter(m->m.trusted(request)).isPresent());
         model.addAttribute("signedIn",user!=null);
         return "home";
     }

@@ -74,6 +74,9 @@ dc() { "${docker_local[@]}" compose --env-file /dev/null -p syntaxreallocal -f d
 if [[ $1 == stop ]]; then dc stop; exit 0; fi
 
 if [[ $1 == up ]]; then "${clean[@]}" ./gradlew --offline -p syntax-api bootJar; fi
+# Capture first: a failed Docker query must never look like an empty installation.
+volumes=$("${docker_local[@]}" volume ls --format '{{.Name}}' --filter name=syntaxreallocal)
+python3 -I deploy/local-master.py <<< "$volumes"
 if [[ ! -f $private/db ]]; then openssl rand -hex 32 > "$private/db"; fi
 if [[ ! -f $private/cache.conf ]]; then
   password=$(openssl rand -hex 32)
@@ -103,6 +106,8 @@ if client or secret:
     if not all(re.fullmatch(r"[a-zA-Z0-9._-]+", v) for v in (client, secret)):
         sys.exit("请同时配置有效的 Client ID 和 secret。")
 env = {k:os.environ[k] for k in ("PATH", "HOME", "JAVA_HOME") if k in os.environ}
+if 'MODELS_MASTER_KEY' in os.environ:
+    env['MODELS_MASTER_KEY'] = os.environ['MODELS_MASTER_KEY']
 if client:
     env.update(LOGIN_GITHUB_ID=client, LOGIN_GITHUB_SECRET=secret)
 env.update(SPRING_CONFIG_ADDITIONAL_LOCATION="optional:file:.real-local/github.properties",

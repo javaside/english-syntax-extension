@@ -14,6 +14,9 @@ p,small { color:#536575; margin:0 0 24px }
 small { font-size:14px }
 button,input { border:1px solid #c5d1d5; border-radius:8px; font:inherit; color:inherit; padding:8px 16px; background:white }
 button { cursor:pointer; font-size:15px }
+a { display:inline-block; color:#10675c; font-weight:600; text-underline-offset:4px; margin-bottom:16px }
+.step a { display:table; margin:16px 0 0; padding:8px 18px; background:#10675c; color:white; border-radius:8px; text-decoration:none }
+.step a:hover { background:#0c5048 }
 button:hover { background:#eef4f3 }
 button:disabled { opacity:.6; cursor:wait }
 :focus-visible { outline:3px solid #448ae0; outline-offset:3px }

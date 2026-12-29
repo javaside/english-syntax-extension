@@ -2,6 +2,9 @@
 import { onMounted, onUnmounted, ref } from 'vue'
 import * as api from './api'
 import Dashboard from './Dashboard.vue'
+import Models from './Models.vue'
+const modelPage = location.pathname==='/manage/models'
+const catalog = ref<api.Catalog>()
 
 const state = ref<api.Session>()
 const snapshot = ref<api.Overview>()
@@ -15,6 +18,7 @@ let generation = 0
 function clear() {
   generation++
   window.clearTimeout(timer)
+  catalog.value = undefined
   state.value = undefined
   snapshot.value = undefined
   busy.value = false
@@ -39,14 +43,15 @@ async function refresh(action?:api.Action, background=false) {
     if (id!==generation) return
     if (next.stage==='READY' && !background) {
       state.value = next
-      const data = await api.overview()
+      const data = modelPage ? await api.models() : await api.overview()
       if (id!==generation) return
       if (!data) {
         next = await api.session()
         if (id!==generation) return
         if (next.stage==='READY') throw Error()
       }
-      snapshot.value = data
+      if (data && 'provider' in data) catalog.value=data
+      else snapshot.value=data
     }
     state.value = next
     if (next.stage==='READY') {
@@ -97,7 +102,7 @@ onUnmounted(() => {
       <button v-if="state && state.stage!=='SIGN_IN_REQUIRED'" :disabled="busy" @click="refresh('logout')">退出</button>
     </div>
   </div></header>
-  <main :class="{gate:!snapshot}" aria-live="polite">
+  <main :class="{gate:!snapshot && !(catalog && state?.stage==='READY' && !failure)}" aria-live="polite">
     <p v-if="notice" role="alert">{{ notice }}</p>
     <p v-if="busy">正在核对管理状态…</p>
     <template v-else-if="failure"><h1>连接异常</h1><p>{{ failure }}</p><button class="primary" @click="refresh()">重新连接</button></template>
@@ -122,6 +127,7 @@ onUnmounted(() => {
       </form>
       <small>验证后可查看 5 分钟。离开时请锁定后台。</small>
     </template>
+    <Models v-else-if="catalog && state?.stage==='READY'" :initial="catalog" :csrf="state.csrfToken" @expired="refresh()" />
     <Dashboard v-else-if="snapshot" :data="snapshot" />
   </main>
 </template>

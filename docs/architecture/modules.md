@@ -1,5 +1,7 @@
 # 模块地图
 
+W02 `syntax-portal/src/Models.vue` 从概览进入，复用 App 会话与 api.ts；`syntax-api` 的 `ai/ModelMaster.java` 仅读取外置或本机私有主密钥，`ai/ModelDrafts.java` 管理固定目录、加密、版本冲突和按版本构造受限供应商。`V10__model_drafts.sql` 只追加，独立于派发；`deploy/local-master.py` 由 real-local.sh 在检查本机卷后调用。
+
 W01 独立工程 `syntax-portal/`：`src/main.ts` 挂载 `App.vue`（会话、授权轮询和失效清屏），`api.ts` 负责同源读写与响应校验，`Dashboard.vue` 与 `style.css` 呈现只读状态、下一步和人民币预算。`App.test.ts` 测状态分支；`browser.mjs` 由 Java 测试夹具 `PortalBrowser.java` 拉起，验证生产构建与真实 Spring 会话。
 
 W01 `syntax-api` 的 `identity/LocalManagement.java` 统一旧 `LocalConsole` 与 `ManagementApi.java` 的信任边界、二次授权及账本快照；`ManagementApi` 只提供本机 JSON、登录跳转和 `PortalFiles.java` 受限读取的独立构建，不打包前端。`LoginController` 在 pending 中区分管理与读者回跳。

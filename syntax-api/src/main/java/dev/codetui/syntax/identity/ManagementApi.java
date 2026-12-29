@@ -25,9 +25,12 @@ class ManagementApi {
     private final GithubLogin github;
     private final OfficialService official;
     private final Admission admission;
+    private final dev.codetui.syntax.ai.ModelDrafts drafts;
     private final PortalFiles files=new PortalFiles(Path.of("").toAbsolutePath());
 
-    ManagementApi(LocalManagement management,LoginController login,GithubLogin github,OfficialService official,Admission admission) {
+    ManagementApi(LocalManagement management,LoginController login,GithubLogin github,OfficialService official,Admission admission,
+                  dev.codetui.syntax.ai.ModelDrafts drafts) {
+        this.drafts=drafts;
         this.management=management;
         this.login=login;
         this.github=github;
@@ -54,12 +57,45 @@ class ManagementApi {
                     s.getWriter().write("{\"error\":\"REQUEST_DENIED\"}");
                 }))
                 .authorizeHttpRequests(a->a
-                    .requestMatchers(HttpMethod.GET,"/manage","/manage/","/manage/assets/*",API+"session",API+"overview").permitAll()
+                    .requestMatchers(HttpMethod.GET,"/manage","/manage/","/manage/models","/manage/assets/*",API+"session",API+"overview").permitAll()
                     .requestMatchers(HttpMethod.POST,API+"login",API+"verify",API+"lock",API+"logout").permitAll()
+                    .requestMatchers(HttpMethod.GET,API+"models").permitAll()
+                    .requestMatchers(HttpMethod.POST,API+"models",API+"models/deepseek-flash/rotate").permitAll()
                     .anyRequest().denyAll()).build();
     }
 
-    @GetMapping({"/manage","/manage/","/manage/assets/{asset}"})
+    @GetMapping(API+"models")
+    ResponseEntity<?> models(HttpServletRequest r,Principal principal) {
+        return modelRequest(r,principal,false);
+    }
+    @PostMapping(value={API+"models",API+"models/deepseek-flash/rotate"},consumes=FORM)
+    ResponseEntity<?> save(HttpServletRequest r,Principal principal) {
+        return modelRequest(r,principal,true);
+    }
+    private ResponseEntity<?> modelRequest(HttpServletRequest r,Principal principal,boolean write) {
+        if(!management.trusted(r)) return denied();
+        var session=r.getSession();
+        synchronized(session) {
+            var state=stage(session,principal);
+            if(state!=Stage.READY) return ResponseEntity.status(state.status).body(Map.of("stage",state));
+            if(!write) return ResponseEntity.ok(drafts.metadata());
+            var fields=r.getParameterMap();
+            if(!fields.keySet().equals(java.util.Set.of("provider","model","version","apiKey"))
+                    || fields.values().stream().anyMatch(values->values.length!=1))
+                return ResponseEntity.badRequest().body(Map.of("error","INVALID_MODEL"));
+            var result=drafts.save(r.getRequestURI().endsWith("/rotate"),r.getParameter("provider"),
+                    r.getParameter("model"),r.getParameter("version"),r.getParameter("apiKey"),"github:"+management.allowed);
+            if(result.error()==null) return ResponseEntity.ok(result.data());
+            int status=switch(result.error()) {
+                case INVALID_MODEL -> 400;
+                case VERSION_CONFLICT -> 409;
+                case MASTER_UNAVAILABLE -> 503;
+            };
+            return ResponseEntity.status(status).body(Map.of("error",result.error()));
+        }
+    }
+
+    @GetMapping({"/manage","/manage/","/manage/models","/manage/assets/{asset}"})
     ResponseEntity<?> portalFile(HttpServletRequest r,@PathVariable(name="asset",required=false) String asset) {
         if(!management.trusted(r)) return denied();
         try {
@@ -162,7 +198,7 @@ class ManagementApi {
             String next=!redis ? "CHECK_REDIS" : !model ? "SET_MODEL" : !digest ? "CHECK_LEDGER" :
                     !limits || !policy.equals("CONFIGURED") ? "SET_POLICY" : "RUN_TEST";
             var checks=Map.of("database","AVAILABLE","redis",redis?"AVAILABLE":"UNAVAILABLE","trial","NOT_RUN",
-                    "model",model?"CONFIGURED":"MISSING","policy",policy,"limits",limits?"CONFIGURED":"MISSING",
+                    "model",model?"CONFIGURED":drafts.metadata().version()>0?"DRAFT":"MISSING","policy",policy,"limits",limits?"CONFIGURED":"MISSING",
                     "ledger",digest?"CONFIGURED":"MISSING");
             var budget=new Budget("CNY",yuan(row.get("used")),yuan(row.get("reserved")),yuan(row.get("site_limit")));
             return ResponseEntity.ok(Map.of("scope",scope,"checks",checks,"nextAction",next,"budget",budget));

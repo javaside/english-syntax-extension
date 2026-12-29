@@ -70,8 +70,64 @@ class LocalLoginTest {
         var s=json.readTree(r.body());
         assertEquals(stage,s.path("stage").asString());
         assertFalse(s.has("github") || s.has("account"));
-        if(status!=200) assertEquals(status,admin("overview",null).statusCode());
+        if(status!=200) {
+            assertEquals(status,admin("overview",null).statusCode());
+            assertEquals(status,admin("models",null).statusCode());
+            assertEquals(status,admin("models",DRAFT,"Origin",base.toString(),"X-CSRF-TOKEN",s.get("csrfToken").asString()).statusCode());
+        }
         return s.get("csrfToken").asString();
+    }
+    static final String DRAFT="provider=deepseek&model=deepseek-flash&version=0&apiKey=sk-test-only-0123456789abcdef";
+    static final String ROTATE="models/deepseek-flash/rotate";
+    @Test void modelDrafts() throws Exception {
+        URI saved=base;
+        var sql=app.getBean(org.springframework.jdbc.core.JdbcTemplate.class);
+        sql.execute("create schema drafts");
+        Map<String,Object> settings=Map.of("spring.datasource.hikari.schema","drafts","spring.flyway.default-schema","drafts",
+                "models.master-key","ab".repeat(32));
+        try(var server=boot(true,"42",0,null,settings)) {
+            request(begin(),null);
+            String token=stage(403,"VERIFY_REQUIRED"), code="0123456789abcdef01234567";
+            issue(code);
+            assertEquals(200,admin("verify","code="+code,"Origin",base.toString(),"X-CSRF-TOKEN",token).statusCode());
+            String[] headers={"Origin",base.toString(),"X-CSRF-TOKEN",stage(200,"READY")};
+            assertEquals(403,admin("models",DRAFT,"Origin",base.toString()).statusCode());
+            assertEquals(403,admin("models",DRAFT,"Origin","https://example.org","X-CSRF-TOKEN",headers[3]).statusCode());
+            for(String invalid:List.of(DRAFT+"&url=https://example.org",DRAFT+"&version=0",DRAFT.replace("flash","other"),DRAFT+"%0A")) {
+                var rejected=admin("models",invalid,headers);
+                assertEquals(400,rejected.statusCode());
+                assertFalse(rejected.body().contains("test-only"));
+            }
+            var result=admin("models",DRAFT,headers);
+            assertEquals(200,result.statusCode());
+            assertFalse(result.body().contains("test-only"));
+            assertEquals(409,admin("models",DRAFT,headers).statusCode());
+            String next=DRAFT.replace("=0&","=1&").replace("test-only","next-only");
+            try(var pool=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+                var a=pool.submit(()->admin(ROTATE,next,headers).statusCode());
+                var b=pool.submit(()->admin(ROTATE,next,headers).statusCode());
+                assertEquals(Set.of(200,409),Set.of(a.get(),b.get()));
+            }
+            var list=admin("models",null);
+            assertEquals(2,json.readTree(list.body()).get("version").asInt());
+            assertFalse(list.body().matches("(?s).*(only|cipher|nonce|apiKey|operator).*"));
+            assertEquals(2,sql.queryForObject("select count(distinct nonce) from drafts.model_draft where position('only'::bytea in ciphertext)=0",Integer.class));
+            assertEquals(0,sql.queryForObject("select count(*) from drafts.quota_attempt",Integer.class));
+            try(var restarted=boot(true,"42",0,null,settings)) {
+                var vault=restarted.getBean(dev.codetui.syntax.ai.ModelDrafts.class);
+                assertTrue(vault.readable(1,20261229));
+                assertTrue(vault.readable(2,20261229));
+                assertFalse(vault.readable(1,20261230));
+                assertFalse(vault.readable(3,20261229));
+            }
+            var wrong=new HashMap<>(settings);
+            wrong.put("models.master-key","cd".repeat(32));
+            try(var changed=boot(true,"42",0,null,wrong)) {
+                var vault=changed.getBean(dev.codetui.syntax.ai.ModelDrafts.class);
+                assertFalse(vault.readable(1,20261229));
+                assertFalse(vault.metadata().writable());
+            }
+        } finally { base=saved; }
     }
     @Test void manageEmpty() throws Exception {
         URI saved=base;
@@ -85,6 +141,8 @@ class LocalLoginTest {
             String code="0123456789abcdef01234567";
             issue(code);
             assertEquals(200,admin("verify","code="+code,"Origin",base.toString(),"X-CSRF-TOKEN",token).statusCode());
+            assertFalse(json.readTree(admin("models",null).body()).get("writable").asBoolean());
+            assertEquals(503,admin("models",DRAFT,"Origin",base.toString(),"X-CSRF-TOKEN",stage(200,"READY")).statusCode());
             var result=json.readTree(admin("overview",null).body());
             assertEquals("PAUSED",result.get("scope").asString());
             assertEquals("SET_MODEL",result.get("nextAction").asString());

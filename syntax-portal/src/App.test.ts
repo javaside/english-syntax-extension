@@ -24,7 +24,28 @@ function mount(...responses: (readonly [number, unknown])[]) {
   app.mount(document.body)
   return request
 }
-afterEach(() => { app.unmount(); vi.unstubAllGlobals() })
+afterEach(() => { app.unmount(); vi.unstubAllGlobals(); history.replaceState(null,'','/') })
+
+const catalog = {provider:'deepseek',model:'deepseek-flash',version:0,updatedAt:null,writable:true,
+  priceVersion:20261229,inputRate:2,outputRate:8,maxInput:131072,maxOutput:8192}
+test('模型管理缺主密钥时不收集凭据',async()=>{
+  history.replaceState(null,'','/manage/models')
+  mount(ready,[200,{...catalog,writable:false}])
+  await vi.waitFor(()=>expect(text()).toContain('主密钥'))
+  expect(document.querySelector('input')).toBeNull()
+})
+test('轮换冲突清空密钥且不重放',async()=>{
+  history.replaceState(null,'','/manage/models')
+  const request=mount(ready,[200,{...catalog,version:1,updatedAt:'2026-12-29T12:00:00Z'}],[409,{}])
+  await vi.waitFor(()=>expect(text()).toContain('替换密钥'))
+  const field=document.querySelector('input')!
+  field.value='sk-fake-only-0123456789'
+  document.querySelector('form')!.dispatchEvent(new Event('submit'))
+  expect(field.value).toBe('')
+  await vi.waitFor(()=>expect(text()).toContain('其他'))
+  expect(request).toHaveBeenCalledTimes(3)
+  expect(request).toHaveBeenLastCalledWith('/api/admin/v1/models/deepseek-flash/rotate',expect.objectContaining({headers:expect.objectContaining({'X-CSRF-TOKEN':'fresh'})}))
+})
 
 test.each([
   [401,'SIGN_IN_REQUIRED','LOGIN','使用 GitHub 登录'],

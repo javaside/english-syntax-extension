@@ -51,4 +51,24 @@ with tempfile.TemporaryDirectory(dir='.') as root:
     challenge.unlink()
     challenge.symlink_to(script.resolve())
     assert run('code')[0] != 0 and challenge.is_symlink()
+    import subprocess
+    helper = pathlib.Path('deploy/local-master.py').resolve()
+    def generate(volumes='\n'):
+        r=subprocess.run(['python3','-I',helper],cwd=root,input=volumes.encode(),capture_output=True,env={'PATH':os.environ['PATH']})
+        assert not r.stdout and not re.search(rb'[a-f0-9]{64}',r.stderr)
+        return r.returncode
+    challenge.unlink()
+    master=private/'model-master'
+    assert generate('syntaxreallocal_postgres\n')==0 and not master.exists()
+    (private/'idea.properties').touch()
+    assert generate()==0 and not master.exists()
+    (private/'idea.properties').unlink()
+    assert generate()==0 and master.stat().st_mode & 0o777==0o600
+    original=master.read_bytes()
+    assert re.fullmatch(rb'[a-f0-9]{64}',original) and generate()==0 and master.read_bytes()==original
+    master.chmod(0o644)
+    assert generate()!=0 and master.read_bytes()==original
+    master.unlink()
+    master.symlink_to(script.resolve())
+    assert generate()!=0 and master.is_symlink()
 print('Sandbox configuration, permissions and terminal code passed')

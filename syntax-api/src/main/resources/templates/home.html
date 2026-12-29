@@ -1,6 +1,6 @@
 <!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/site.css">
 <title>英语句法学习</title>
-<nav>英语句法学习<a th:href="${signedIn ? '/account' : '/login/page'}" th:text="${signedIn ? '账号与设备' : '登录 / 查看账号'}"></a></nav>
+<nav>英语句法学习<a th:href="${signedIn ? '/account' : '/login/page'}" th:text="${signedIn ? '账号与设备' : '登录 / 查看账号'}"></a><a th:if="${manage}" href="/manage">管理后台</a></nav>
 <main><h1>从一段英文，看清句子结构</h1>
 <p>在 Chrome 网页或 IDEA 的 Markdown 预览中，按成分读懂长句，点开短语看详解，或结合上下文追问。</p>
 <a class="cta" href="/sample">打开英文示例</a>

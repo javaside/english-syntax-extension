@@ -14,10 +14,33 @@ const amount = z.string().regex(/^\d+\.\d{6}$/)
 const overviewSchema = z.object({
   scope:z.enum(['PAUSED','TRIAL','TRIAL_UNAVAILABLE','OPEN']),
   checks:z.object({database:z.literal('AVAILABLE'),redis:z.enum(['AVAILABLE','UNAVAILABLE']),
-    model:setting,ledger:setting,limits:setting,policy:setting.or(z.literal('INCOMPATIBLE')),trial:z.literal('NOT_RUN')}),
+    model:setting.or(z.literal('DRAFT')),ledger:setting,limits:setting,policy:setting.or(z.literal('INCOMPATIBLE')),trial:z.literal('NOT_RUN')}),
   nextAction:z.enum(['CHECK_REDIS','SET_MODEL','CHECK_LEDGER','SET_POLICY','RUN_TEST']),
   budget:z.object({unit:z.literal('CNY'),used:amount,reserved:amount,limit:amount.nullable()})
 })
+const catalogSchema = z.strictObject({
+  provider:z.literal('deepseek'),model:z.literal('deepseek-flash'),version:z.int().nonnegative(),
+  updatedAt:z.iso.datetime().nullable(),writable:z.boolean(),priceVersion:z.int(),
+  inputRate:z.number().positive(),outputRate:z.number().positive(),maxInput:z.int(),maxOutput:z.int()
+})
+export type Catalog = z.infer<typeof catalogSchema>
+export async function models() {
+  const {status,data}=await request('models')
+  if (status===401 || status===403) return
+  if (status!==200) throw Error()
+  return catalogSchema.parse(data)
+}
+export async function save(current:Catalog,csrf:string,apiKey:string) {
+  const {provider,model,version}=current
+  const {status,data}=await request(version?'models/deepseek-flash/rotate':'models',csrf,
+    new URLSearchParams({provider,model,version:String(version),apiKey}))
+  if (status===401 || status===403) return 'expired'
+  if (status===409) return 'conflict'
+  if (status===400) return 'invalid'
+  if (status===503 && data?.error==='MASTER_UNAVAILABLE') return 'locked'
+  if (status!==200 || data?.version!==version+1) throw Error()
+  return catalogSchema.parse(data)
+}
 export type Overview = z.infer<typeof overviewSchema>
 export type Action = 'verify' | 'lock' | 'logout'
 export class DatabaseUnavailable extends Error {}

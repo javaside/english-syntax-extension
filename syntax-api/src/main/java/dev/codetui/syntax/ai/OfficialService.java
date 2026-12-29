@@ -15,8 +15,8 @@ import static org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE;
 @Service
 public final class OfficialService implements AutoCloseable {
     static final String MODEL="deepseek-flash";
-    private static final long VERSION=20261229, INPUT=2_000_000, OUTPUT=8_000_000, POINT=1000;
-    private static final int MAX_OUTPUT=8192, MAX_INPUT=131072;
+    static final long VERSION=20261229, INPUT=2_000_000, OUTPUT=8_000_000, POINT=1000;
+    static final int MAX_OUTPUT=8192, MAX_INPUT=131072;
     private final JdbcTemplate db;
     private final TransactionTemplate tx;
     private final Admission admission;

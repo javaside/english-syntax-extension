@@ -1,0 +1,92 @@
+package dev.codetui.syntax.ai;
+
+import java.security.*;
+import java.time.Instant;
+import java.util.*;
+import javax.crypto.*;
+import javax.crypto.spec.GCMParameterSpec;
+import org.springframework.core.env.Environment;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import static dev.codetui.syntax.ai.OfficialService.*;
+import static java.nio.charset.StandardCharsets.US_ASCII;
+
+/** One reviewed catalog entry. No selection, dispatch or validation of provider credentials here. */
+@Service
+public final class ModelDrafts {
+    private final JdbcTemplate db;
+    private final SecretKey master;
+    private final byte[] masterId;
+    private final SecureRandom random=new SecureRandom();
+
+    ModelDrafts(Environment env,JdbcTemplate db) throws NoSuchAlgorithmException {
+        this.db=db;
+        master=ModelMaster.load(env);
+        masterId=master==null ? null : MessageDigest.getInstance("SHA-256").digest(master.getEncoded());
+    }
+
+    public record Metadata(String provider,String model,long priceVersion,long inputRate,long outputRate,
+                           int maxInput,int maxOutput,int version,String updatedAt,boolean writable) {}
+    private Metadata describe(int version,Instant time,boolean writable) {
+        return new Metadata("deepseek",MODEL,VERSION,INPUT/1_000_000,OUTPUT/1_000_000,MAX_INPUT,MAX_OUTPUT,
+                version,time==null?null:time.toString(),writable);
+    }
+    public Metadata metadata() {
+        return db.query("select version,created_at,master_id,price_version from model_draft order by version desc limit 1",
+                rs->rs.next()?describe(rs.getInt(1),rs.getTimestamp(2).toInstant(),master!=null &&
+                        MessageDigest.isEqual(masterId,rs.getBytes(3)) && rs.getLong(4)==VERSION):describe(0,null,master!=null));
+    }
+
+    private byte[] crypt(int mode,int version,byte[] nonce,byte[] payload) throws GeneralSecurityException {
+        Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(mode,master,new GCMParameterSpec(128,nonce));
+        cipher.updateAAD(("syntax:model:v1:deepseek:"+MODEL+":"+VERSION+":"+version).getBytes(US_ASCII));
+        return cipher.doFinal(payload);
+    }
+
+    public enum Failure { INVALID_MODEL, VERSION_CONFLICT, MASTER_UNAVAILABLE }
+    public record Result(Metadata data,Failure error) {}
+    public Result save(boolean rotate,String provider,String model,String version,String key,String operator) {
+        if(!"deepseek".equals(provider) || !MODEL.equals(model) || !version.matches(rotate?"[1-9][0-9]{0,8}":"0")
+                || !key.matches("sk-[A-Za-z0-9_-]{16,509}")) return new Result(null,Failure.INVALID_MODEL);
+        var current=metadata();
+        if(!current.writable()) return new Result(null,Failure.MASTER_UNAVAILABLE);
+        if(current.version()!=Integer.parseInt(version)) return new Result(null,Failure.VERSION_CONFLICT);
+        if(rotate && !readable(current.version(),VERSION)) return new Result(null,Failure.MASTER_UNAVAILABLE);
+        int next=current.version()+1;
+        byte[] nonce=new byte[12];
+        random.nextBytes(nonce);
+        try {
+            byte[] sealed=crypt(Cipher.ENCRYPT_MODE,next,nonce,key.getBytes(US_ASCII));
+            // Concurrent saves compete for the same PK, including the very first insert.
+            return db.query("""
+                    insert into model_draft(version,model,price_version,master_id,nonce,ciphertext,operator)
+                    values (?,?,?,?,?,?,?) on conflict(version) do nothing returning created_at
+                    """,rs->rs.next()?new Result(describe(next,rs.getTimestamp(1).toInstant(),true),null):
+                        new Result(null,Failure.VERSION_CONFLICT),next,MODEL,VERSION,masterId,nonce,sealed,operator);
+        } catch(GeneralSecurityException unavailable) { return new Result(null,Failure.MASTER_UNAVAILABLE); }
+    }
+
+    private byte[] open(int version,long priceVersion) {
+        if(master==null || priceVersion!=VERSION || version<1) return null;
+        return db.query("select nonce,ciphertext from model_draft where version=? and price_version=? and model=? and master_id=?",
+                rs->{
+                    if(!rs.next()) return null;
+                    try { return crypt(Cipher.DECRYPT_MODE,version,rs.getBytes(1),rs.getBytes(2)); }
+                    catch(GeneralSecurityException invalid) { return null; }
+                },version,priceVersion,MODEL,masterId);
+    }
+    public boolean readable(int version,long priceVersion) {
+        var key=open(version,priceVersion);
+        if(key==null) return false;
+        Arrays.fill(key,(byte)0);
+        return true;
+    }
+    // Package only. Future authorized trial must pin both versions and close the provider.
+    CompatibleProvider pinned(int version,long priceVersion) {
+        var key=open(version,priceVersion);
+        if(key==null) throw new IllegalStateException("MODEL_UNAVAILABLE");
+        try { return CompatibleProvider.flash(new String(key,US_ASCII)); }
+        finally { Arrays.fill(key,(byte)0); }
+    }
+}

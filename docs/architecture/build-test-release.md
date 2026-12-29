@@ -37,6 +37,10 @@ env -i PATH="$PATH" HOME="$HOME" JAVA_HOME="${JAVA_HOME:-}" ./gradlew --offline 
 
 `portal.yml` 单独安装、测试、类型检查并构建，再运行浏览器验收。`PortalBrowser` 先检查端口，再在新目录用独立 PostgreSQL、Redis 和回环 GitHub 测试上游启动 Spring；只有绑定成功才执行 `syntax-portal/browser.mjs`，不要单独启动该脚本。Chromium 核对匿名 401、登录前清除 Cookie 后回到登录页且不重放、手动重新登录、普通账号及未验证管理员 403、验证后 200、锁定和模拟时钟推进 300 秒后 403、重新验证、断网恢复及退出 401。不使用真实凭据、不发起模型请求。端口占用请中止，不操作现有服务。
 
+W02：上述浏览器流程还从概览进入 `/manage/models`，新增、替换测试密钥、刷新并检查待验证状态。完整后端用 `-PisolatedTests test bootJar`；`python3 -I deploy/real-local-test.py` 仅在沙箱验证生成与保护，不启动真实 infra。
+
+本机 Docker Desktop（Mac）`infra` / `up` 仅在无 syntaxreallocal 卷、私有目录为空或仅有 github.properties、无外置主密钥时独占生成 `.real-local/model-master`（600，目录 700），单一 local 自动读取 `local-console.directory` 下该文件，不写入 idea.properties。请与数据库分开安全备份。旧安装缺失时不补发；由部署者恢复原件或注入 `MODELS_MASTER_KEY`（独立随机 32 字节的 64 位十六进制编码，外置优先，非 local 只能外置）。仅确认从未保存过草稿时才能初始化新值。不得使用账本密钥、命令行或请求体采集。主密钥更换未提供迁移，错配请恢复，不清库。模型 API Key 仅在网页录入。
+
 **人工启动（仅新环境，与隔离验收二选一）**：GitHub 回调为 `http://127.0.0.1:18765/login/github/callback`。
 
 在可信 Mac/Linux 从根执行 `bash deploy/real-local.sh configure`、`bash deploy/real-local.sh infra`，`./gradlew --offline -p syntax-api bootJar`。由部署者在 Java 进程环境注入 `LOCAL_CONSOLE_GITHUB_ID`（指定 GitHub 数字 ID），从根运行 `java -jar syntax-api/build/libs/syntax-api.jar --spring.profiles.active=local --spring.config.location=classpath:/` 或用共享 Syntax Server 启动项（工作目录 `syntax-api`，同样注入 ID）；不要用清环境的 up 替代。数据库启动失败先核对 19766、infra 生成配置路径、卷和密码是否配套；不要清卷。Redis 19767 不通时概览报告缺项。

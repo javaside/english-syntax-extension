@@ -17,7 +17,7 @@ public final class PortalBrowser {
             stack.startDependencies();
             stack.subject = 43;
             stack.app = stack.boot(true,"42",18765,null,Map.of("official.enabled","false",
-                    "official.api-key","","quota.digest-key","","quota.limits",""));
+                    "models.master-key","ac".repeat(32),"official.api-key","","quota.digest-key","","quota.limits",""));
             var child = new ProcessBuilder("node",args[0]).redirectError(ProcessBuilder.Redirect.INHERIT).start();
             try {
                 var reader = child.inputReader();
