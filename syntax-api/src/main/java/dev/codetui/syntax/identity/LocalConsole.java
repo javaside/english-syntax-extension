@@ -30,100 +30,49 @@ import static org.springframework.http.HttpStatus.*;
 @RequestMapping("/console")
 class LocalConsole {
     private final String allowed;
-    private final Path directory;
+    private final LocalManagement management;
     private final Clock clock;
     private final JdbcTemplate db;
     private final TransactionTemplate tx;
-    private final IdentityService identities;
-    private final DeviceSessionService devices;
     private final OfficialService service;
     private final Admission admission;
 
-    LocalConsole(Environment env, Optional<Clock> clock, JdbcTemplate db, TransactionTemplate tx,
-                 IdentityService identities, DeviceSessionService devices, OfficialService service, Admission admission) {
-        local=Arrays.equals(env.getActiveProfiles(),new String[]{"local"});
-        allowed=IdentityService.localGithub(env);
-        directory=Path.of(env.getProperty("local-console.directory",".real-local"));
+    LocalConsole(LocalManagement management, Optional<Clock> clock, JdbcTemplate db, TransactionTemplate tx,
+                 OfficialService service, Admission admission) {
+        this.management=management;
+        allowed=management.allowed;
         this.clock=clock.orElseGet(Clock::systemUTC);
         this.db=db;
         this.tx=tx;
-        this.identities=identities;
-        this.devices=devices;
         this.service=service;
         this.admission=admission;
     }
 
     @Bean @Order(3)
-    SecurityFilterChain localManagement(HttpSecurity http) throws Exception {
+    SecurityFilterChain localConsoleSecurity(HttpSecurity http) throws Exception {
         return http.securityMatcher("/console").logout(l->l.disable()).requestCache(c->c.disable())
                 .exceptionHandling(e->e.authenticationEntryPoint((r,s,f)->s.setStatus(403))
                         .accessDeniedHandler((r,s,f)->s.setStatus(403)))
                 .authorizeHttpRequests(a->a.anyRequest().authenticated()).build();
     }
 
-    private final boolean local;
-    boolean listed(String github) { return !allowed.isEmpty() && allowed.equals(github); }
-    boolean localSetup() { return local; }
-    boolean bootstrap() { return local && allowed.isEmpty(); }
+    boolean listed(String github) { return management.listed(github); }
+    boolean localSetup() { return management.localSetup(); }
+    boolean bootstrap() { return management.bootstrap(); }
 
     // Avoid sendError dispatch to the stateless fallback (which would replace 403 with 401).
     @ExceptionHandler(ResponseStatusException.class)
     void deny(HttpServletResponse response) { response.setStatus(403); }
 
-    private String operator(HttpServletRequest r, Principal principal) {
-        String host="127.0.0.1:"+r.getLocalPort();
-        var session=r.getSession();
-        UUID id=UUID.fromString(principal.getName());
-        if (!"127.0.0.1".equals(r.getRemoteAddr()) || !"127.0.0.1".equals(r.getLocalAddr())
-                || !host.equals(r.getHeader("Host")) || r.getQueryString()!=null || r.getHeader("Authorization")!=null
-                || Collections.list(r.getHeaderNames()).stream().map(h->h.toLowerCase(Locale.ROOT))
-                        .anyMatch(h->h.startsWith("x-forwarded-") || h.equals("forwarded"))
-                || "POST".equals(r.getMethod()) && !("http://"+host).equals(r.getHeader("Origin"))
-                || !listed(LoginController.githubId(session,id)) || !id.equals(identities.owner("github",allowed))
-                || !devices.active(id)) throw new ResponseStatusException(FORBIDDEN);
-        return "github:"+allowed;
-    }
-
-    // Atomic rename before comparison: even a wrong guess consumes this issuance across sessions.
-    private boolean consume(String code) {
-        Path claimed=directory.resolve(".used-"+UUID.randomUUID());
-        try {
-            if(Files.isSymbolicLink(directory)) return false;
-            Files.move(directory.resolve("challenge"),claimed,StandardCopyOption.ATOMIC_MOVE);
-            try {
-                if(!Files.isRegularFile(claimed,LinkOption.NOFOLLOW_LINKS) || Files.size(claimed)>100) return false;
-                var parts=Files.readString(claimed,US_ASCII).split(":",-1);
-                if(parts.length!=2 || !parts[0].matches("[0-9]{10}") || !parts[1].matches("[a-f0-9]{64}")
-                        || !code.matches("[a-f0-9]{24}")) return false;
-                long age=clock.instant().getEpochSecond()-Long.parseLong(parts[0]);
-                return age>=0 && age<120 && MessageDigest.isEqual(HexFormat.of().parseHex(parts[1]),
-                        MessageDigest.getInstance("SHA-256").digest(code.getBytes(US_ASCII)));
-            } finally { Files.deleteIfExists(claimed); }
-        } catch(IOException | GeneralSecurityException failure) { return false; }
-    }
-
-    private record Grant(String session, Instant until) {}
-    private boolean unlocked(HttpSession session) {
-        return session.getAttribute("consoleGrant") instanceof Grant g && session.getId().equals(g.session())
-                && clock.instant().isBefore(g.until());
-    }
-
     private static String yuan(long micros) { return BigDecimal.valueOf(micros,6).stripTrailingZeros().toPlainString(); }
     @GetMapping String page(HttpServletRequest r, Principal principal, Model model) {
         HttpSession session=r.getSession();
         synchronized(session) {
-            operator(r,principal);
-            if(!unlocked(session)) return "unlock";
+            management.operator(r,principal);
+            if(!management.unlocked(session)) return "unlock";
             model.addAttribute("notice",session.getAttribute("consoleNotice"));
             session.removeAttribute("consoleNotice");
-            var values=db.queryForMap("""
-                    select coalesce(version,0) as version, paused, preload_paused, scope_epoch as epoch, trial_account, trial_github, site_limit, account_limit, chat_limit,
-                           coalesce(used,0) as used, coalesce(reserved,0) as reserved,
-                           budget_level(coalesce(used,0)::numeric+coalesce(reserved,0),site_limit) as pressure
-                    from (select 1) anchor left join quota_active on true left join quota_policy using(version)
-                    left join quota_bucket on kind='SITE' and owner='00000000-0000-0000-0000-000000000000'
-                        and day=(now() at time zone 'UTC')::date
-                    """);
+            var values=management.snapshot();
             model.addAttribute("scope",values.get("trial_account")==null ? "已向所有授权账号开放" :
                     UUID.fromString(principal.getName()).equals(values.get("trial_account")) && allowed.equals(values.get("trial_github"))
                             ? "仅本人试用" : "试用身份已变化，请暂停后重新确认");
@@ -216,19 +165,16 @@ class LocalConsole {
     String act(HttpServletRequest r,HttpServletResponse response,Principal principal,Model model) {
         HttpSession session=r.getSession();
         synchronized(session) {
-            String operator=operator(r,principal);
+            String operator=management.operator(r,principal);
             String action=field(r,"action");
             if(action.equals("verify")) {
-                if(!consume(field(r,"code"))) return problem(response,model,403,"口令错误、已用或过期，请重新生成。");
-                r.changeSessionId();
-                new HttpSessionCsrfTokenRepository().saveToken(null,r,response);
-                session.setAttribute("consoleGrant",new Grant(session.getId(),clock.instant().plusSeconds(300)));
+                if(!management.verify(r,response)) return problem(response,model,403,"口令错误、已用或过期，请重新生成。");
                 session.setAttribute("consoleNotice","已验证，5 分钟后自动锁定。");
                 return "redirect:/console";
             }
-            if(!unlocked(session)) return problem(response,model,403,"控制台已锁定，请重新验证。");
+            if(!management.unlocked(session)) return problem(response,model,403,"控制台已锁定，请重新验证。");
             if(action.equals("lock")) {
-                session.removeAttribute("consoleGrant");
+                management.lock(session);
                 return "redirect:/account";
             }
             boolean changed;

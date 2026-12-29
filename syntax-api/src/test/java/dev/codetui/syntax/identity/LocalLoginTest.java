@@ -56,6 +56,110 @@ class LocalLoginTest {
         } finally { base=saved; }
     }
 
+    static final String ADMIN="/api/admin/v1/";
+    HttpResponse<String> admin(String endpoint,String body,String... headers) throws Exception {
+        var b=HttpRequest.newBuilder(base.resolve(ADMIN+endpoint));
+        if(headers.length>0) b.headers(headers);
+        if(body!=null) b.header("Content-Type","application/x-www-form-urlencoded").POST(HttpRequest.BodyPublishers.ofString(body));
+        return browser.send(b.build(),HttpResponse.BodyHandlers.ofString());
+    }
+    String stage(int status,String stage) throws Exception {
+        var r=admin("session",null);
+        assertEquals(status,r.statusCode());
+        assertTrue(r.headers().firstValue("Content-Type").orElse("").startsWith("application/json"));
+        var s=json.readTree(r.body());
+        assertEquals(stage,s.path("stage").asString());
+        assertFalse(s.has("github") || s.has("account"));
+        if(status!=200) assertEquals(status,admin("overview",null).statusCode());
+        return s.get("csrfToken").asString();
+    }
+    @Test void manageEmpty() throws Exception {
+        URI saved=base;
+        var sql=app.getBean(org.springframework.jdbc.core.JdbcTemplate.class);
+        sql.execute("create schema blank");
+        try(var empty=boot(true,"42",0,null,Map.of("spring.datasource.hikari.schema","blank",
+                "spring.flyway.default-schema","blank","official.enabled","false","official.api-key","",
+                "quota.digest-key","","quota.limits",""))) {
+            request(begin(),null);
+            String token=stage(403,"VERIFY_REQUIRED");
+            String code="0123456789abcdef01234567";
+            issue(code);
+            assertEquals(200,admin("verify","code="+code,"Origin",base.toString(),"X-CSRF-TOKEN",token).statusCode());
+            var result=json.readTree(admin("overview",null).body());
+            assertEquals("PAUSED",result.get("scope").asString());
+            assertEquals("SET_MODEL",result.get("nextAction").asString());
+            assertEquals("MISSING",result.at("/checks/model").asString());
+            assertEquals("MISSING",result.at("/checks/policy").asString());
+            assertEquals("AVAILABLE",result.at("/checks/redis").asString());
+            assertTrue(result.at("/budget/limit").isNull());
+            assertEquals(0,sql.queryForObject("select count(*) from blank.quota_policy",Integer.class));
+            assertEquals(0,sql.queryForObject("select count(*) from blank.quota_attempt",Integer.class));
+            sql.execute("alter table blank.quota_bucket rename to offline_bucket");
+            assertEquals(503,admin("overview",null).statusCode());
+        } finally { base=saved; }
+    }
+    @Test void manageFiles(@org.junit.jupiter.api.io.TempDir java.nio.file.Path root) throws Exception {
+        var assets=java.nio.file.Files.createDirectories(root.resolve("syntax-portal/dist/assets"));
+        var source=java.nio.file.Files.writeString(root.resolve("source.js"),"private");
+        java.nio.file.Files.writeString(assets.resolveSibling("index.html"),"portal");
+        java.nio.file.Files.writeString(assets.resolve("index-Abcdef01.js"),"built");
+        java.nio.file.Files.createSymbolicLink(assets.resolve("link-Abcdef01.js"),source);
+        java.nio.file.Files.writeString(assets.resolve("index-Abcdef01.js.map"),"private");
+        java.nio.file.Files.writeString(assets.resolve("source.js"),"private");
+        for(var cwd:List.of(root,java.nio.file.Files.createDirectory(root.resolve("syntax-api")))) {
+            var files=new PortalFiles(cwd);
+            assertEquals("portal",new String(files.read(null),UTF_8));
+            assertEquals("built",new String(files.read("index-Abcdef01.js"),UTF_8));
+            for(String name:List.of("link-Abcdef01.js","index-Abcdef01.js.map","source.js","../../../source.js","../index.html"))
+                assertThrows(java.io.IOException.class,()->files.read(name));
+        }
+        assertTrue(request("/manage/../source.js",null).statusCode()>=400);
+        assertTrue(request("/manage/assets/test.js.map",null).statusCode()>=400);
+    }
+    @Test void manageMatrix() throws Exception {
+        String guest=stage(401,"SIGN_IN_REQUIRED");
+        String origin=base.toString();
+        assertEquals(403,admin("session",null,"Authorization","Bearer learning").statusCode());
+        assertEquals(403,admin("login","_csrf="+enc(guest)).statusCode());
+        subject=43;
+        try {
+            String url=location(admin("login","_csrf="+enc(guest),"Origin",origin));
+            var callback=URI.create(location(request(url,null)));
+            assertEquals("/manage",location(request(callback.getPath()+"?"+callback.getRawQuery(),null)));
+            String reader=stage(403,"FORBIDDEN");
+            assertEquals(403,admin("verify","code=x","Origin",origin,"X-CSRF-TOKEN",reader).statusCode());
+            assertEquals(200,admin("logout","","Origin",origin,"X-CSRF-TOKEN",reader).statusCode());
+        } finally { subject=42; }
+        request(begin(),null);
+        String token=stage(403,"VERIFY_REQUIRED");
+        String code="0123456789abcdef01234567", form="code="+code;
+        issue(code);
+        assertEquals(403,admin("verify",form,"Origin",origin).statusCode());
+        assertEquals(403,admin("verify",form,"Origin",origin+"1","X-CSRF-TOKEN",token).statusCode());
+        assertEquals(403,admin("verify",form,"Origin",origin,"X-CSRF-TOKEN",token,"Forwarded","for=example").statusCode());
+        assertEquals(403,admin("verify?code=x",form,"Origin",origin,"X-CSRF-TOKEN",token).statusCode());
+        assertEquals(200,admin("verify",form,"Origin",origin,"X-CSRF-TOKEN",token).statusCode());
+        String ready=stage(200,"READY");
+        assertEquals(403,admin("lock","","Origin",origin,"X-CSRF-TOKEN",token).statusCode());
+        assertEquals(403,admin("overview",null,"Authorization","Bearer learning").statusCode());
+        assertEquals(403,admin("overview",null,"X-Forwarded-Host","example").statusCode());
+        assertEquals(403,admin("overview",null,"Origin","https://example.org").statusCode());
+        var overview=admin("overview",null);
+        assertEquals(200,overview.statusCode());
+        assertFalse(overview.body().contains("dummy-secret"));
+        assertEquals("NOT_RUN",json.readTree(overview.body()).at("/checks/trial").asString());
+        assertTrue(request("/console",null).body().contains("/sample"));
+        assertEquals(200,admin("lock","","Origin",origin,"X-CSRF-TOKEN",ready).statusCode());
+        stage(403,"VERIFY_REQUIRED");
+        assertEquals(403,admin("verify",form,"Origin",origin,"X-CSRF-TOKEN",ready).statusCode());
+        issue(code);
+        assertEquals(200,admin("verify",form,"Origin",origin,"X-CSRF-TOKEN",ready).statusCode());
+        now=now.plusSeconds(300);
+        String expired=stage(403,"VERIFY_REQUIRED");
+        assertEquals(200,admin("logout","","Origin",origin,"X-CSRF-TOKEN",expired).statusCode());
+        stage(401,"SIGN_IN_REQUIRED");
+    }
+
     @Test void localConsole() throws Exception {
         assertTrue(request("/",null).body().contains("/sample"));
         assertTrue(request("/sample",null).body().contains("<article"));
@@ -98,9 +202,9 @@ class LocalLoginTest {
                 .header("X-Forwarded-For","127.0.0.1").build(), HttpResponse.BodyHandlers.discarding()).statusCode());
         var cookies=((CookieManager)browser.cookieHandler().orElseThrow()).getCookieStore().getCookies();
         String cookie=cookies.stream().filter(c->c.getName().equals("syntax-real-local")).findFirst().orElseThrow().getValue();
-        try(var socket=new Socket("127.0.0.1",base.getPort())) {
+        for(String path:List.of("/console",ADMIN+"session",ADMIN+"overview","/manage")) try(var socket=new Socket("127.0.0.1",base.getPort())) {
             socket.setSoTimeout(3000);
-            socket.getOutputStream().write(("GET /console HTTP/1.1\r\nHost: forged.invalid:"+base.getPort()
+            socket.getOutputStream().write(("GET "+path+" HTTP/1.1\r\nHost: forged.invalid:"+base.getPort()
                     +"\r\nCookie: syntax-real-local="+cookie+"\r\nConnection: close\r\n\r\n").getBytes(UTF_8));
             assertTrue(new String(socket.getInputStream().readAllBytes(),UTF_8).startsWith("HTTP/1.1 403"));
         }
@@ -118,6 +222,11 @@ class LocalLoginTest {
         assertEquals(302,request("/console",token+scope+"&action=trial&confirm=yes").statusCode());
         assertEquals(409,request("/console",token+scope+"&action=open&confirm=yes").statusCode());
         assertTrue(request("/account",null).body().contains("服务可用"));
+        var summary=json.readTree(admin("overview",null).body());
+        assertEquals("TRIAL",summary.get("scope").asString());
+        assertEquals("1.250000",summary.at("/budget/limit").asString());
+        assertEquals("CNY",summary.at("/budget/unit").asString());
+        assertEquals("RUN_TEST",summary.get("nextAction").asString());
         var operatorBrowser=browser;
         try {
             fresh(); subject=43; request(begin(),null);
@@ -233,6 +342,10 @@ class LocalLoginTest {
         return boot(configured,allowed,0,null);
     }
     ConfigurableApplicationContext boot(boolean configured,String allowed,int port,dev.codetui.syntax.ai.Provider model) {
+        return boot(configured,allowed,port,model,Map.of());
+    }
+    ConfigurableApplicationContext boot(boolean configured,String allowed,int port,dev.codetui.syntax.ai.Provider model,
+                                         Map<String,Object> overrides) {
         var boot = new SpringApplication(Server.class);
         boot.setAdditionalProfiles("local");
         boot.addInitializers(ctx -> {
@@ -258,6 +371,7 @@ class LocalLoginTest {
                 props.put("login.github.token", fake + "/token");
                 props.put("login.github.user", fake + "/user");
             }
+            props.putAll(overrides);
             ctx.getEnvironment().getPropertySources().addFirst(new MapPropertySource("fixture", props));
             ctx.getBeanFactory().registerSingleton("clock", new Clock() {
                 public ZoneId getZone() { return ZoneOffset.UTC; }
@@ -376,6 +490,8 @@ class LocalLoginTest {
         assertEquals(200, result.statusCode());
         var tokens = json.readTree(result.body());
         assertFalse(tokens.get("refresh_token").asString().isBlank());
+        for(String endpoint:List.of("session","overview"))
+            assertEquals(403,admin(endpoint,null,"Authorization","Bearer "+tokens.get("access_token").asString()).statusCode());
         var me = browser.send(HttpRequest.newBuilder(base.resolve("/api/v1/me"))
                 .header("Authorization", "Bearer " + tokens.get("access_token").asString()).build(), HttpResponse.BodyHandlers.ofString());
         assertEquals(200, me.statusCode());

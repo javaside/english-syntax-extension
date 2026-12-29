@@ -1,5 +1,7 @@
 # 模块地图
 
+W01 `syntax-api` 的 `identity/LocalManagement.java` 统一旧 `LocalConsole` 与 `ManagementApi.java` 的信任边界、二次授权及账本快照；`ManagementApi` 只提供本机 JSON、登录跳转和 `PortalFiles.java` 受限读取的独立构建，不打包前端。`LoginController` 在 pending 中区分管理与读者回跳。
+
 `syntax-api/Dockerfile` 仅打包 Java 21 bootJar。`deploy/compose.yaml` 编排一次性假数据环境；`proxy.conf.example` 是 Nginx 示例而非现网配置；`check.sh` 负责栈生命周期与入口探针，临时编译 `deploy/DispatchDrill.java`（不进 bootJar），在一次性容器内用真实 core HTTP 请求对比缺策略与有预算时回环假上游的收包数（0/1），另验账本结算与预留归零；`restore-check.sh` 复用该生命周期，在离线副本上验证删除重放。
 
 每个源文件一行职责。**绝大多数 `*.ts` 旁边都有同名 `*.test.ts`**(下表不重复列出),想知道某模块的确切行为,读它的测试比读实现快。

@@ -52,8 +52,8 @@ public final class OfficialService implements AutoCloseable {
         if(!"peak-2-8".equals(env.getProperty("official.pricing"))) absent.add("official.pricing");
         if(!ledger.digestReady()) absent.add("quota.digest-key");
         if(!admission.configured()) absent.add("quota.limits");
-        String key=absent.isEmpty()?env.getProperty("official.api-key",""):"";
-        if(absent.isEmpty() ? !key.matches("[A-Za-z0-9._-]{1,512}") : !env.containsProperty("official.api-key"))
+        String key=env.getProperty("official.api-key","");
+        if(!key.matches("[A-Za-z0-9._-]{1,512}"))
             absent.add("official.api-key");
         missing=List.copyOf(absent);
         owned=injected.isEmpty() && missing.isEmpty()?CompatibleProvider.flash(key):null;

@@ -26,7 +26,7 @@ public class LoginController {
         return null;
     }
     private record Binding(User user, String expected, Instant expires) {}
-    private record Pending(OAuth2AuthorizationRequest auth, Instant expires) {}
+    private record Pending(OAuth2AuthorizationRequest auth, Instant expires, boolean management) {}
     private final IdentityService identities;
     private final MailSender mail;
     private final LoginLimits limits;
@@ -93,6 +93,10 @@ public class LoginController {
 
     @PostMapping("/github")
     void begin(HttpServletRequest request, HttpServletResponse response) {
+        begin(request,response,false);
+    }
+
+    void begin(HttpServletRequest request, HttpServletResponse response, boolean management) {
         var session = request.getSession();
         synchronized (session) {
             if (rejectExpiredBinding(request, response)) return;
@@ -101,7 +105,7 @@ public class LoginController {
                 response.setStatus(403);
                 return;
             }
-            session.setAttribute("pending", new Pending(auth, clock.instant().plusSeconds(300)));
+            session.setAttribute("pending", new Pending(auth, clock.instant().plusSeconds(300), management));
             response.setStatus(302);
             response.setHeader("Location", auth.getAuthorizationRequestUri());
         }
@@ -132,6 +136,7 @@ public class LoginController {
                 return problem(session, response, model, failed);
             }
             if (!clock.instant().isBefore(p.expires())) return problem(session, response, model, expired);
+            if (p.management()) session.setAttribute("resume", "/manage");
             finish("github", subject, request, response);
             return response.getStatus() == 403 ? problem(session, response, model, failed) : null;
         }

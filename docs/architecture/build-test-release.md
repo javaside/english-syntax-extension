@@ -26,7 +26,13 @@ bash deploy/real-local.sh stop       # 仅停 syntaxreallocal，保留卷
 
 也可由秘密管理器同时注入 `LOGIN_GITHUB_ID`、`LOGIN_GITHUB_SECRET`，优先于 `.real-local/github.properties`（旧版 `.real-local/github` 仅供脚本 up 兼容，IDEA 请重新 configure）。不要在命令行写值、启用跟踪或上传 `.real-local/`（目录 700，文件 600；数据库密码需与卷一同保留）。OAuth 配置不交给 Gradle 或 Compose。无配置时页面提示不可用，不启动邮件或模型模拟。仅绑定 127.0.0.1，Postgres 19766、Redis 19767；18765 与 demo 互斥，冲突时不会自动停服。切换栈后客户端须退出旧账号再登录，旧令牌不可通用。Chrome ID `gncenmibgbfjkolajppdkpehhomdlcna`；IDEA 使用动态回环端口。
 
-### 本机开通与轮换（仅个人可信电脑，禁止反代）
+### W01 同源管理端联调（Java 端，前端另交付）
+
+在可信 Mac/Linux 从根执行 `bash deploy/real-local.sh configure`、`bash deploy/real-local.sh infra`，`./gradlew --offline -p syntax-api bootJar`。由部署者在 Java 进程环境注入 `LOCAL_CONSOLE_GITHUB_ID`（指定 GitHub 数字 ID），从根运行 `java -jar syntax-api/build/libs/syntax-api.jar --spring.profiles.active=local --spring.config.location=classpath:/` 或用共享 Syntax Server 启动项（工作目录 `syntax-api`，同样注入 ID）；不要用清环境的 up 替代。数据库启动失败先核对 19766、infra 生成配置路径、卷和密码是否配套；不要清卷。Redis 19767 不通时概览报告缺项。
+
+前端交付后另开终端 `cd syntax-portal && npm ci && npm run build -- --watch`（单次构建去掉 `-- --watch`）。Vite base `/manage/`；浏览 `http://127.0.0.1:18765/manage`，登录后从根执行 `bash deploy/real-local.sh code`。`PortalFiles` 每次只读可信 `syntax-portal/dist/index.html` 和 assets 下带八字符 hash 的 js/css/woff2/png/webp/svg，禁止链接、源码映射和子目录；不要向 dist 放私有内容或开放写权限。不启动 Vite 代理。无构建时入口 404，可直接联调 [JSON](protocol.md)。`LocalLoginTest` 覆盖权限矩阵、真实插件票据拒绝、空库、读故障与路径边界；全量门禁见上方 M0 隔离联调。尚无真实浏览器前端验收。
+
+### 旧控制台开通与轮换（仅个人可信电脑，禁止反代；非 W01 操作步骤）
 
 1. 先 configure、up，浏览 `http://127.0.0.1:18765/`，点登录，从 `/account` 抄本人 GitHub 数字 ID。没有模型配置也能登录。停止前台应用后改用 IDEA 启动 `local`（`up` 不转发模型环境变量）。仅在确认 Flash 峰值价格仍为输入 2、输出 8 元/百万时配置。
 2. 参照 `application.properties` 注释，通过 Spring 本机配置或 IDEA 环境变量设置 `local-console.github-id`、整组 `official.*`、`quota.digest-key`（至少 32 字节独立随机值的 Base64）及 `quota.limits=60,120,120,4,8,8`（账号/IP/全站每分钟及同序并发）。摘要键与卷一起安全备份，丢失不要直接新建。密钥不得写入共享启动项、命令行或提交到仓库。

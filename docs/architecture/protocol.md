@@ -1,5 +1,12 @@
 # 协议与数据模型参考
 
+## W01 本机管理（仅单一 local profile）
+
+`identity/ManagementApi` 独立浏览器过滤链 `/api/admin/v1`，不接受 Authorization、转发头、查询串或跨源 Origin。Host 必须精确为 127.0.0.1:本地端口，POST 必带同源 Origin、Spring 会话 CSRF（X-CSRF-TOKEN 或表单 _csrf），表单编码。`LocalManagement` 与 `/console` 共用回环门、当前 GitHub 用户/绑定/账号有效性复核、120 秒单次口令、绑定 Session ID 的 300 秒授权及 UTC 当日账本查询。生产 `/admin`、插件 OAuth 不走此链。
+
+- GET `/session` → `{stage,nextAction,csrfToken}`：401 SIGN_IN_REQUIRED（LOGIN 或 CONFIGURE_LOGIN）、403 FORBIDDEN（LOGOUT）或 VERIFY_REQUIRED（VERIFY）、200 READY（OVERVIEW）。POST `/login` 顶层表单跳 GitHub，回跳目标随服务端 pending 保存，成功固定回 `/manage`。POST `/verify` 提交 code，成功轮换 session 与 CSRF；POST `/lock` 回到待验证，POST `/logout` 销毁网页登录。每次变更后重取 session。
+- GET `/overview` 非 READY 仅返回阶段和对应状态码；成功返回 scope（PAUSED/TRIAL/OPEN，存量策略范围，不代表可用性）、checks（database/redis/model/policy/ledger/limits/trial）、nextAction、budget（unit=CNY，used/reserved/limit 为六位小数字符串，未设上限 null）。旧模型配置仅表明配置状态，绝非凭据验证；trial 永为 NOT_RUN，零模型探测。数据库读失败 503 DATABASE_UNAVAILABLE，无金额；Redis 不通为 200 + UNAVAILABLE。
+
 Chrome `OfficialStatus.state` 的 `refreshUnknown` 区别于 `offline`（检查网络后重试）和 `expired`（明确失效）。弹窗和设置提示本机缓存仍可用、联网后重新授权；弹窗查看缓存仅发送 `cacheOnly: true`。
 
 隔离示例的官方入口限制请求体 256 KiB，超限 413，按连接来源限流返回 429，管理路径不对外。代理覆盖来源和 HTTPS 转发头，丢弃 Forwarded；应用使用 framework 解析，仅可在受控私网信任固定入口。演练内模拟 HTTPS 头，未验证 TLS。
