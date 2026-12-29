@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-[[ $# == 0 && ! -L build && -x chrome-plugin/node_modules/.bin/vite ]] || exit 2
+[[ ! -L build && -x chrome-plugin/node_modules/.bin/vite ]] || exit 2
+[[ $# == 0 || ( $# == 1 && $1 == --m0 ) ]] || exit 2
+isolated=(env -i PATH="$PATH" HOME="$HOME" JAVA_HOME="${JAVA_HOME:-}")
 mkdir -p build
 work=$(mktemp -d "$PWD/build/local-clients.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
@@ -14,7 +16,7 @@ export VITE_OFFICIAL_ORIGIN=http://127.0.0.1:18765 VITE_OFFICIAL_ID=gncenmibgbfj
 unset VITE_DEV_OFFICIAL_ID VITE_DEV_OFFICIAL_ORIGIN NODE_ENV
 (
   cd "$work"
-  node --input-type=module <<'JS'
+  node --input-type=module "-" "${1:-}" <<'JS'
 import { readFileSync, writeFileSync } from 'node:fs';
 const origin = process.env.VITE_OFFICIAL_ORIGIN;
 function patch(path, before, after) {
@@ -32,6 +34,7 @@ manifest.host_permissions = ['http://127.0.0.1/*'];
 manifest.optional_host_permissions = manifest.optional_host_permissions.filter(x => !manifest.host_permissions.includes(x));
 writeFileSync(file, JSON.stringify(manifest));
 patch('chrome-plugin/src/background/config-repository.ts', String.raw`!/^https:\/\/[a-z0-9.-]+$/.test(origin)`, `origin !== "${origin}"`);
+if (process.argv[2] === '--m0') process.exit(0);
 const base = 'intellij-plugin/src/main/kotlin/dev/codetui/englishsyntax/';
 const auth = base + 'settings/OfficialAuth.kt';
 patch(auth, 'OFFICIAL_ORIGIN: String? = null', `OFFICIAL_ORIGIN: String? = "${origin}"`);
@@ -48,8 +51,13 @@ patch(test, 'assertNull(repo.officialAuth)\n    repo.save', `assertEquals("${ori
     repo.save`);
 JS
   (cd chrome-plugin && npm run build)
+  if [[ ${1:-} == --m0 ]]; then exit 0; fi
   ./gradlew --offline --no-configuration-cache -x buildSearchableOptions :intellij-plugin:buildPlugin :intellij-plugin:test --tests '*OfficialAuthTest.oneCallbackPerGrant'
 )
+if [[ ${1:-} == --m0 ]]; then
+  "${isolated[@]}" ./gradlew --offline -p server m0 -Pextension="$work/chrome-plugin/dist"
+  exit 0
+fi
 node deploy/local-clients-test.mjs "$work/chrome-plugin/dist"
 mkdir "$work/out"
 mv "$work/chrome-plugin/dist" "$work/out/chrome"

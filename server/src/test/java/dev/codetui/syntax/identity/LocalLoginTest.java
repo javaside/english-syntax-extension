@@ -228,9 +228,13 @@ class LocalLoginTest {
         return boot(configured,"42");
     }
     ConfigurableApplicationContext boot(boolean configured,String allowed) {
+        return boot(configured,allowed,0,null);
+    }
+    ConfigurableApplicationContext boot(boolean configured,String allowed,int port,dev.codetui.syntax.ai.Provider model) {
         var boot = new SpringApplication(Server.class);
         boot.setAdditionalProfiles("local");
         boot.addInitializers(ctx -> {
+            if(model!=null) ctx.getBeanFactory().registerSingleton("model",model);
             var props = new HashMap<String,Object>();
             props.put("spring.datasource.url", db.getJdbcUrl());
             props.put("spring.datasource.username", db.getUsername());
@@ -259,12 +263,16 @@ class LocalLoginTest {
                 public Instant instant() { return now; }
             });
         });
-        var context = boot.run("--server.port=0", "--server.address=127.0.0.1");
+        var context = boot.run("--server.port="+port, "--server.address=127.0.0.1");
         base = URI.create("http://127.0.0.1:" + context.getEnvironment().getRequiredProperty("local.server.port"));
         return context;
     }
 
     @BeforeAll void start() throws Exception {
+        startDependencies();
+        app = boot(true);
+    }
+    void startDependencies() throws Exception {
         db.start(); redis.start();
         github = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         fake = "http://127.0.0.1:" + github.getAddress().getPort();
@@ -288,7 +296,6 @@ class LocalLoginTest {
         github.createContext("/user", req -> reply(req,
                 "Bearer fixture-token".equals(req.getRequestHeaders().getFirst("Authorization")), "{\"id\":"+subject+"}"));
         github.start();
-        app = boot(true);
     }
 
     static byte[] digest(String value) {

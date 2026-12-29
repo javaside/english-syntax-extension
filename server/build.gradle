@@ -35,7 +35,31 @@ processResources {
     from('../shared-fixtures/contracts.json') { into 'shared-prompts/v1' }
 }
 
-test { useJUnitPlatform() }
+test {
+    useJUnitPlatform()
+    if (project.hasProperty('isolatedTests')) {
+        workingDir layout.buildDirectory.dir('isolated/server').get().asFile
+        doFirst {
+            workingDir.mkdirs()
+            copy { from '../shared-fixtures/official-ai-v1.json'; into workingDir.parent + '/shared-fixtures' }
+        }
+        systemProperty 'user.home', workingDir.absolutePath
+        environment 'DOCKER_CONFIG', workingDir.absolutePath
+    }
+}
+
+// Run outside the checkout's config search path (.real-local imports).
+tasks.register('m0', JavaExec) {
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'dev.codetui.syntax.identity.ChromeLearning'
+    doFirst {
+        def extension = file(project.property('extension'))
+        workingDir extension.parentFile.parentFile
+        systemProperty 'user.home', workingDir.absolutePath
+        environment 'DOCKER_CONFIG', workingDir.absolutePath
+        args file('../deploy/m0.mjs'), extension
+    }
+}
 
 // Exploded local classpath, never part of bootJar or the production Docker context.
 tasks.register('localRuntime', Sync) {

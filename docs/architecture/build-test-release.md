@@ -2,6 +2,12 @@
 
 Chrome `official.spec.ts` 用回环假服务切换 EXHAUSTED → AVAILABLE，多窗口换号通过导出分区核对而非在界面暴露 ID。`deploy/local-clients-test.mjs` 另在固定 ID 的本机构建中替换 SW 的 identity 和 fetch，主动关闭发起授权的弹窗页，检查返回设置页、NOT_CONFIGURED 与请求清单，不接真实栈。
 
+## M0 隔离联调（可选，不发布）
+
+根目录 `env -i PATH="$PATH" HOME="$HOME" JAVA_HOME="${JAVA_HOME:-}" bash deploy/local-clients.sh --m0`。要求本地 Node 22、Chrome npm 依赖和 Playwright Chromium、JDK 21、Gradle 离线依赖、本机 Docker socket 和 Testcontainers 镜像。复用 `git archive HEAD` 的 Chrome 本机构建（未提交客户端改动不生效），后端和脚本用当前目录。Spring 必须先绑定本机 127.0.0.1:18765，冲突即失败，不停止已有服务。测试在临时构建目录启动，不读仓库 `.real-local`；PG、Redis、模拟 GitHub、模拟 Flash SSE、英文页均独立动态端口。结束删除临时构建，不覆盖 `build/local-clients`。全量后端可用同一净环境执行 `./gradlew --offline -p server -PisolatedTests test bootJar`。
+
+`ChromeLearning` 使用测试类路径和 `LocalLoginTest` 夹具；`deploy/m0.mjs` 在两个新 profile 用 CDP 点击 `chrome.action.openPopup()` 的原生弹窗，普通标签打开同 URL 会被 `sender.tab` 门拒绝。只把 `launchWebAuthFlow` 的窗口换成可操作标签，原样交还 Spring 同意页 POST 的 Chromium 回调 Location；不替换 fetch、不写授权。真实过滤链、PKCE、设备令牌、控制台二次验证、仅本人策略、网关、账本和 Flash 客户端都在链上。以请求清单、原页内容、控制台计量和 PG 结算交叉验收。未覆盖原生身份窗口、系统 Alt+T、真实 GitHub/供应商与账单。
+
 ## 在 IDEA 导入后端
 
 打开仓库根目录，在 Gradle 工具窗口同步所有 Gradle 项目。根 `settings.gradle.kts` 通过 `includeBuild("server")` 关联独立的 `syntax-server` 构建，使用 JDK 21。`./gradlew projects` 的 Included builds 应列出 `:server`，可运行 `./gradlew :server:compileJava` 或继续用 `./gradlew -p server compileJava`。仅客户端的归档不含后端，会跳过关联。

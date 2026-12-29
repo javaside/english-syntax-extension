@@ -1,0 +1,46 @@
+package dev.codetui.syntax.ai;
+
+import com.sun.net.httpserver.HttpServer;
+import java.net.InetSocketAddress;
+import java.util.concurrent.CopyOnWriteArrayList;
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static dev.codetui.syntax.ai.Job.*;
+
+/** Only replace the Flash upstream, not its cost bounds, wire codec or service policy. */
+public final class ChromeModel implements AutoCloseable {
+    public final CopyOnWriteArrayList<Task> calls = new CopyOnWriteArrayList<>();
+    private final HttpServer http;
+    private final CompatibleProvider flash;
+    public Provider provider() { return flash; }
+
+    public ChromeModel() throws Exception {
+        http = HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
+        flash = CompatibleProvider.flash(http.getAddress().getPort(),"dummy");
+        http.createContext("/chat/completions", x -> {
+            try(x) {
+                String prompt = JSON.readTree(x.getRequestBody()).at("/messages/0/content").asString();
+                Task task = prompt.contains("Numbered sentence requests:") ? Task.CORE :
+                        prompt.contains("为什么用 fixed") ? Task.CHAT : Task.DETAIL;
+                calls.add(task);
+                if (!prompt.contains("The young engineer fixed the broken printer this morning.")) {
+                    x.sendResponseHeaders(400,-1); return;
+                }
+                var answer = new StringBuilder();
+                new local.DemoModel().prepare(task,prompt).attempt().invoke(false,answer::append);
+                String reply = """
+                        data: {"choices":[{"index":0,"delta":{"content":%s},"finish_reason":"stop"}]}
+
+                        data: {"choices":[],"usage":{"prompt_tokens":500,"completion_tokens":100,"total_tokens":600}}
+
+                        data: [DONE]
+
+                        """.formatted(JSON.writeValueAsString(answer.toString()));
+                x.getResponseHeaders().set("Content-Type","text/event-stream");
+                x.sendResponseHeaders(200,0);
+                x.getResponseBody().write(reply.getBytes(UTF_8));
+            }
+        });
+        http.start();
+    }
+    public void close() { flash.close(); http.stop(0); }
+}

@@ -9,7 +9,7 @@ import tools.jackson.databind.json.JsonMapper;
 import java.util.*;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
-final class DemoModel implements Provider {
+public final class DemoModel implements Provider {
     private static final JsonMapper JSON = new JsonMapper();
     private static final String SAMPLE = "The young engineer fixed the broken printer this morning.";
     private record Part(int startToken,int endToken,String role,String translation) {}
