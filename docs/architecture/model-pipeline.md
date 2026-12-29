@@ -16,6 +16,8 @@ Chrome 授权独立于模型适配器。构建固定 `VITE_OFFICIAL_ORIGIN`（�
 
 Flash 按 [DeepSeek 流式样本](https://api-docs.deepseek.com/api/create-chat-completion/) 接受中间 usage 为 null、末帧空内容与 stop 同携用量；兼容空 delta 对象后单独 choices=[] 用量帧。成功必须有正文、stop、合法用量和流终止 [DONE]。reasoning_tokens 缺省或 null 不扣减输出，非空需在 0..completion_tokens，按完整 completion_tokens 计一次；输入、输出上界及可选总数一致性校验不变。
 
+V8 在 `quota_active` 同时保存试用账号 UUID 与 GitHub 数字 ID，不用级联外键（注销不能解限）。两者为空才不限制账号。试用时，摘要、预留及两次认领在持有活动行共享锁的事务内核对请求账号、单一 local 配置和原绑定；按账号、身份行顺序 `FOR SHARE`，等待并重检并发禁用、删除或改绑。范围不符返回 PAUSED，不给新预留；认领拒绝仍提交退款。启停或写范围递增 `scope_epoch`，预留记录当时值，首派和降级均拒绝旧代；改预算只换版本，保留范围。切换运营者不转移试用权，须暂停再明确开启。禁止旧版服务与 V8 共用试用库（旧代码不检查范围）。
+
 V6 按 UTC 全站已用加预留分级，达到 80% WARN、90% PRELOAD（两类详解）、100% ALL；SITE 桶更新或策略切换下调限额（V7 按 UTC 当日同一笔已用加预留比较新旧限额）向上跨级时，同事务写入目标级别的安全事件并在提交后发 PostgreSQL `budget_alert` 通知，释放后按实时压力重算。人工暂停独立，OPEN 不解除预算门。预留和两次认领都持 quota_active 共享锁，暂停或版本切换更新同一行；暂停先提交则后续认领拒绝并退款，不撤销已提交的派发。
 
 `quota_active` 指向不可变 `quota_policy`，迁移不填任何价格和预算。输入按完整模板 UTF-8 字节、输出和隐藏按各自上限分别乘每百万单位微货币价格并向上取整，合计再按每积分微货币数向上取整。费率必须能覆盖供应商封装等额外开销，未经核实不得启用。缺策略、缺 `quota.digest-key`（Base64 编码至少 32 随机字节）或运算溢出拒绝预留。

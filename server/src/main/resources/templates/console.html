@@ -1,7 +1,7 @@
 <!doctype html><html lang="zh"><meta charset="utf-8"><meta name="referrer" content="same-origin"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/site.css">
 <title>本机控制台</title><nav><a href="/account">账号与设备</a><a href="/console">刷新用量</a></nav>
 <h1>本机控制台</h1><strong role="status" th:text="${notice}"></strong>
-<h2 th:text="${version == 0 ? '尚未创建预算' : (paused ? '已暂停' : '开关已开启')}"></h2>
+<h2 th:text="${version == 0 ? '尚未创建预算' : (paused ? '已暂停' : scope)}"></h2>
 <form th:if="${compatible and version != 0 and !paused}" method="post" th:action="@{/console}"><button class="stop" name="action" value="pause">暂停新请求</button> 已派发的请求仍可能产生费用。</form>
 <p>DeepSeek Flash · 今日全站估算（元）</p>
 <strong th:text="|已用 ${spent} · 预留 ${held}|"></strong> <span th:if="${version != 0}" th:text="| / 上限 ${budget}|"></span>
@@ -12,8 +12,13 @@
 <p th:if="${missing.isEmpty() and redis}">配置齐全，Redis 可达。尚不能证明供应商凭据、余额或模型可用。</p>
 <small>北京时间每天 08:00 重置。按每百万输入 2 元、输出 8 元估算，非实际账单。单次最多预留 0.32768 元、328 积分；预算太小可能无法解析。修复、降级和详解可能另计费。变价请先暂停。</small>
 <main th:if="${compatible and redis and missing.isEmpty()}">
-<section th:if="${version != 0 and paused}"><h2>开始提供服务</h2>
+<section th:if="${version != 0 and paused}"><h2>仅本人试用</h2>
+<form method="post" th:action="@{/console}"><input type="hidden" name="version" th:value="${version}"><input type="hidden" name="epoch" th:value="${epoch}">
+<label><input type="checkbox" name="confirm" value="yes" required> 仅允许当前账号的授权设备向 DeepSeek 发送内容，由我承担费用。</label>
+<button name="action" value="trial">开启仅本人试用</button></form>
+<h2>向所有授权账号开放</h2>
 <form method="post" th:action="@{/console}"><input type="hidden" name="version" th:value="${version}">
+<input type="hidden" name="epoch" th:value="${epoch}">
 <label><input type="checkbox" name="confirm" value="yes" required> 允许所有已授权账号在预算内发送内容给 DeepSeek，由我承担费用。</label>
 <button name="action" value="open">启用付费请求</button></form></section>
 <section><h2 th:text="${version == 0 ? '设置每日上限' : '调整每日上限'}"></h2>

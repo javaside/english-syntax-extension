@@ -6,7 +6,7 @@ Chrome `OfficialStatus.state` 的 `refreshUnknown` 区别于 `offline`（检查�
 
 ## 官网与本机控制台
 
-公开 GET `/`、`/sample` 和 `/site.css`；浏览器登录后 `/account` 仅按当前账号读取用量，无设备权限。独立 `/console` 只在单一 local 下接受 127.0.0.1 两端、Host 精确匹配监听端口、无转发头、无认证头或查询串、真实 GitHub 登录 subject 等于 `local-console.github-id` 且仍归当前活跃账号的会话。GET 未解锁只显示验证表单。POST 同源 Origin、CSRF、表单 action=verify，终端 96 位口令只存时间和摘要，120 秒，先原子移走再校验，失败亦消费。成功轮换会话 ID 与 CSRF，授权仅绑定新会话 ID 五分钟；换号、退出、lock 或超时失效。budget（site 元、points、chat、version）、open（version）需 confirm=yes，pause 可在 Redis 掉线时执行。启停和版本审计仅取服务器核验的操作人。生产 `/admin` 链不接受此授权。
+公开 GET `/`、`/sample` 和 `/site.css`；浏览器登录后 `/account` 仅按当前账号读取用量，无设备权限。独立 `/console` 只在单一 local 下接受 127.0.0.1 两端、Host 精确匹配监听端口、无转发头、无认证头或查询串、真实 GitHub 登录 subject 等于 `local-console.github-id` 且仍归当前活跃账号的会话。GET 未解锁只显示验证表单。POST 同源 Origin、CSRF、表单 action=verify，终端 96 位口令只存时间和摘要，120 秒，先原子移走再校验，失败亦消费。成功轮换会话 ID 与 CSRF，授权仅绑定新会话 ID 五分钟；换号、退出、lock 或超时失效。budget（site 元、points、chat、version）、trial 或 open（version、epoch）需 confirm=yes。只从暂停态开启，过期表单拒绝；trial 只绑定当前已验证账号，open 才清除限制。pause 可在 Redis 掉线时执行。试用范围外账号只见 PAUSED，不显示管理入口或配置；仅单一 local 尚无有效白名单时，GitHub 登录者在账号页可见首次终端配置说明，不能网页自授。启停和版本审计仅取服务器核验的操作人。生产 `/admin` 链不接受此授权。
 
 ## 登录账号服务状态
 

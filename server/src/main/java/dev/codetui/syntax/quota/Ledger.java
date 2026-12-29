@@ -1,6 +1,7 @@
 package dev.codetui.syntax.quota;
 
 import dev.codetui.syntax.ai.Job;
+import dev.codetui.syntax.identity.IdentityService;
 import dev.codetui.syntax.ai.TemplateCatalog;
 import dev.codetui.syntax.security.DeviceSessionService.Principal;
 import org.springframework.beans.factory.annotation.Value;
@@ -46,11 +47,13 @@ public final class Ledger {
     private final TransactionTemplate tx;
     private final Clock clock;
     private final byte[] secret;
+    private final String allowed;
     private final TemplateCatalog catalog = new TemplateCatalog();
     private final JsonMapper json = JsonMapper.builder().build();
 
     Ledger(JdbcTemplate db, PlatformTransactionManager manager, Optional<Clock> clock,
-           @Value("${quota.digest-key:}") String key) {
+           @Value("${quota.digest-key:}") String key, org.springframework.core.env.Environment env) {
+        this.allowed=IdentityService.localGithub(env);
         this.db = db;
         this.tx = new TransactionTemplate(manager);
         tx.setPropagationBehavior(PROPAGATION_REQUIRES_NEW);
@@ -60,10 +63,19 @@ public final class Ledger {
 
     private LocalDate today() { return LocalDate.ofInstant(clock.instant(), ZoneOffset.UTC); }
 
-    private Optional<PricePolicy> policy() {
+    private record Active(PricePolicy price,long epoch,UUID account,String github) {}
+    private Active policy() {
         return db.query("""
-                select p.* from quota_active a join quota_policy p using(version) for share of a
-                """, Ledger::price).stream().findFirst();
+                select p.*,a.scope_epoch,a.trial_account,a.trial_github
+                from quota_active a join quota_policy p using(version) for share of a
+                """, (r,i)->new Active(price(r,i),r.getLong("scope_epoch"),r.getObject("trial_account",UUID.class),
+                r.getString("trial_github"))).stream().findFirst().orElse(null);
+    }
+
+    // Keep both locks through commit. A new owner of the same subject does not inherit the trial.
+    private boolean permits(Active active,UUID account) {
+        return active.account==null || active.account.equals(account) && allowed.equals(active.github)
+                && IdentityService.lockGithub(db,account,allowed);
     }
 
     static PricePolicy price(java.sql.ResultSet r, int i) throws java.sql.SQLException {
@@ -99,14 +111,16 @@ public final class Ledger {
 
     public Summary summary(UUID accountId,boolean configured,boolean reachable,long expectedVersion,int minimumInput) {
         return tx.execute(s -> {
-            var p=policy().orElse(null);
+            var active=policy();
+            var p=active==null ? null : active.price;
             var day=today();
             var reset=day.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant();
             if(p==null) return new Summary(new Quota(0,0,reset,0,ServiceStatus.NOT_CONFIGURED),0,0);
             var account=balance(day,"ACCOUNT",accountId);
             long remaining=account.remaining(p.accountLimit());
             ServiceStatus status;
-            if(!configured || expectedVersion!=0 && expectedVersion!=p.version()) status=ServiceStatus.NOT_CONFIGURED;
+            if(!permits(active,accountId)) status=ServiceStatus.PAUSED;
+            else if(!configured || expectedVersion!=0 && expectedVersion!=p.version()) status=ServiceStatus.NOT_CONFIGURED;
             else if(!reachable || db.queryForObject("""
                     select paused or exists(select from quota_pause where account_id=? and until_at>?) from quota_active
                     """,Boolean.class,accountId,Timestamp.from(clock.instant()))) status=ServiceStatus.PAUSED;
@@ -165,7 +179,8 @@ public final class Ledger {
         return tx.execute(s -> {
             var active = policy();
             checkDuplicate(actor,key,job,hash);
-            var p = active.orElseThrow(Ledger::paused);
+            if(active==null || !permits(active,actor.accountId())) throw paused();
+            var p = active.price;
             var cost = p.maximum(prompt);
             if(bounds!=null) {
                 if(bounds.version!=p.version() || bounds.output>p.outputMax() || bounds.hidden>p.hiddenMax()) throw paused();
@@ -182,10 +197,10 @@ public final class Ledger {
             // Unique insert arbitrates even across different UTC bucket locks. Check before limits.
             if (db.update("""
                     insert into quota_request(id,account_id,device_id,idem_key,task,template_version,digest,
-                        policy_version,reserved_day,created_at,micros,points,client) values (?,?,?,?,?,?,?,?,?,?,?,?,?)
+                        policy_version,reserved_day,created_at,micros,points,client,scope_epoch) values (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                     on conflict(account_id,idem_key) do nothing
                     """, id,actor.accountId(),actor.deviceId(),key,job.task().name(),job.templateVersion(),hash,
-                    p.version(),day,Timestamp.from(clock.instant()),cost.micros(),cost.points(),job.client().name()) == 0) {
+                    p.version(),day,Timestamp.from(clock.instant()),cost.micros(),cost.points(),job.client().name(),active.epoch) == 0) {
                 checkDuplicate(actor,key,job,hash);
                 throw paused();
             }
@@ -221,12 +236,12 @@ public final class Ledger {
     }
 
     record Hold(UUID id, LocalDate day, UUID account, String task, long version, long micros, long points,
-                String status, Instant deadline) {}
+                String status, Instant deadline, long epoch) {}
     Hold hold(UUID id) {
         return db.query("select * from quota_request where id=? for update", (r,i) ->
                 new Hold(id,r.getObject("reserved_day",LocalDate.class),r.getObject("account_id",UUID.class),
                         r.getString("task"),r.getLong("policy_version"),r.getLong("micros"),r.getLong("points"),
-                        r.getString("status"),r.getTimestamp("created_at").toInstant().plusSeconds(900)),id)
+                        r.getString("status"),r.getTimestamp("created_at").toInstant().plusSeconds(900),r.getLong("scope_epoch")),id)
                 .stream().findFirst().orElseThrow(Ledger::claimed);
     }
     void complete(Hold h, UUID attempt, String status, long points) {
@@ -257,6 +272,7 @@ public final class Ledger {
         var active = policy();
         var h = hold(id);
         if (!h.status.equals(fallback ? "FALLBACK" : "RESERVED")) throw claimed();
+        boolean authorized=active!=null && active.epoch==h.epoch && permits(active,h.account);
         boolean fresh = fallback || !day.equals(h.day);
         if (!fallback && h.day.isBefore(day)) lock(h.day,"SITE",SITE);
         var target = lock(day,"SITE",SITE);
@@ -264,8 +280,8 @@ public final class Ledger {
         lock(h.day,"ACCOUNT",h.account);
         if (h.task.equals("CHAT")) lock(h.day,"CHAT",h.account);
         var failure = gate(h.account,h.task,day);
-        if (secret.length < 32 || active.filter(p -> p.version() == h.version &&
-                (fresh ? target.remaining(p.siteLimit()) >= h.micros : target.used <= p.siteLimit()-target.reserved)).isEmpty())
+        if (secret.length < 32 || !authorized || active.price.version()!=h.version ||
+                (fresh ? target.remaining(active.price.siteLimit()) < h.micros : target.used > active.price.siteLimit()-target.reserved))
             failure = paused();
         if (failure == null && db.queryForList("""
                 select d.id from quota_request r join accounts a on a.public_id=r.account_id

@@ -41,7 +41,8 @@ class LocalConsole {
 
     LocalConsole(Environment env, Optional<Clock> clock, JdbcTemplate db, TransactionTemplate tx,
                  IdentityService identities, DeviceSessionService devices, OfficialService service, Admission admission) {
-        allowed=Arrays.equals(env.getActiveProfiles(),new String[]{"local"}) ? env.getProperty("local-console.github-id","") : "";
+        local=Arrays.equals(env.getActiveProfiles(),new String[]{"local"});
+        allowed=IdentityService.localGithub(env);
         directory=Path.of(env.getProperty("local-console.directory",".real-local"));
         this.clock=clock.orElseGet(Clock::systemUTC);
         this.db=db;
@@ -60,7 +61,9 @@ class LocalConsole {
                 .authorizeHttpRequests(a->a.anyRequest().authenticated()).build();
     }
 
-    boolean listed(String github) { return allowed.matches("[1-9][0-9]{0,19}") && allowed.equals(github); }
+    private final boolean local;
+    boolean listed(String github) { return !allowed.isEmpty() && allowed.equals(github); }
+    boolean bootstrap() { return local && allowed.isEmpty(); }
 
     // Avoid sendError dispatch to the stateless fallback (which would replace 403 with 401).
     @ExceptionHandler(ResponseStatusException.class)
@@ -113,13 +116,16 @@ class LocalConsole {
             model.addAttribute("notice",session.getAttribute("consoleNotice"));
             session.removeAttribute("consoleNotice");
             var values=db.queryForMap("""
-                    select coalesce(version,0) as version, paused, preload_paused, site_limit, account_limit, chat_limit,
+                    select coalesce(version,0) as version, paused, preload_paused, scope_epoch as epoch, trial_account, trial_github, site_limit, account_limit, chat_limit,
                            coalesce(used,0) as used, coalesce(reserved,0) as reserved,
                            budget_level(coalesce(used,0)::numeric+coalesce(reserved,0),site_limit) as pressure
                     from (select 1) anchor left join quota_active on true left join quota_policy using(version)
                     left join quota_bucket on kind='SITE' and owner='00000000-0000-0000-0000-000000000000'
                         and day=(now() at time zone 'UTC')::date
                     """);
+            model.addAttribute("scope",values.get("trial_account")==null ? "已向所有授权账号开放" :
+                    UUID.fromString(principal.getName()).equals(values.get("trial_account")) && allowed.equals(values.get("trial_github"))
+                            ? "仅本人试用" : "试用身份已变化，请暂停后重新确认");
             model.addAllAttributes(values);
             long version=(long)values.get("version");
             if(version!=0) model.addAttribute("budget",yuan((long)values.get("site_limit")));
@@ -130,18 +136,6 @@ class LocalConsole {
             model.addAttribute("redis",admission.reachable());
             return "console";
         }
-    }
-
-    private boolean pause(boolean stop,long expected,String operator) {
-        if(!stop && (!service.missingSettings().isEmpty() || !admission.reachable())) return false;
-        return tx.execute(s->{
-            var version=db.queryForList("select version from quota_active for update",Long.class);
-            if(version.isEmpty() || !service.initialized()) return false;
-            if(!stop && version.getFirst()!=expected) return false;
-            db.update("update quota_active set paused=?,preload_paused=?",stop,stop);
-            db.update("insert into admin_audit(operator,action,version) values (?,?,?)",operator,stop?"ALL":"OPEN",version.getFirst());
-            return true;
-        });
     }
 
     private static String field(HttpServletRequest r,String name) {
@@ -177,15 +171,28 @@ class LocalConsole {
             try {
                 if(!action.equals("pause") && !field(r,"confirm").equals("yes")) throw new IllegalArgumentException();
                 switch(action) {
-                    case "pause" -> { changed=pause(true,0,operator); message="已暂停新派发。"; }
-                    case "open" -> { changed=pause(false,number(r,"version"),operator); message="已允许付费请求，仍受预算和限流约束。"; }
+                    case "pause", "trial", "open" -> {
+                        boolean stop=action.equals("pause");
+                        var mode=stop ? OfficialService.Access.ALL : action.equals("trial") ? OfficialService.Access.TRIAL : OfficialService.Access.OPEN;
+                        changed=service.switchAccess(mode,stop?0:number(r,"version"),stop?0:number(r,"epoch"),
+                                UUID.fromString(principal.getName()),allowed);
+                        message=switch(mode) {
+                            case ALL -> "已暂停新派发。";
+                            case TRIAL -> "已开启仅本人试用。";
+                            case OPEN -> "已向所有授权账号开放付费请求。";
+                        };
+                    }
                     case "budget" -> {
                         long version=number(r,"version"), points=number(r,"points"), chat=number(r,"chat");
                         String site=field(r,"site");
                         if(!site.matches("(0|[1-9][0-9]{0,8})([.][0-9]{1,6})?")) throw new IllegalArgumentException();
                         long micros=new BigDecimal(site).movePointRight(6).longValueExact();
-                        changed=version==0 ? service.initialize(micros,points,chat,operator)
-                                : service.changeBudget(version,micros,points,chat,operator);
+                        changed=tx.execute(s->{
+                            db.execute("lock table quota_active in share row exclusive mode");
+                            if(!IdentityService.lockGithub(db,UUID.fromString(principal.getName()),allowed)) return false;
+                            return version==0 ? service.initialize(micros,points,chat,operator)
+                                    : service.changeBudget(version,micros,points,chat,operator);
+                        });
                         message=version==0 ? "已创建预算，仍为暂停。核对后再启用。" : "日上限已调整，今日用量和启停状态未变。";
                     }
                     default -> throw new IllegalArgumentException();

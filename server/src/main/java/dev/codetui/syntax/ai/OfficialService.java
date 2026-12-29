@@ -27,6 +27,7 @@ public final class OfficialService implements AutoCloseable {
     private final List<String> missing;
     private final int minimumInput;
     private final boolean local;
+    private final String localOperator;
     private static final long LOCAL_BASE=VERSION*1_000_000L;
 
     static TaskRules rules() {
@@ -39,6 +40,7 @@ public final class OfficialService implements AutoCloseable {
     OfficialService(Environment env,JdbcTemplate db,PlatformTransactionManager manager,Admission admission,
                     Ledger ledger,Optional<Provider> injected) {
         this.db=db;
+        localOperator=dev.codetui.syntax.identity.IdentityService.localGithub(env);
         local=Arrays.equals(env.getActiveProfiles(),new String[]{"local"});
         tx=new TransactionTemplate(manager);
         this.admission=admission;
@@ -77,6 +79,28 @@ public final class OfficialService implements AutoCloseable {
                 and output_max=? and hidden_max=0 and micros_per_point=?
                 """,Long.class,INPUT,OUTPUT,OUTPUT,MAX_OUTPUT,POINT);
         return v==VERSION || local && v>LOCAL_BASE && v<LOCAL_BASE+1_000_000 ? v : 0;
+    }
+
+    public enum Access { ALL, TRIAL, OPEN }
+
+    public boolean switchAccess(Access action,long expected,long epoch,UUID account,String github) {
+        boolean stop=action==Access.ALL, trial=action==Access.TRIAL;
+        if(!local || fixture || !github.equals(localOperator) || github.isEmpty()) return false;
+        if(!stop && (!missing.isEmpty() || !admission.reachable())) return false;
+        return tx.execute(s->{
+            var rows=db.queryForList("select version,paused,scope_epoch from quota_active for update");
+            if(rows.isEmpty() || !initialized()) return false;
+            var row=rows.getFirst();
+            long version=(long)row.get("version");
+            if(!stop && (!(boolean)row.get("paused") || version!=expected || (long)row.get("scope_epoch")!=epoch)) return false;
+            if(!dev.codetui.syntax.identity.IdentityService.lockGithub(db,account,github)) return false;
+            if(stop) db.update("update quota_active set paused=true,preload_paused=true");
+            else db.update("update quota_active set paused=false,preload_paused=false,trial_account=?,trial_github=?",
+                    trial?account:null,trial?github:null);
+            db.update("insert into admin_audit(operator,action,target,version) values (?,?,?,?)",
+                    "github:"+github,action.name(),account,version);
+            return true;
+        });
     }
 
     public boolean changeBudget(long expected,long site,long points,long chat,String operator) {

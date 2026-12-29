@@ -172,7 +172,7 @@ class LedgerTest {
         assertEquals(60,reserved());
         assertThrows(org.springframework.dao.DataAccessException.class, () -> db.update("delete from quota_entry where day=?",day));
         assertEquals(60L, db.queryForObject("select sum(reserved_delta) from quota_entry where day=? and kind='SITE'",Long.class,day));
-        var missingKey = new Ledger(db,app.getBean(org.springframework.transaction.PlatformTransactionManager.class),Optional.empty(), "");
+        var missingKey = new Ledger(db,app.getBean(org.springframework.transaction.PlatformTransactionManager.class),Optional.empty(), "",app.getEnvironment());
         denied(503, () -> missingKey.reserve(chrome,randomUUID(),core("Go")));
     }
     @Test void chatAndQuotaEndpoint() throws Exception {

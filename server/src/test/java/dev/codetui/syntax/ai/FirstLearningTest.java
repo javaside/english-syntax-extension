@@ -105,6 +105,27 @@ class FirstLearningTest {
     }
     Job.Core core() { return new Job.Core(List.of(stack.a)); }
 
+    @Test void trialBlocksOtherBearerBeforeDispatch() throws Exception {
+        stack.start(stack.fake,Map.of("test.local",true,"local-console.github-id","42"));
+        stack.setup();
+        var owner=stack.account;
+        var token=stack.token;
+        stack.db.update("insert into identities select 'github','42',id from accounts where public_id=?",owner);
+        stack.db.update("insert into quota_policy values (1,100000000,10000000,100,1000000,1000000,1000000,5000,10,1)");
+        stack.db.update("insert into quota_active(version,trial_account,trial_github) values (1,?,'42')",owner);
+        stack.setup();
+        status("PAUSED",10000000);
+        var denied=stack.post(core());
+        assertEquals(503,denied.statusCode());
+        assertFalse(denied.body().contains("github") || denied.body().contains("trial"));
+        assertEquals(0,stack.fake.calls.size());
+        assertEquals(0,stack.db.queryForObject("select count(*) from quota_request",Integer.class));
+        stack.token=token;
+        status("AVAILABLE",10000000);
+        stack.success(stack.post(core()));
+        assertEquals(1,stack.fake.calls.size());
+    }
+
     @Test void disabledFlashCannotUseAnOpenPolicy() throws Exception {
         var calls=new java.util.concurrent.atomic.AtomicInteger();
         var server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);

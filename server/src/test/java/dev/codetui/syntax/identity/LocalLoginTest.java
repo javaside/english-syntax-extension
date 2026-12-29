@@ -2,6 +2,11 @@ package dev.codetui.syntax.identity;
 
 import com.sun.net.httpserver.HttpServer;
 import dev.codetui.syntax.Server;
+import dev.codetui.syntax.ai.Job;
+import dev.codetui.syntax.quota.*;
+import dev.codetui.syntax.security.DeviceSessionService;
+import org.springframework.security.oauth2.core.*;
+import org.springframework.web.server.ResponseStatusException;
 import java.net.*;
 import java.net.http.*;
 import java.security.MessageDigest;
@@ -39,6 +44,17 @@ class LocalLoginTest {
         java.nio.file.Files.writeString(privateDir.resolve("challenge"),
                 now.getEpochSecond()+":"+HexFormat.of().formatHex(digest(code)));
     }
+    @Test void bootstrapIsNotSelfEnrollment() throws Exception {
+        URI saved=base;
+        try(var first=boot(true,"")) {
+            request(begin(),null);
+            var page=request("/account",null).body();
+            assertTrue(page.contains("bash deploy/real-local.sh official") && page.contains("不会自动授权"));
+            assertFalse(page.contains("/console"));
+            assertEquals(403,request("/console",null).statusCode());
+        } finally { base=saved; }
+    }
+
     @Test void localConsole() throws Exception {
         assertTrue(request("/",null).body().contains("/sample"));
         assertTrue(request("/sample",null).body().contains("<article"));
@@ -94,22 +110,102 @@ class LocalLoginTest {
         var sql=app.getBean(org.springframework.jdbc.core.JdbcTemplate.class);
         assertTrue(sql.queryForObject("select paused from quota_active",Boolean.class));
         assertEquals(1250000,sql.queryForObject("select site_limit from quota_policy",Long.class));
-        assertEquals(302,request("/console",token+"&action=open&version=20261229&confirm=yes").statusCode());
+        var form=request("/console",null).body();
+        String scope="&version=20261229&epoch="+field(form,"epoch");
+        assertTrue(form.contains("仅本人试用"));
+        assertEquals(400,request("/console",token+scope+"&action=trial").statusCode());
+        assertEquals(302,request("/console",token+scope+"&action=trial&confirm=yes").statusCode());
+        assertEquals(409,request("/console",token+scope+"&action=open&confirm=yes").statusCode());
         assertTrue(request("/account",null).body().contains("服务可用"));
+        var operatorBrowser=browser;
+        try {
+            fresh(); subject=43; request(begin(),null);
+            var reader=request("/account",null).body();
+            assertTrue(reader.contains("已暂停"));
+            assertFalse(reader.contains("运营者") || reader.contains("real-local") || reader.contains("/console"));
+        } finally { subject=42; browser=operatorBrowser; }
+        var ledger=app.getBean(Ledger.class);
+        var owner=device("42");
+        var other=device("43");
+        var job=Job.parse(Job.Client.CHROME,"core","""
+                {"contract":1,"templateVersion":21,"payload":{"sentences":[{"sentenceId":"s","text":"Go",
+                "tokens":[{"id":0,"text":"Go","start":0,"end":2,"leadingWhitespace":"","punctuation":false}]}]}}
+                """);
+        denied(()->ledger.reserve(other,UUID.randomUUID(),job));
+        assertEquals(0,sql.queryForObject("select count(*) from quota_request",Integer.class));
+        URI saved=base;
+        try(var rotated=boot(true,"43")) {
+            var next=rotated.getBean(Ledger.class);
+            denied(()->next.reserve(owner,UUID.randomUUID(),job));
+            denied(()->next.reserve(other,UUID.randomUUID(),job));
+        } finally { base=saved; }
+        assertEquals(302,request("/console",token+setup.replace("version=0","version=20261229")).statusCode());
+        assertEquals(owner.accountId(),sql.queryForObject("select trial_account from quota_active",UUID.class));
+        assertEquals(owner.accountId(),sql.queryForObject("select target from admin_audit where action='TRIAL'",UUID.class));
+        denied(()->ledger.reserve(other,UUID.randomUUID(),job));
+        var pending=ledger.reserve(owner,UUID.randomUUID(),job);
+        var retry=ledger.reserve(owner,UUID.randomUUID(),job);
+        var settlement=app.getBean(Settlement.class);
+        settlement.finish(ledger.claim(retry),new Settlement.Outcome(Settlement.Kind.CAPABILITY_REJECTED,
+                new Settlement.Usage(1,0,0),false));
+        try(var pool=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor();
+            var conn=sql.getDataSource().getConnection(); var statement=conn.createStatement()) {
+            conn.setAutoCommit(false);
+            statement.executeUpdate("update identities set account_id=(select account_id from identities where subject='43') where subject='42'");
+            var reserve=pool.submit(()->denied(()->ledger.reserve(owner,UUID.randomUUID(),job)));
+            var claim=pool.submit(()->denied(()->ledger.claim(pending)));
+            var fallback=pool.submit(()->denied(()->ledger.claimFallback(retry)));
+            long until=System.nanoTime()+5_000_000_000L;
+            while(sql.queryForObject("select count(*) from pg_stat_activity where cardinality(pg_blocking_pids(pid))>0",Integer.class)<3)
+                assertTrue(System.nanoTime()<until,"all three decisions must wait for the binding transaction");
+            conn.commit();
+            reserve.get(); claim.get(); fallback.get();
+        }
+        denied(()->ledger.reserve(other,UUID.randomUUID(),job));
+        assertEquals(0,ledger.quota(owner).reserved());
+        assertEquals(1,sql.queryForObject("select count(*) from quota_attempt",Integer.class));
+        sql.update("update identities set account_id=(select id from accounts where public_id=?) where subject='42'",owner.accountId());
+        var stale=ledger.reserve(owner,UUID.randomUUID(),job);
+        var oldRetry=ledger.reserve(owner,UUID.randomUUID(),job);
+        settlement.finish(ledger.claim(oldRetry),new Settlement.Outcome(Settlement.Kind.CAPABILITY_REJECTED,
+                new Settlement.Usage(1,0,0),false));
+        assertEquals(302,request("/console",token+"&action=pause").statusCode());
+        var paused=request("/console",null).body();
+        String open=token+"&action=open&version="+field(paused,"version")+"&confirm=yes&epoch=";
+        assertEquals(409,request("/console",open+field(form,"epoch")).statusCode());
+        assertEquals(302,request("/console",open+field(paused,"epoch")).statusCode());
+        denied(()->ledger.claimFallback(oldRetry));
+        assertTrue(request("/account",null).body().contains("服务可用"));
+        denied(()->ledger.claim(stale));
         assertTrue(request("/console",null).body().contains("暂停新请求"));
-        assertEquals(302,request("/console",token+setup.replace("version=0","version=20261229").replace("900","800")).statusCode());
-        assertEquals(2,sql.queryForObject("select count(*) from quota_policy",Integer.class));
+        assertEquals(302,request("/console",token+setup.replace("900","800").replace("version=0","version="+field(paused,"version"))).statusCode());
+        assertEquals(3,sql.queryForObject("select count(*) from quota_policy",Integer.class));
         assertEquals(302,request("/console",token+"&action=pause").statusCode());
         account=request("/account",null).body();
         assertTrue(account.contains("已暂停") && account.contains("800"));
-        assertEquals(4,sql.queryForObject("select count(*) from admin_audit where operator='github:42'",Integer.class));
-        assertEquals(0,sql.queryForObject("select count(*) from quota_request",Integer.class));
+        assertEquals(7,sql.queryForObject("select count(*) from admin_audit where operator='github:42'",Integer.class));
+        assertEquals(0,sql.queryForObject("select count(*) from quota_attempt a join quota_request r on r.id=a.request_id where r.account_id=?",Integer.class,other.accountId()));
         now=now.plusSeconds(301);
         assertEquals(403,request("/console",token+setup).statusCode());
         assertEquals(403,request("/console",csrf(request("/console",null).body())+"&action=verify&code="+code).statusCode());
     }
 
+    void denied(Runnable action) {
+        assertEquals("QUOTA_PAUSED",assertThrows(ResponseStatusException.class,action::run).getReason());
+    }
+    DeviceSessionService.Principal device(String subject) {
+        var sessions=app.getBean(DeviceSessionService.class);
+        var token=UUID.randomUUID().toString();
+        sessions.issue(app.getBean(IdentityService.class).owner("github",subject),"chrome",
+                new OAuth2AccessToken(OAuth2AccessToken.TokenType.BEARER,token,now,now.plusSeconds(600),Set.of("learning")),
+                new OAuth2RefreshToken(UUID.randomUUID().toString(),now));
+        return sessions.require(token,"learning");
+    }
+
     ConfigurableApplicationContext boot(boolean configured) {
+        return boot(configured,"42");
+    }
+    ConfigurableApplicationContext boot(boolean configured,String allowed) {
         var boot = new SpringApplication(Server.class);
         boot.setAdditionalProfiles("local");
         boot.addInitializers(ctx -> {
@@ -122,7 +218,7 @@ class LocalLoginTest {
             props.put("spring.data.redis.host",redis.getHost());
             props.put("spring.data.redis.port",redis.getMappedPort(6379));
             props.put("local-console.directory",privateDir.toString());
-            props.put("local-console.github-id","42");
+            props.put("local-console.github-id",allowed);
             props.put("quota.digest-key",Base64.getEncoder().encodeToString(new byte[32]));
             props.put("quota.limits","4,4,4,1,1,1");
             props.put("official.enabled","true");

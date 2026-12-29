@@ -8,6 +8,8 @@
 
 ## server —— 独立 Java 21 服务
 
+- `db/migration/V8__local_trial.sql`：活动范围、请求代次及 TRIAL 审计；`identity/IdentityService.java` 提供当前绑定锁，`ai/OfficialService.java` 切换范围，`quota/Ledger.java` 在预留与每次认领时复核。
+
 - `admin/AdminSecurity.java`：独立管理链、直连客户端证书与密码、Redis 会话。`admin/AdminController.java`、`templates/admin.html`：汇总、策略切换、暂停和撤权，变更同事务审计。
 - `admin/Retention.java`、`db/migration/V6__audit.sql`：启动重放注销、定时清理、去标识归档、预算分级与告警。
 
