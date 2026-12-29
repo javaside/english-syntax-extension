@@ -26,7 +26,7 @@ import static org.springframework.transaction.TransactionDefinition.PROPAGATION_
 @Service
 public final class Ledger {
     public enum ServiceStatus { AVAILABLE, NOT_CONFIGURED, PAUSED, EXHAUSTED }
-    public record Quota(long remaining, long reserved, Instant resetAt, long policyVersion, ServiceStatus serviceStatus) {}
+    public record Quota(long remaining, long reserved, Instant resetAt, long policyVersion, ServiceStatus serviceStatus,String limitReason) {}
     public boolean digestReady() { return secret.length>=32; }
     public static final class AlreadySubmitted extends RuntimeException {
         private final UUID requestId;
@@ -116,13 +116,14 @@ public final class Ledger {
     }
 
     private ResponseStatusException gate(UUID account, String task, LocalDate day,boolean trial) {
-        if (!db.queryForObject("""
-                select exists(select from quota_active join quota_policy using(version)
+        String pressure=db.query("""
+                select budget_level(used::numeric+reserved,site_limit) from quota_active join quota_policy using(version)
                 join quota_bucket on day=? and kind='SITE' and owner=?
-                cross join lateral budget_level(used::numeric+reserved,site_limit) pressure
-                where not emergency and paused=? and pressure<>'ALL' and (? not in ('DETAIL','SENTENCE_DETAILS') or
-                (not preload_paused and pressure<>'PRELOAD')))
-                """,Boolean.class,day,SITE,trial,task)) return paused();
+                where not emergency and paused=? and (? not in ('DETAIL','SENTENCE_DETAILS') or not preload_paused)
+                """,rs->rs.next()?rs.getString(1):null,day,SITE,trial,task);
+        if(pressure==null) return paused();
+        if(pressure.equals("ALL") || pressure.equals("PRELOAD") && Set.of("DETAIL","SENTENCE_DETAILS").contains(task))
+            return new ResponseStatusException(SERVICE_UNAVAILABLE,"SITE_BUDGET");
         if (db.queryForObject("select exists(select from quota_pause where account_id=? and until_at>?)",
                 Boolean.class,account,Timestamp.from(clock.instant())))
             return new ResponseStatusException(TOO_MANY_REQUESTS,"ACCOUNT_PAUSED");
@@ -145,22 +146,26 @@ public final class Ledger {
             var p=active==null ? null : active.price;
             var day=today();
             var reset=day.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant();
-            if(p==null) return new Summary(new Quota(0,0,reset,0,ServiceStatus.NOT_CONFIGURED),0,0);
+            if(p==null) return new Summary(new Quota(0,0,reset,0,ServiceStatus.NOT_CONFIGURED,null),0,0);
             var account=balance(day,"ACCOUNT",accountId);
             long remaining=account.remaining(p.accountLimit());
             ServiceStatus status;
-            if(!permits(active,accountId)) status=ServiceStatus.PAUSED;
+            String reason=null;
+            if(!permits(active,accountId)) { status=ServiceStatus.PAUSED; reason="SCOPE"; }
             else if(!configured || expectedVersion!=0 && expectedVersion!=p.version()) status=ServiceStatus.NOT_CONFIGURED;
-            else if(!reachable || db.queryForObject("""
-                    select paused or exists(select from quota_pause where account_id=? and until_at>?) from quota_active
-                    """,Boolean.class,accountId,Timestamp.from(clock.instant()))) status=ServiceStatus.PAUSED;
-            else {
-                // Even an empty prompt needs the output reservation. Exact input is checked at reserve time.
+            else if(!reachable || db.queryForObject("select paused from quota_active",Boolean.class)) status=ServiceStatus.PAUSED;
+            else if(db.queryForObject("select exists(select from quota_pause where account_id=? and until_at>?)",
+                    Boolean.class,accountId,Timestamp.from(clock.instant()))) {
+                status=ServiceStatus.PAUSED;
+                reason="COOLDOWN";
+            } else {
+                // Exact input is checked at reserve time.
                 var floor=p.price(minimumInput,p.outputMax(),p.hiddenMax());
-                status=remaining<floor.points() || balance(day,"SITE",SITE).remaining(p.siteLimit())<floor.micros()
-                        ?ServiceStatus.EXHAUSTED:ServiceStatus.AVAILABLE;
+                if(remaining<floor.points()) reason="PERSONAL";
+                else if(balance(day,"SITE",SITE).remaining(p.siteLimit())<floor.micros()) reason="SITE";
+                status=reason==null?ServiceStatus.AVAILABLE:ServiceStatus.EXHAUSTED;
             }
-            return new Summary(new Quota(remaining,account.reserved,reset,p.version(),status),account.used,p.accountLimit());
+            return new Summary(new Quota(remaining,account.reserved,reset,p.version(),status,reason),account.used,p.accountLimit());
         });
     }
 
@@ -253,7 +258,7 @@ public final class Ledger {
             }
             var failure = gate(actor.accountId(),job.task().name(),day,actor.model!=null);
             if (failure != null) throw failure;
-            if (site.remaining(p.siteLimit()) < cost.micros()) throw paused();
+            if (site.remaining(p.siteLimit()) < cost.micros()) throw new ResponseStatusException(SERVICE_UNAVAILABLE,"SITE_BUDGET");
             if (account.remaining(p.accountLimit()) < cost.points() || chat && sub.remaining(p.chatLimit()) < cost.points())
                 throw new ResponseStatusException(TOO_MANY_REQUESTS,"QUOTA_EXHAUSTED");
             onReserved.accept(id);

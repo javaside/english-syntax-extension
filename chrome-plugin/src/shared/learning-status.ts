@@ -17,6 +17,14 @@ export function learningStatus(s: OfficialStatus) {
     return { message: "暂时无法连接官方服务。请检查网络后重试，本机缓存仍可用。" };
   if (s.serviceStatus === "NOT_CONFIGURED")
     return { message: "已登录 · 官方服务尚未开通。请联系管理员，本机缓存仍可用。" };
+  if (s.serviceStatus === "PAUSED" && s.limitReason === "SCOPE")
+    return { message: "已登录 · 此账号尚未开通，请核对试用账号或联系管理员。本机缓存仍可用。" };
+  if (s.serviceStatus === "PAUSED" && s.limitReason === "COOLDOWN")
+    return { message: "已登录 · 保护性暂停，请一小时后再试。本机缓存仍可用。" };
+  if (s.serviceStatus === "EXHAUSTED" && s.limitReason)
+    return {
+      message: `已登录 · ${s.limitReason === "SITE" ? "全站预算" : "个人积分"}不足${reset}。请等待重置或联系管理员，本机缓存仍可用。`,
+    };
   if (s.serviceStatus === "PAUSED")
     return { message: "已登录 · 官方服务已暂停。稍后再试，本机缓存仍可用。" };
   if (s.serviceStatus === "EXHAUSTED" || s.remaining === 0)

@@ -26,6 +26,22 @@ public final class PortalBrowser {
                     switch (line) {
                         case "bound" -> assertEquals(18765,stack.base.getPort());
                         case "admin" -> stack.subject=42;
+                        case "chrome" -> {
+                            upstream.omitUsage();
+                            var body="""
+                                    {"contract":1,"templateVersion":21,"payload":{"sentences":[{"sentenceId":"s","text":"Go",
+                                    "tokens":[{"id":0,"text":"Go","start":0,"end":2,"leadingWhitespace":"","punctuation":false}]}]}}
+                                    """;
+                            var request=java.net.http.HttpRequest.newBuilder(stack.base.resolve("/api/v1/ai/core"))
+                                    .header("Authorization","Bearer "+stack.chromeToken("42"))
+                                    .header("Content-Type","application/json").header("Accept","text/event-stream")
+                                    .header("Idempotency-Key",java.util.UUID.randomUUID().toString())
+                                    .POST(java.net.http.HttpRequest.BodyPublishers.ofString(body)).build();
+                            try(var http=java.net.http.HttpClient.newHttpClient()) {
+                                var reply=http.send(request,java.net.http.HttpResponse.BodyHandlers.ofString());
+                                assertEquals(true,reply.body().contains("UPSTREAM_ERROR"));
+                            }
+                        }
                         case "issue" -> stack.issue("0123456789abcdef01234567");
                         case "expire" -> stack.now=stack.now.plusSeconds(300);
                         default -> throw new AssertionError("Unexpected browser command");

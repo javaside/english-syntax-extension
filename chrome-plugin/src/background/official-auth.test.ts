@@ -276,6 +276,19 @@ it.each(["NOT_CONFIGURED", "PAUSED", "EXHAUSTED", "AVAILABLE"])(
     expect(await f.auth.status()).toMatchObject({ serviceStatus, state: "signedIn" });
   },
 );
+it("keeps the site budget reason without treating it as a login error", async () => {
+  const f = fake();
+  await f.auth.login();
+  f.http.mockResolvedValueOnce(
+    Response.json({
+      serviceStatus: "EXHAUSTED",
+      limitReason: "SITE",
+      remaining: 8,
+      resetAt: new Date().toISOString(),
+    }),
+  );
+  expect(await f.auth.status()).toMatchObject({ state: "signedIn", limitReason: "SITE" });
+});
 it("distinguishes unavailable quota from revoked authorization", async () => {
   const f = fake();
   await f.auth.login();

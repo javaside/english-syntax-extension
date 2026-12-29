@@ -115,12 +115,12 @@ class LocalConsole {
         },java.sql.Timestamp.from(clock.instant().minus(Duration.ofHours(48))));
     }
 
-    private static String label(Enum<?>[] values,String raw) {
+    static String label(Enum<?>[] values,String raw) {
         for(var value:values) if(value.name().equals(raw)) return value.name();
         return "未知";
     }
 
-    private static String diagnosis(String reason,String outcome) {
+    static String diagnosis(String reason,String outcome) {
         if(reason==null) return switch(outcome) {
             case null -> "派发中，请刷新";
             case "AWAITING_CALLBACK" -> "等待回调，请刷新";
@@ -135,7 +135,7 @@ class LocalConsole {
             case STREAM_REJECTED -> "流式被拒，请核对降级记录";
             case CANCELLED -> "已取消，请检查客户端连接";
             case NOT_SENT -> "未发送，请检查服务状态";
-            case AUTH -> "供应商拒绝授权，请在终端核对密钥和权限";
+            case AUTH -> "供应商拒绝授权，请核对模型密钥和权限";
             case BALANCE -> "余额不足，请核对供应商账户";
             case RATE_LIMIT -> "供应商限流，请稍后重试";
             case REQUEST -> "请求被拒，请核对模型配置和参数";

@@ -104,7 +104,11 @@ public final class AdminTrial {
                     result=checked.get("validated");
                     for(var part:result.path("sentences")) count+=part.path("components").size();
                     if(count==0) throw stale();
-                } catch(RuntimeException invalid) { throw new ResponseStatusException(BAD_GATEWAY,"INVALID_RESULT"); }
+                } catch(RuntimeException invalid) {
+                    db.update("update quota_request set trial_valid=false where id=?",id);
+                    throw new ResponseStatusException(BAD_GATEWAY,"INVALID_RESULT");
+                }
+                db.update("update quota_request set trial_valid=true where id=?",id);
                 ready(session);
                 long cost=recordEvidence(q,id,account,count);
                 return Map.of("result",result,"usage",outcome.usage(),"micros",cost,"ms",(System.nanoTime()-started)/1000000,"key",q.key);

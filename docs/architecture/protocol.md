@@ -1,6 +1,10 @@
 # 协议与数据模型参考
 
-## W01–W04 本机管理（仅单一 local profile）
+## W01–W05 本机管理（仅单一 local profile）
+
+W05 `/manage/requests`：仅 READY 的 GET `/api/admin/v1/requests`。沿用无查询串规则，单值请求头 X-Limit（1–50，默认 20）、X-Cursor（上页 next，首次省略），非法 400 INVALID_PAGE。返回 `{items,next}`，末页 next=null。按请求创建时间微秒与请求随机 UUID 的 SHA-256 倒序，滚动 48 小时，先分页请求再展开 attempts。仅显示请求号前八位、UTC 时间、客户端、任务、积分状态、试解析校验结论和尝试摘要。points 是请求 usage，held 是未结算预留；site 是各尝试当前占用总和（未认领仅计未释放预留），人民币六位小数；HELD 在途、UNKNOWN 未核对上界、ESTIMATE 已核对估算，均非供应商账单。无用量为 null，不推断为零。trialValid 仅表示服务端校验，不是启用凭证。缓存命中及预留前拒绝无记录，旧记录随既有留存清理，不另存正文或凭据。
+
+`/api/v1/quota` 保留四种 serviceStatus，附加可空 limitReason（PERSONAL/SITE/SCOPE/COOLDOWN），管理概览 availability 取本人原因或状态。Chrome 兼容无原因旧包；请求时 503 SITE_BUDGET 为全站预留不足或预算保护，429 QUOTA_EXHAUSTED 为个人或追问额度不足，RATE_LIMITED 降低并发。流式错误按已校验的请求号前八位与时间核对，非流式错误不保证有编号。
 
 W04 `/manage/test`：READY 同源 CSRF 表单 POST `/api/admin/v1/models/deepseek-flash/check` 空表单，只查本地与 Redis；返回 key（会话单次 UUID，重查覆盖）、maxMicros（含降级）。同前缀 `/trial` 仅收 key、confirmMicros（等于报价）、text（≤800 UTF-16 单元、1–6 句，每句 ASCII 英文字母占字母至少 60%）。200 返回 key、result、ms、usage、micros；400 输入、401/403 授权、409 冲突、429 限额、502 上游或校验失败、503 配置或预算不可用，均不自动重放。`/scope` 增加 scope=EMERGENCY 紧急全停，解除传 scope=RESET、confirm=RESET 和 epoch，仅恢复为 PAUSED。
 

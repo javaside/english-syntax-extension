@@ -198,6 +198,35 @@ it("does not report AI_PAUSED as possible billing or bad credentials", async () 
   );
   await expect(client.execute(job, signal, vi.fn())).rejects.toThrow(/暂停/);
 });
+it.each([
+  ["QUOTA_EXHAUSTED", 429, "个人"],
+  ["RATE_LIMITED", 429, "限流"],
+  ["QUOTA_PAUSED", 503, "暂停"],
+  ["SITE_BUDGET", 503, "全站"],
+] as const)("explains %s before dispatch", async (code, status, hint) => {
+  const client = new OfficialClient(origin, auth, () =>
+    Promise.resolve(Response.json({ code, dispatched: false }, { status })),
+  );
+  await expect(client.execute(job, signal, vi.fn())).rejects.toThrow(hint);
+});
+it("shows only the short ledger number on a dispatched stream failure", async () => {
+  const event = {
+    requestId: crypto.randomUUID(),
+    seq: 0,
+    type: "error",
+    data: { code: "UPSTREAM_ERROR", dispatched: true },
+  };
+  const client = new OfficialClient(origin, auth, () =>
+    Promise.resolve(
+      new Response(`data: ${JSON.stringify(event)}\n\n`, {
+        headers: { "Content-Type": "text/event-stream" },
+      }),
+    ),
+  );
+  await expect(client.execute(job, signal, vi.fn())).rejects.toThrow(
+    `#${event.requestId.slice(0, 8)}…`,
+  );
+});
 const id = () => crypto.randomUUID();
 const valid = {
   sentenceId: "s",

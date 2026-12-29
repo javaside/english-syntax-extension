@@ -76,8 +76,12 @@ class AccountController {
         model.addAttribute("status",switch(summary.quota().serviceStatus()) {
             case AVAILABLE -> "服务可用 · 请在插件中开始解析";
             case NOT_CONFIGURED -> "服务尚未开通，请联系运营者，无需重复登录";
-            case PAUSED -> "服务已暂停或暂不可用，请稍后刷新";
-            case EXHAUSTED -> "今日个人或全站余额不足以预留一次解析，请等待重置";
+            case PAUSED -> switch(summary.quota().limitReason()) {
+                case "SCOPE" -> "服务对此账号已暂停，尚未开通，请核对试用账号或联系管理员";
+                case "COOLDOWN" -> "连续中断，账号已暂停，请一小时后再试";
+                case null, default -> "服务已暂停或暂不可用，请稍后刷新，无需重新登录";
+            };
+            case EXHAUSTED -> ("SITE".equals(summary.quota().limitReason()) ? "全站预算" : "个人积分")+"不足以预留一次解析，请等待重置或联系管理员";
         });
         model.addAttribute("devices", devices.devices(id));
         return "account";

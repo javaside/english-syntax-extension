@@ -52,16 +52,26 @@ function lost() {
 }
 function failure(status: number, code: unknown) {
   if (status === 401) return new ModelRequestError("AUTH_FAILED", "请重新登录官方账号", false);
-  if (code === "AI_PAUSED")
+  if (code === "SITE_BUDGET")
+    return new ModelRequestError("RATE_LIMITED", "全站预算不足，请等待重置或联系管理员", false);
+  if (code === "QUOTA_EXHAUSTED")
+    return new ModelRequestError(
+      "RATE_LIMITED",
+      "个人积分或追问额度不足，请缩短输入或等待重置",
+      false,
+    );
+  if (code === "ACCOUNT_PAUSED")
+    return new ModelRequestError("RATE_LIMITED", "账号暂时保护性暂停，请一小时后再试", false);
+  if (code === "QUOTA_PAUSED" || code === "ADMISSION_UNAVAILABLE" || code === "AI_PAUSED")
     return new ModelRequestError(
       "NETWORK_ERROR",
       "官方服务尚未开通或已暂停，请在扩展中查看状态",
       false,
     );
-  if (status === 429 || code === "QUOTA_EXHAUSTED")
+  if (status === 429)
     return new ModelRequestError(
       "RATE_LIMITED",
-      "官方额度不足或请求受限，请查看剩余积分及重置时间",
+      "请求限流，请减少并发并稍后再试，无需重新登录",
       false,
     );
   if (code === "UNSUPPORTED_TEMPLATE")
@@ -173,7 +183,15 @@ export class OfficialClient {
             requestId = event.requestId;
             const data = event.data as Record<string, unknown>;
             if (event.type === "done" && text.length) return { requestId, text };
-            if (event.type === "error") throw failure(200, data.code);
+            if (event.type === "error") {
+              if (data.dispatched === true)
+                throw new ModelRequestError(
+                  "NETWORK_ERROR",
+                  `请求 #${requestId.slice(0, 8)}… 已进入派发流程，结果未确认，请联系管理员核对积分后再试`,
+                  false,
+                );
+              throw failure(200, data.code);
+            }
             if (event.type !== "delta" || typeof data.content !== "string") throw lost();
             text += data.content;
             combined.throwIfAborted();
@@ -192,7 +210,7 @@ export class OfficialClient {
           typeof result.text !== "string" ||
           !result.text
         )
-          throw failure(response.status, result.code);
+          throw result.dispatched === true ? lost() : failure(response.status, result.code);
         return { requestId: result.requestId, text: result.text };
       } catch (error) {
         if (signal.aborted) throw new ModelRequestError("REQUEST_CANCELLED", "已取消", false);

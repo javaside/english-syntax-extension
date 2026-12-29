@@ -303,7 +303,7 @@ export class OfficialAuth {
     if (mode === "official") {
       try {
         const access = await this.access();
-        const { remaining, resetAt, serviceStatus } = await this.get(
+        const { remaining, resetAt, serviceStatus, limitReason } = await this.get(
           gen,
           "/api/v1/quota",
           access,
@@ -320,6 +320,13 @@ export class OfficialAuth {
             serviceStatus === "EXHAUSTED",
         );
         summary.serviceStatus = serviceStatus;
+        if (
+          limitReason === "SITE" ||
+          limitReason === "PERSONAL" ||
+          limitReason === "SCOPE" ||
+          limitReason === "COOLDOWN"
+        )
+          summary.limitReason = limitReason;
         if (
           typeof remaining === "number" &&
           Number.isSafeInteger(remaining) &&

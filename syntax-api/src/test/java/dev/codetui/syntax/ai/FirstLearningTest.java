@@ -20,6 +20,7 @@ class FirstLearningTest {
         assertEquals(200,response.statusCode());
         var data=JSON.readTree(response.body());
         assertEquals(expected,data.path("serviceStatus").stringValue());
+        if(expected.equals("EXHAUSTED")) assertEquals(remaining==0?"PERSONAL":"SITE",data.path("limitReason").stringValue());
         assertEquals(remaining,data.get("remaining").asLong());
         assertEquals(0,data.get("reserved").asLong());
         assertTrue(data.has("resetAt") && data.has("policyVersion"));
@@ -40,7 +41,7 @@ class FirstLearningTest {
             var quote=trials.check();
             java.util.function.Consumer<AdminTrial.Quote> send=q->trials.run(stack.account,"127.0.0.1",q,"Birds fly.",()->true);
             stack.db.update("insert into quota_bucket values ((now() at time zone 'UTC')::date,'SITE','00000000-0000-0000-0000-000000000000',1999999,0)");
-            assertThrows(org.springframework.web.server.ResponseStatusException.class,()->send.accept(quote));
+            assertEquals("SITE_BUDGET",assertThrows(org.springframework.web.server.ResponseStatusException.class,()->send.accept(quote)).getReason());
             assertEquals(0,http.keys.size());
             stack.db.update("update quota_bucket set used=0");
             var auth=new java.util.concurrent.atomic.AtomicInteger();
@@ -52,6 +53,7 @@ class FirstLearningTest {
                 assertFalse(service.verified(1));
             }
             assertEquals(3,http.keys.size());
+            assertEquals(2,stack.db.queryForObject("select count(*) from quota_request where trial_valid=false and status='USED'",Integer.class));
             http.mode="fallback";
             http.hook=()->stack.db.update("update quota_active set emergency=true,paused=true");
             assertThrows(org.springframework.web.server.ResponseStatusException.class,()->send.accept(quote));

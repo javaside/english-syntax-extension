@@ -72,6 +72,7 @@ class LocalLoginTest {
         assertFalse(s.has("github") || s.has("account"));
         if(status!=200) {
             assertEquals(status,admin("overview",null).statusCode());
+            assertEquals(status,admin("requests",null).statusCode());
             assertEquals(status,admin("quota",null).statusCode());
             for(String endpoint:List.of("quota","scope","models/deepseek-flash/check","models/deepseek-flash/trial"))
                 assertEquals(status,admin(endpoint,"scope=PAUSED","Origin",base.toString(),"X-CSRF-TOKEN",s.get("csrfToken").asString()).statusCode());
@@ -323,6 +324,7 @@ class LocalLoginTest {
         assertTrue(request("/account",null).body().contains("服务可用"));
         var summary=json.readTree(admin("overview",null).body());
         assertEquals("TRIAL",summary.get("scope").asString());
+        assertEquals("AVAILABLE",summary.path("availability").asString());
         assertEquals("1.250000",summary.at("/budget/limit").asString());
         assertEquals("CNY",summary.at("/budget/unit").asString());
         assertEquals("SET_SCOPE",summary.get("nextAction").asString());
@@ -380,6 +382,7 @@ class LocalLoginTest {
         assertEquals(0,ledger.quota(owner).reserved());
         assertEquals(1,sql.queryForObject("select count(*) from quota_attempt",Integer.class));
         sql.update("update identities set account_id=(select id from accounts where public_id=?) where subject='42'",owner.accountId());
+        now=now.plusSeconds(1);
         var trace=ledger.reserve(owner,UUID.randomUUID(),job);
         var first=ledger.claim(trace);
         settlement.finish(first,new Settlement.Outcome(Settlement.Kind.CAPABILITY_REJECTED,null,false));
@@ -393,7 +396,33 @@ class LocalLoginTest {
         assertTrue(history.contains("费用未知，按上界预留（非实扣）") && history.contains("估算 0.000078"));
         assertFalse(history.contains(trace.toString()) || history.contains(first.toString()) || history.contains(owner.accountId().toString()));
         assertFalse(history.contains(pending.toString().substring(0,8)) || request("/account",null).body().contains(shortId));
+        assertEquals(403,admin("requests",null,"Authorization","Bearer learning").statusCode());
+        assertEquals(400,admin("requests",null,"X-Cursor","bad").statusCode());
+        assertEquals(400,admin("requests",null,"X-Limit","51").statusCode());
+        var page=admin("requests",null,"X-Limit","1");
+        assertEquals(200,page.statusCode());
+        for(String secret:List.of(trace.toString(),owner.accountId().toString(),first.toString(),"Go","digest","idem","sk-"))
+            assertFalse(page.body().contains(secret));
+        var rows=json.readTree(page.body());
+        assertEquals(1,rows.get("items").size());
+        assertEquals("CHROME",rows.at("/items/0/client").asString());
+        assertEquals("1",rows.at("/items/0/points").asString());
+        assertEquals(2,rows.at("/items/0/attempts").size());
+        assertEquals("UNKNOWN",rows.at("/items/0/attempts/0/meter").asString());
+        assertEquals("0.000078",rows.at("/items/0/attempts/1/yuan").asString());
+        var older=json.readTree(admin("requests",null,"X-Cursor",rows.get("next").asString()).body());
+        assertEquals(2,older.get("items").size());
+        var middle=json.readTree(admin("requests",null,"X-Limit","1","X-Cursor",rows.get("next").asString()).body());
+        var lastPage=json.readTree(admin("requests",null,"X-Cursor",middle.get("next").asString()).body());
+        assertEquals(older.at("/items/1"),lastPage.at("/items/0"));
+        assertTrue(lastPage.get("next").isNull());
+        assertEquals(1,older.at("/items/0/attempts").size()+older.at("/items/1/attempts").size());
+        assertEquals("RELEASED",older.at("/items/1/status").asString());
+        assertEquals("RELEASED",older.at("/items/0/status").asString());
         settlement.verifyUsage(first,new Settlement.Usage(5,0,0));
+        var corrected=json.readTree(admin("requests",null).body());
+        assertEquals("0.000088",corrected.at("/items/0/site").asString());
+        assertEquals("1",corrected.at("/items/0/points").asString());
         var verified=request("/console",null).body();
         assertTrue(verified.contains("流式被拒") && verified.contains("5 / 0 / 0") && verified.contains("估算 0.00001"));
         sql.update("update quota_attempt set reason=null,input_tokens=null,output_tokens=null,hidden_tokens=null where id=?",first);
@@ -401,6 +430,8 @@ class LocalLoginTest {
         assertTrue(legacy.contains("无明细") && legacy.contains("估算 0.00001"));
         sql.update("update quota_attempt set dispatched_at=now()-interval '49 hours' where request_id=?",trace);
         assertFalse(request("/console",null).body().contains(shortId));
+        sql.update("update quota_request set created_at=now()-interval '49 hours' where id=?",trace);
+        assertFalse(admin("requests",null).body().contains(shortId));
         var stale=ledger.reserve(owner,UUID.randomUUID(),job);
         var oldRetry=ledger.reserve(owner,UUID.randomUUID(),job);
         settlement.finish(ledger.claim(oldRetry),new Settlement.Outcome(Settlement.Kind.CAPABILITY_REJECTED,
@@ -434,12 +465,15 @@ class LocalLoginTest {
         assertEquals("QUOTA_PAUSED",assertThrows(ResponseStatusException.class,action::run).getReason());
     }
     DeviceSessionService.Principal device(String subject) {
+        return app.getBean(DeviceSessionService.class).require(chromeToken(subject),"learning");
+    }
+    String chromeToken(String subject) {
         var sessions=app.getBean(DeviceSessionService.class);
         var token=UUID.randomUUID().toString();
         sessions.issue(app.getBean(IdentityService.class).owner("github",subject),"chrome",
                 new OAuth2AccessToken(OAuth2AccessToken.TokenType.BEARER,token,now,now.plusSeconds(600),Set.of("learning")),
                 new OAuth2RefreshToken(UUID.randomUUID().toString(),now));
-        return sessions.require(token,"learning");
+        return token;
     }
 
     dev.codetui.syntax.ai.TrialFixture transport;
@@ -617,7 +651,7 @@ class LocalLoginTest {
         assertEquals(200, result.statusCode());
         var tokens = json.readTree(result.body());
         assertFalse(tokens.get("refresh_token").asString().isBlank());
-        for(String endpoint:List.of("session","overview"))
+        for(String endpoint:List.of("session","overview","requests"))
             assertEquals(403,admin(endpoint,null,"Authorization","Bearer "+tokens.get("access_token").asString()).statusCode());
         var me = browser.send(HttpRequest.newBuilder(base.resolve("/api/v1/me"))
                 .header("Authorization", "Bearer " + tokens.get("access_token").asString()).build(), HttpResponse.BodyHandlers.ofString());

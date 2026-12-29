@@ -25,7 +25,9 @@ async function run(paid:boolean){
     const {status,data}=await request('models/deepseek-flash/'+(paid?'trial':'check'),props.csrf,fields)
     if(status===401 || status===403) return emit('expired')
     if(status!==200){
-      error.value=status===502?'上游响应或解析校验失败，可能已计费。':status===429?'积分或请求频率超限。':
+      error.value=data?.error==='SITE_BUDGET'?'全站预算不足，请等待重置或核对预算。':
+        data?.error==='QUOTA_EXHAUSTED'?'个人积分不足，请等待重置或缩短输入。':
+        status===502?'上游响应或解析校验失败，可能已计费，请核对最近调用。':status===429?'请求限流或账号保护暂停，请稍后再试。':
         status===503?'服务不可用或预算不足，请核对账本与运行环境。':'请确认已暂停普通请求、未紧急全停，检查草稿与预算后重新检查配置。'
       return
     }
@@ -43,7 +45,7 @@ async function run(paid:boolean){
 }
 </script>
 <template>
-  <a href="/manage">返回概览</a>
+  <a href="/manage">返回概览</a> · <a href="/manage/requests">最近调用</a>
   <h1>试解析</h1>
   <section class="step">
     <h2>DeepSeek Flash</h2>

@@ -7,7 +7,7 @@
 <h2 th:text="${status}"></h2>
 <p>官方服务 · DeepSeek Flash</p>
 <p th:text="|今日剩余 ${summary.quota.remaining} 积分 / 每日 ${summary.dailyLimit} 积分 · 已用 ${summary.used} · 预留 ${summary.quota.reserved}|"></p>
-<small>每天北京时间 08:00（UTC 零点）重置。状态为当前估算，长文和追问还受单次预留、子额度与全站预算限制。服务不可用时可继续查看已有缓存。</small>
+<small>每天北京时间 08:00（UTC 零点）重置。状态为当前估算，长文和追问还受单次预留、子额度与全站预算限制。限流时减少并发并稍后再试。服务不可用时可继续查看已有缓存，恢复后重新打开插件即可，无需重装。</small>
 <p><a href="/sample">在 Chrome 试读英文示例</a></p>
 <section><h2>已授权设备</h2>
 <p th:if="${devices.isEmpty()}">暂无设备。请从插件发起登录，在网页确认授权后返回插件。</p>

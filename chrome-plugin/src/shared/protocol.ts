@@ -50,6 +50,7 @@ export interface OfficialStatus {
   mode: "custom" | "official";
   state: "signedOut" | "signedIn" | "offline" | "refreshUnknown" | "expired";
   serviceStatus?: "AVAILABLE" | "NOT_CONFIGURED" | "PAUSED" | "EXHAUSTED";
+  limitReason?: "PERSONAL" | "SITE" | "SCOPE" | "COOLDOWN";
   customSelected?: boolean;
   accountId?: string;
   remaining?: number;

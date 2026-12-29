@@ -26,6 +26,25 @@ function mount(...responses: (readonly [number, unknown])[]) {
 }
 afterEach(() => { app.unmount(); vi.unstubAllGlobals(); history.replaceState(null,'','/') })
 
+test('概览区分全站预算和个人积分',async()=>{
+  mount(ready,[200,{...snapshot,nextAction:'SET_SCOPE',availability:'SITE'}])
+  await vi.waitFor(()=>expect(text()).toContain('全站预算不足'))
+})
+test('最近调用按请求扣分，翻页失权清空',async()=>{
+  history.replaceState(null,'','/manage/requests')
+  const at='2026-12-29T12:00:00Z', next='1234567890123456:'+ 'b'.repeat(64)
+  const attempt={at,result:'流式被拒',denied:null,tokens:null,meter:'UNKNOWN',yuan:'0.100000'}
+  const request=mount(ready,[200,{next,items:[{number:'1234abcd',at,client:'CHROME',task:'CHAT',status:'USED',points:'3',held:'0',site:'0.200000',attempts:[{...attempt,ordinal:1},{...attempt,ordinal:2,result:'供应商已返回',meter:'ESTIMATE'}]}]}],[403,{}],verify)
+  await vi.waitFor(()=>expect(text()).toContain('已扣 3 积分'))
+  document.querySelector<HTMLButtonElement>('section button')!.click()
+  await vi.waitFor(()=>expect(text()).toContain('降级 · 供应商已返回'))
+  expect(text().match(/已扣/g)).toHaveLength(1)
+  expect(text()).toContain('费用未知')
+  document.querySelector<HTMLButtonElement>('button.policy')!.click()
+  await vi.waitFor(()=>expect(text()).toContain('二次验证'))
+  expect(text()).not.toContain('1234abcd')
+  expect(request).toHaveBeenCalledWith('/api/admin/v1/requests',expect.objectContaining({headers:expect.objectContaining({'X-Cursor':next})}))
+})
 const catalog = {provider:'deepseek',model:'deepseek-flash',version:0,updatedAt:null,writable:true,
   priceVersion:20261229,inputRate:2,outputRate:8,maxInput:131072,maxOutput:8192}
 test('模型管理缺主密钥时不收集凭据',async()=>{

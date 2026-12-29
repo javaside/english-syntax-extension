@@ -35,6 +35,7 @@ public final class TrialFixture implements AutoCloseable, ModelDrafts.Transport 
                         """:"""
                         {"choices":[{"message":{"content":%s},"finish_reason":"stop"}],"usage":{"prompt_tokens":500,"completion_tokens":20,"total_tokens":520}}
                         """.formatted(Job.JSON.writeValueAsString(content));
+                if(mode.equals("no-usage")) response=response.substring(0,response.indexOf(",\"usage\""))+"}";
                 x.getResponseHeaders().set("Content-Type","application/json");
                 x.sendResponseHeaders(reject?400:200,0);
                 x.getResponseBody().write(response.getBytes(UTF_8));
@@ -44,5 +45,9 @@ public final class TrialFixture implements AutoCloseable, ModelDrafts.Transport 
     }
     public CompatibleProvider create(String key) { return CompatibleProvider.flash(server.getAddress().getPort(),key); }
     public void close() { server.stop(0); }
-    public boolean browserPassed() { return keys.equals(List.of("Bearer sk-browser-fixture-01234567891")) && bodies.getFirst().contains("Birds fly."); }
+    public void omitUsage() { mode="no-usage"; }
+    public boolean browserPassed() {
+        return keys.equals(Collections.nCopies(2,"Bearer sk-browser-fixture-01234567891"))
+                && bodies.getFirst().contains("Birds fly.") && !bodies.getLast().contains("Birds fly.");
+    }
 }

@@ -12,6 +12,7 @@ export type Session = z.infer<typeof sessionSchema>
 const setting = z.enum(['MISSING','CONFIGURED'])
 const amount = z.string().regex(/^\d+\.\d{6}$/)
 const overviewSchema = z.object({
+  availability:z.enum(['AVAILABLE','NOT_CONFIGURED','PAUSED','SCOPE','COOLDOWN','SITE','PERSONAL']).optional(),
   scope:z.enum(['EMERGENCY','PAUSED','TRIAL','TRIAL_UNAVAILABLE','OPEN']),
   checks:z.object({database:z.literal('AVAILABLE'),redis:z.enum(['AVAILABLE','UNAVAILABLE']),
     model:setting.or(z.literal('DRAFT')),ledger:setting,limits:setting,policy:setting.or(z.literal('INCOMPATIBLE')),trial:z.enum(['NOT_RUN','VERIFIED'])}),
@@ -67,8 +68,29 @@ export type Overview = z.infer<typeof overviewSchema>
 export type Action = 'verify' | 'lock' | 'logout'
 export class DatabaseUnavailable extends Error {}
 
-export async function request(path: string, csrf?: string, body?:URLSearchParams) {
+const attempt=z.strictObject({
+  ordinal:z.union([z.literal(1),z.literal(2)]),at:z.iso.datetime(),result:z.string().max(100),
+  denied:z.enum(['ACCESS','POLICY']).nullable(),tokens:z.string().regex(/^\d+ \/ \d+ \/ \d+$/).nullable(),
+  meter:z.enum(['HELD','UNKNOWN','ESTIMATE']),yuan:amount
+})
+const page=z.strictObject({
+  items:z.array(z.strictObject({
+    number:z.string().regex(/^[a-f0-9]{8}$/),at:z.iso.datetime(),client:z.enum(['CHROME','IDEA','ADMIN','未知']),
+    task:z.enum(['CORE','DETAIL','SENTENCE_DETAILS','CHAT','CORRECTION','REPAIR','未知']),
+    status:z.enum(['RESERVED','DISPATCHED','FALLBACK','USED','CANCELLED','RELEASED','UNKNOWN']),
+    points:z.string().regex(/^\d+$/),held:z.string().regex(/^\d+$/),site:amount,trialValid:z.boolean().nullable().optional(),attempts:z.array(attempt).max(2)
+  })).max(50),next:z.string().regex(/^\d{16}:[a-f0-9]{64}$/).nullable()
+})
+export type Page=z.infer<typeof page>
+export async function requests(cursor?:string) {
+  const {status,data}=await request('requests',undefined,undefined,cursor)
+  if(status===401 || status===403) return
+  if(status!==200) throw Error()
+  return page.parse(data)
+}
+export async function request(path: string, csrf?: string, body?:URLSearchParams,cursor?:string) {
   const headers: Record<string,string> = {Accept:'application/json'}
+  if(cursor) headers['X-Cursor']=cursor
   if (csrf) headers['X-CSRF-TOKEN'] = csrf
   const response = await fetch('/api/admin/v1/'+path, {
     method:body?(path==='quota'?'PUT':'POST'):'GET', credentials:'same-origin', mode:'same-origin', redirect:'error',

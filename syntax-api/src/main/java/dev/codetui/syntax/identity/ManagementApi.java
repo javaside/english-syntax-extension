@@ -59,9 +59,9 @@ class ManagementApi {
                     s.getWriter().write("{\"error\":\"REQUEST_DENIED\"}");
                 }))
                 .authorizeHttpRequests(a->a
-                    .requestMatchers(HttpMethod.GET,"/manage","/manage/","/manage/models","/manage/quota","/manage/test","/manage/assets/*",API+"session",API+"overview").permitAll()
+                    .requestMatchers(HttpMethod.GET,"/manage","/manage/","/manage/models","/manage/quota","/manage/test","/manage/requests","/manage/assets/*",API+"session",API+"overview").permitAll()
                     .requestMatchers(HttpMethod.POST,API+"login",API+"verify",API+"lock",API+"logout").permitAll()
-                    .requestMatchers(HttpMethod.GET,API+"models",API+"quota").permitAll()
+                    .requestMatchers(HttpMethod.GET,API+"requests",API+"models",API+"quota").permitAll()
                     .requestMatchers(HttpMethod.PUT,API+"quota").permitAll()
                     .requestMatchers(HttpMethod.POST,API+"scope",API+"models/deepseek-flash/check",API+"models/deepseek-flash/trial").permitAll()
                     .requestMatchers(HttpMethod.POST,API+"models",API+"models/deepseek-flash/rotate").permitAll()
@@ -134,7 +134,7 @@ class ManagementApi {
         }
     }
 
-    @GetMapping({"/manage","/manage/","/manage/models","/manage/quota","/manage/test","/manage/assets/{asset}"})
+    @GetMapping({"/manage","/manage/","/manage/models","/manage/quota","/manage/test","/manage/requests","/manage/assets/{asset}"})
     ResponseEntity<?> portalFile(HttpServletRequest r,@PathVariable(name="asset",required=false) String asset) {
         if(!management.trusted(r)) return denied();
         try {
@@ -293,6 +293,22 @@ class ManagementApi {
     private static String yuan(Object amount) {
         return amount==null ? null : BigDecimal.valueOf((Long)amount,6).toPlainString();
     }
+    @GetMapping(API+"requests")
+    ResponseEntity<?> requests(HttpServletRequest r,Principal principal) {
+        if(!management.trusted(r)) return denied();
+        var session=r.getSession();
+        synchronized(session) {
+            var state=stage(session,principal);
+            if(state!=Stage.READY) return ResponseEntity.status(state.status).body(Map.of("stage",state));
+            var sizes=java.util.Collections.list(r.getHeaders("X-Limit"));
+            var cursors=java.util.Collections.list(r.getHeaders("X-Cursor"));
+            if(sizes.size()>1 || cursors.size()>1 || !sizes.isEmpty() && !sizes.getFirst().matches("[1-9]|[1-4][0-9]|50")
+                    || !cursors.isEmpty() && !cursors.getFirst().matches("[0-9]{16}:[a-f0-9]{64}"))
+                return ResponseEntity.badRequest().body(Map.of("error","INVALID_PAGE"));
+            return ResponseEntity.ok(management.requests(sizes.isEmpty()?20:Integer.parseInt(sizes.getFirst()),
+                    cursors.isEmpty()?null:cursors.getFirst()));
+        }
+    }
     @GetMapping(API+"overview")
     ResponseEntity<?> overview(HttpServletRequest r,Principal principal) {
         if(!management.trusted(r)) return denied();
@@ -312,7 +328,9 @@ class ManagementApi {
                     "model",verified?"CONFIGURED":model>0?"DRAFT":"MISSING","policy",policy,"limits",limits?"CONFIGURED":"MISSING",
                     "ledger",digest?"CONFIGURED":"MISSING");
             var budget=new Budget("CNY",yuan(row.get("used")),yuan(row.get("reserved")),yuan(row.get("site_limit")));
-            return ResponseEntity.ok(Map.of("scope",scope,"checks",checks,"nextAction",next,"budget",budget));
+            var self=official.summary(java.util.UUID.fromString(principal.getName())).quota();
+            String availability=self.limitReason()!=null?self.limitReason():self.serviceStatus().name();
+            return ResponseEntity.ok(Map.of("scope",scope,"checks",checks,"nextAction",next,"budget",budget,"availability",availability));
         }
     }
 }

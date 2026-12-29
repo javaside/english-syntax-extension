@@ -5,8 +5,10 @@ import Dashboard from './Dashboard.vue'
 import Models from './Models.vue'
 import Quota from './Quota.vue'
 import Trial from './Trial.vue'
+import Requests from './Requests.vue'
+const requestsPage=location.pathname==='/manage/requests'
 const trialPage=location.pathname==='/manage/test'
-const quotaPage = location.pathname==='/manage/quota' || trialPage
+const quotaPage = location.pathname==='/manage/quota' || trialPage || requestsPage
 const modelPage = location.pathname==='/manage/models'
 const catalog = ref<api.Catalog>()
 
@@ -131,6 +133,7 @@ onUnmounted(() => {
       </form>
       <small>验证后可查看 5 分钟。离开时请锁定后台。</small>
     </template>
+    <Requests v-else-if="requestsPage && state?.stage==='READY'" @expired="refresh()" />
     <Trial v-else-if="trialPage && state?.stage==='READY'" :csrf="state.csrfToken" @expired="refresh()" />
     <Quota v-else-if="quotaPage && state?.stage==='READY'" :csrf="state.csrfToken" @expired="refresh()" />
     <Models v-else-if="catalog && state?.stage==='READY'" :initial="catalog" :csrf="state.csrfToken" @expired="refresh()" />

@@ -1,5 +1,7 @@
 # 模块地图
 
+W05 `syntax-portal/src/Requests.vue` 展开同页派发详情；`identity/ManagementApi` 复核权限，`LocalManagement.requests` 单次查询请求及尝试。`V13__recent_requests.sql` 添加游标索引与可空试解析校验位，旧记录不推断。`Ledger.summary` 区分个人和站点限制，供概览、账号页及 Chrome 共用。
+
 W04 `syntax-portal/src/Trial.vue` 展示单次报价和拆解；`src/learning.ts` 与 `worker.mjs` 复用 Chrome 语言模块。`ai/AdminTrial.java` 在服务端构造、结算并验证受限任务；`V12__admin_trial.sql` 区分无设备 ADMIN 和普通请求，持久化全停及成功证据。
 
 W03 `syntax-portal/src/Quota.vue` 管理积分、预算、限流和服务范围；`ManagementApi` 调用 `OfficialService` 原子切换，`Admission` 动态读取策略。`V11__managed_quota.sql` 增加六窗、验证证据、活动模型引用及一次性标记；`deploy/bootstrap-unused.sql` 只供 `real-local.sh bootstrap-unused` 核验未使用旧卷，`local-master.py` 独占发放两把独立密钥。
