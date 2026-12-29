@@ -38,7 +38,7 @@ processResources {
 test {
     useJUnitPlatform()
     if (project.hasProperty('isolatedTests')) {
-        workingDir layout.buildDirectory.dir('isolated/server').get().asFile
+        workingDir layout.buildDirectory.dir('isolated/syntax-api').get().asFile
         doFirst {
             workingDir.mkdirs()
             copy { from '../shared-fixtures/official-ai-v1.json'; into workingDir.parent + '/shared-fixtures' }

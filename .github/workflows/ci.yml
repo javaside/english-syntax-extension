@@ -6,7 +6,7 @@ on:
   pull_request:
 
 jobs:
-  server:
+  syntax-api:
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -18,7 +18,7 @@ jobs:
           java-version: 21
           cache: gradle
       - name: 独立服务集成测试
-        run: ./gradlew -p server test
+        run: ./gradlew -p syntax-api test
 
   chrome:
     runs-on: ubuntu-latest

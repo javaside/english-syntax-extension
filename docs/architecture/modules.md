@@ -1,19 +1,19 @@
 # 模块地图
 
-`server/Dockerfile` 仅打包 Java 21 bootJar。`deploy/compose.yaml` 编排一次性假数据环境；`proxy.conf.example` 是 Nginx 示例而非现网配置；`check.sh` 负责栈生命周期与入口探针，临时编译 `deploy/DispatchDrill.java`（不进 bootJar），在一次性容器内用真实 core HTTP 请求对比缺策略与有预算时回环假上游的收包数（0/1），另验账本结算与预留归零；`restore-check.sh` 复用该生命周期，在离线副本上验证删除重放。
+`syntax-api/Dockerfile` 仅打包 Java 21 bootJar。`deploy/compose.yaml` 编排一次性假数据环境；`proxy.conf.example` 是 Nginx 示例而非现网配置；`check.sh` 负责栈生命周期与入口探针，临时编译 `deploy/DispatchDrill.java`（不进 bootJar），在一次性容器内用真实 core HTTP 请求对比缺策略与有预算时回环假上游的收包数（0/1），另验账本结算与预留归零；`restore-check.sh` 复用该生命周期，在离线副本上验证删除重放。
 
 每个源文件一行职责。**绝大多数 `*.ts` 旁边都有同名 `*.test.ts`**(下表不重复列出),想知道某模块的确切行为,读它的测试比读实现快。
 
 以下各表的路径都相对于 `chrome-plugin/`(intellij-plugin 一节除外)。三个例外:`shared/errors.ts` 与 `shared/versions.ts` 是纯常量,没有测试;`content/content-script.ts` 的测试在 `content/session-controller.test.ts` 里(`ContentScriptRouter` 与 `isRuntimeResponse` 两组)。反过来,`shared/manifest.test.ts` 与 `language/teaching-sentences.test.ts` 没有对应的实现文件——它们钉的是仓库里的 JSON。
 
-## server —— 独立 Java 21 服务
+## syntax-api —— 独立 Java 21 服务
 
 - `db/migration/V8__local_trial.sql`：活动范围、请求代次及 TRIAL 审计；`identity/IdentityService.java` 提供当前绑定锁，`ai/OfficialService.java` 切换范围，`quota/Ledger.java` 在预留与每次认领时复核。
 
 - `admin/AdminSecurity.java`：独立管理链、直连客户端证书与密码、Redis 会话。`admin/AdminController.java`、`templates/admin.html`：汇总、策略切换、暂停和撤权，变更同事务审计。
 - `admin/Retention.java`、`db/migration/V6__audit.sql`：启动重放注销、定时清理、去标识归档、预算分级与告警。
 
-`server/settings.gradle` 和 `server/build.gradle` 自成工程，依赖版本锁在 `server/gradle.lockfile`，不加载根工程。Java 文件相对 `server/src/main/java/dev/codetui/syntax/`：
+`syntax-api/settings.gradle` 和 `syntax-api/build.gradle` 自成工程，依赖版本锁在 `syntax-api/gradle.lockfile`，不加载根工程。Java 文件相对 `syntax-api/src/main/java/dev/codetui/syntax/`：
 
 - `Server.java`：Spring Boot 入口、空响应存活检查，不启用默认用户，默认关闭请求详情和 Web 调试日志。
 - `security/SecurityConfig.java`：网页白名单链启用会话、CSRF；无状态兜底链不接受网页 Cookie，放行 `GET /health/live` 和自行校验 Bearer 的 `GET /api/v1/me`、`GET /api/v1/quota`、`POST /api/v1/ai/{core,repair,detail,sentence-details,correction,chat}`，其余默认 401（含 `/login`、`/logout`）。
@@ -31,12 +31,12 @@
 - `identity/GithubLogin.java`：POST `/login/github`，GET `/login/github/callback`，Spring Security 授权码 + PKCE、会话单次 state，无额外 scope；取数字 ID 即丢弃令牌。`login.github.{id,secret,authorize,token,user,callback}` 缺一禁用，地址仅可信配置，HTTP 仅限 127.0.0.1 的本机回调和回环测试。
 - `identity/LocalConsole.java`、`templates/{unlock,console}.html`：单一 local profile 下独立安全链，本机运营者二次验证、预算与暂停、全站用量；`identity/AccountController.java` 同时提供首页与静态试读 `templates/{home,sample}.html`、本人账本状态和当前 GitHub 登录数字 ID，页面共享 `static/site.css`。试读仅引导实际插件操作，不签发设备。`deploy/real-local-test.py` 沙箱回归交互命令。
 - 正式本机登录：`deploy/real-local.sh` + `deploy/real-local.yaml` 隔离持久数据；`application-local.properties` 只在 local profile 指定回环端口、独立非 Secure Cookie、固定 Chrome ID 与 GitHub 端点。登录页按渠道配置显示表单；GitHub 取消、过期、失败保留 403 并提供重试，登录成功优先恢复 `/oauth2/authorize`，否则进入 `/account`。生产默认 Cookie 不变。
-- 仅本机联调：`server/src/test/java/local/Demo.java` 启动真实 Server、进程内邮件收件箱和本地预算；`DemoModel.java` 实现 Provider；`server/src/test/resources/local/demo.properties` 仅由测试入口显式载入。`deploy/local.sh` 管理 `local.yaml` 的独立栈，`local.conf` 按端口隔离应用与收件箱，`local-test.mjs` 验证双客户端 HTTP 链路。
+- 仅本机联调：`syntax-api/src/test/java/local/Demo.java` 启动真实 Server、进程内邮件收件箱和本地预算；`DemoModel.java` 实现 Provider；`syntax-api/src/test/resources/local/demo.properties` 仅由测试入口显式载入。`deploy/local.sh` 管理 `local.yaml` 的独立栈，`local.conf` 按端口隔离应用与收件箱，`local-test.mjs` 验证双客户端 HTTP 链路。
 - `identity/IdentityService.java`：按已验证的供应方和 subject 解析内部账号 UUID，不按 GitHub 邮箱合并，绑定冲突拒绝。
 - `identity/MailSender.java`：仅配置 Spring Mail 通道、`login.from`、`login.key`（至少 32 字符随机秘密）、正数 `login.budget`（每日封数）才发；SMTP 要求 STARTTLS。
 - `identity/LoginLimits.java`：PostgreSQL 事务先占额度，发送失败不退；UTC 日邮箱/IP/全站发送 10/30/min(预算,10000)，尝试 50/150/100000，IP 取直接来源。60 秒重发，六位码只存会话与邮箱绑定的 HMAC，5 分钟、5 错失效，行锁消费。
 - `db/migration/V2__login.sql`：保留原 bigint 外键，增加唯一 UUID、验证码与每日计数表。
-- `server/src/main/resources/db/migration/V1__identity.sql`：账号与身份绑定，`(provider, subject)` 联合主键，账号外键。
+- `syntax-api/src/main/resources/db/migration/V1__identity.sql`：账号与身份绑定，`(provider, subject)` 联合主键，账号外键。
 
 ## chrome-plugin/src/shared —— 两侧共用的契约
 

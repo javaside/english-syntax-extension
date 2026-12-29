@@ -4,13 +4,13 @@ Chrome `official.spec.ts` 用回环假服务切换 EXHAUSTED → AVAILABLE，多
 
 ## M0 隔离联调（可选，不发布）
 
-根目录 `env -i PATH="$PATH" HOME="$HOME" JAVA_HOME="${JAVA_HOME:-}" bash deploy/local-clients.sh --m0`。要求本地 Node 22、Chrome npm 依赖和 Playwright Chromium、JDK 21、Gradle 离线依赖、本机 Docker socket 和 Testcontainers 镜像。复用 `git archive HEAD` 的 Chrome 本机构建（未提交客户端改动不生效），后端和脚本用当前目录。Spring 必须先绑定本机 127.0.0.1:18765，冲突即失败，不停止已有服务。测试在临时构建目录启动，不读仓库 `.real-local`；PG、Redis、模拟 GitHub、模拟 Flash SSE、英文页均独立动态端口。结束删除临时构建，不覆盖 `build/local-clients`。全量后端可用同一净环境执行 `./gradlew --offline -p server -PisolatedTests test bootJar`。
+根目录 `env -i PATH="$PATH" HOME="$HOME" JAVA_HOME="${JAVA_HOME:-}" bash deploy/local-clients.sh --m0`。要求本地 Node 22、Chrome npm 依赖和 Playwright Chromium、JDK 21、Gradle 离线依赖、本机 Docker socket 和 Testcontainers 镜像。复用 `git archive HEAD` 的 Chrome 本机构建（未提交客户端改动不生效），后端和脚本用当前目录。Spring 必须先绑定本机 127.0.0.1:18765，冲突即失败，不停止已有服务。测试在临时构建目录启动，不读仓库 `.real-local`；PG、Redis、模拟 GitHub、模拟 Flash SSE、英文页均独立动态端口。结束删除临时构建，不覆盖 `build/local-clients`。全量后端可用同一净环境执行 `./gradlew --offline -p syntax-api -PisolatedTests test bootJar`。
 
 `ChromeLearning` 使用测试类路径和 `LocalLoginTest` 夹具；`deploy/m0.mjs` 在两个新 profile 用 CDP 点击 `chrome.action.openPopup()` 的原生弹窗，普通标签打开同 URL 会被 `sender.tab` 门拒绝。只把 `launchWebAuthFlow` 的窗口换成可操作标签，原样交还 Spring 同意页 POST 的 Chromium 回调 Location；不替换 fetch、不写授权。真实过滤链、PKCE、设备令牌、控制台二次验证、仅本人策略、网关、账本和 Flash 客户端都在链上。取消与允许均等待 learningReady 对齐，在重开弹窗前检查活动窗口、标签、原文档和请求清单；模拟上游核验 deepseek-flash 与 thinking.type=disabled，再对照控制台和 PG 结算。未覆盖原生身份窗口、系统 Alt+T、真实 GitHub/供应商与账单。
 
 ## 在 IDEA 导入后端
 
-打开仓库根目录，在 Gradle 工具窗口同步所有 Gradle 项目。根 `settings.gradle.kts` 通过 `includeBuild("server")` 关联独立的 `syntax-server` 构建，使用 JDK 21。`./gradlew projects` 的 Included builds 应列出 `:server`，可运行 `./gradlew :server:compileJava` 或继续用 `./gradlew -p server compileJava`。仅客户端的归档不含后端，会跳过关联。
+打开仓库根目录，在 Gradle 工具窗口同步所有 Gradle 项目。根 `settings.gradle.kts` 通过 `includeBuild("syntax-api")` 关联独立的 `syntax-api` 构建，使用 JDK 21。`./gradlew projects` 的 Included builds 应列出 `:syntax-api`，可运行 `./gradlew :syntax-api:compileJava` 或继续用 `./gradlew -p syntax-api compileJava`。仅客户端的归档不含后端，会跳过关联。
 
 ## 正式 Server 的本机 GitHub 登录
 
@@ -33,14 +33,14 @@ bash deploy/real-local.sh stop       # 仅停 syntaxreallocal，保留卷
 3. 重启应用，再登录，从账号页进 `/console`。另开终端 `bash deploy/real-local.sh code`，仅在准确的回环站点输入两分钟口令。五分钟内显式填全站日预算（元）、每账号日积分和其中追问上限，首次保存保持暂停。确认费用后选「仅本人试用」，插件登录同一 GitHub 账号；切换范围先暂停，再单独确认向所有授权账号开放。试用不会随运营者变更自动转移。升级前暂停旧服务，旧版已开放的策略不会自动收窄；勿并行运行或回退到不识别试用范围的旧版。用配套 Chrome 本机构建授权，在 `/sample` 解析未缓存段落，再查插件结果、个人与全站用量。配置检查不会探测真实服务。
 4. 轮换先暂停，再停应用、重跑 official、重启、重新验证。沿用摘要、预算、启停与已用量，未暂停时重启可能立刻产生费用。暂停不撤回在飞请求。HTTP Cookie 不隔离同主机其他端口，勿在不可信机器或浏览器环境使用，操作后锁定并退出网页。
 
-`bash -n deploy/real-local.sh && python3 -I deploy/real-local-test.py` 用隔离伪终端和假值检查权限、轮换、输入与一次性口令。`./gradlew --offline -p server test --tests '*LocalLoginTest'` 用随机端口启动正式 Spring、独立 PostgreSQL 和仅测试的回环 GitHub，验证上游 S256、取消/失败/过期、网页跳转及两种客户端的授权确认、换票与 `/api/v1/me`，不访问真实 GitHub。
+`bash -n deploy/real-local.sh && python3 -I deploy/real-local-test.py` 用隔离伪终端和假值检查权限、轮换、输入与一次性口令。`./gradlew --offline -p syntax-api test --tests '*LocalLoginTest'` 用随机端口启动正式 Spring、独立 PostgreSQL 和仅测试的回环 GitHub，验证上游 S256、取消/失败/过期、网页跳转及两种客户端的授权确认、换票与 `/api/v1/me`，不访问真实 GitHub。
 
 ## 官方入口：仅本地演练，不是生产安装脚本
 
 仅在确认不承载生产业务的开发 Mac 上显式授权演练。两脚本还要求非 root、desktop-linux 上下文、本人持有的 `~/.docker/run/docker.sock`、Docker Desktop Linux 引擎（docker-desktop，Swarm inactive）；普通本地 socket 不足以证明隔离。仓库根使用 JDK 21、Node 22、OpenSSL、本地 Docker Compose（支持 `up --wait`）：
 
 ```bash
-./gradlew -p server clean test bootJar --rerun-tasks
+./gradlew -p syntax-api clean test bootJar --rerun-tasks
 docker compose -f deploy/compose.yaml config --quiet
 SYNTAX_DRILL_TARGET=development-desktop bash deploy/check.sh
 SYNTAX_DRILL_TARGET=development-desktop bash deploy/restore-check.sh
@@ -228,9 +228,9 @@ node .superpowers/acceptance/run-core-gold-evaluation.mjs \
 
 双端测试构建指向 `http://127.0.0.1:18765`，从插件发起授权（IDEA 动态回环不变），用 `reader@example.test` 发码，另开 `http://127.0.0.1:18766/` 刷新，在原授权窗口重新填写同一邮箱和验证码、允许授权。仅模拟邮件和模型，沿用真实 CSRF、PKCE、限流及结算；每日每账号 10000 分，追问子限额 2000。示例复制 **The young engineer fixed the broken printer this morning.**（黄金集 basic-svo-1），点击详解、追问主语；其他输入仅片段占位，不保证通过校验。Node 22 `node deploy/local-test.mjs <同一id>` 走两套 HTTP 授权、计费及模拟回答，截获回调不跟随，消耗两次发码。
 
-`server` 在仓库根运行 `./gradlew -p server test`（Java 21、Gradle 9.0.0、Spring Boot 4.1.3）。本地完整门禁 `./gradlew -p server clean test bootJar`，有意升级依赖时追加 `--write-locks` 并审查锁文件。需要 Docker，BootstrapTest 通过 Testcontainers 启动 PostgreSQL 17，验证匿名拒绝、空库迁移、重启与冲突时启动失败；不注入生产秘密。
+`syntax-api` 在仓库根运行 `./gradlew -p syntax-api test`（Java 21、Gradle 9.0.0、Spring Boot 4.1.3）。本地完整门禁 `./gradlew -p syntax-api clean test bootJar`，有意升级依赖时追加 `--write-locks` 并审查锁文件。需要 Docker，BootstrapTest 通过 Testcontainers 启动 PostgreSQL 17，验证匿名拒绝、空库迁移、重启与冲突时启动失败；不注入生产秘密。
 
-push 到 main 与所有 PR 触发,四个 job:`server`(独立 Java 服务)、`chrome`(Node 22,`chrome-plugin/` 里跑全部前端门禁)、`intellij`(JDK21 + Gradle,先在 `intellij-plugin/` 里 `npm ci && npm test` 跑 web 测试)、`contracts`(契约向量)。chrome job 主链:
+push 到 main 与所有 PR 触发,四个 job:`syntax-api`(独立 Java 服务)、`chrome`(Node 22,`chrome-plugin/` 里跑全部前端门禁)、`intellij`(JDK21 + Gradle,先在 `intellij-plugin/` 里 `npm ci && npm test` 跑 web 测试)、`contracts`(契约向量)。chrome job 主链:
 
 ```
 npm ci → playwright install chromium → npm test → playwright test
@@ -294,7 +294,7 @@ tag `v*` 触发,`permissions: contents: write`:
 - **门禁**:仓库根 `./gradlew :intellij-plugin:test :intellij-plugin:buildPlugin :intellij-plugin:verifyPluginProjectConfiguration`;桥协议的 TS 侧测试在 `intellij-plugin/` 里跑(`npm run test:idea-web`,即该子目录的 `vitest run src/main/resources/web`,有自己的 package.json / vitest.config.ts,不再挂在 Chrome 侧的 npm 工程下)。一键全量走仓库根 `npm run test:all`(= chrome-plugin 的 `npm test` + intellij-plugin 的 `test:idea-web` + `./gradlew intellijCheck`,见根 `package.json`)。
 - **测试分层**:Kotlin 单测(JUnit5)覆盖模型/调度/缓存/会话/设置页——`EnglishSyntaxConfigurable` 用构造注入 seams(连接探测/缓存操作/缓存导入导出/Profile 刷新/暂停解除),无 IntelliJ 平台即可直测;导入导出「IO 不在 EDT」由 `BackgroundDispatcher` seam 的**捕获派发形态**断言(派发前 IO 未发生、手动执行捕获块后发生),不写 Swing 线程断言。集成测试(`integration/`)用 FakeOpenAiServer + 真实 AnalysisService 走全链路,断言用探针(请求计数、发送记录)不用墙钟;core repair 用例必须覆盖第二轮只带剩余失败句以及两轮后终止。`SecretIsolationTest` 钉密钥隔离;`PageMessageWiringTest` 钉 JS→Kotlin 消息接线(Panel 桥接入口 → 会话),其 CHAT_ASK 用例同时是 **surroundings 端到端钉子**(2026-11-28):真实桥 JSON 带三键上下文,断言 fake 端口 `chat` 收到逐字段等值的模型 `ChatSurroundings`——桥门、connector 桥→模型映射、session/服务穿参任何一环断开或漂移(换位/丢键/换类型)都会红,不依赖模型返回。跨端契约由仓库根 `shared-fixtures/` 双端消费(chrome-plugin 里 `npm run test:contracts`)，`contracts.json` 钉版本常量，`core-prompt-parity.json` 钉两端 core 主 prompt 正文字节一致；repair-only 文案另由双端 `PromptsTest` 钉住。**Gradle 配置缓存会把 `:intellij-plugin:test` 标 UP-TO-DATE 而无视 `shared-fixtures/` 的变更**——动过 fixture 时用 `./gradlew :intellij-plugin:test --rerun-tasks`,否则双端一致是假绿。
 - **假模型服务器**:Kotlin 侧复用 `testsupport/FakeOpenAiServer`(本地 HTTP,FIFO 响应队列);并发分块用例的响应内容做成"任意配对都合法",不依赖 HTTP 到达顺序。验证两轮 repair 终止时 FIFO 也必须排满首轮和两轮 repair 三份非法响应。
-- **CI**:四个 job——server(Java 21 + Docker 集成测试)、chrome(chrome-plugin 全部前端门禁)、intellij(JDK21 + Gradle 缓存 + 插件 zip 产物,web 测试也在这个 job 里)、contracts(契约向量)。不上传 PasswordSafe/沙箱目录。
+- **CI**:四个 job——syntax-api(Java 21 + Docker 集成测试)、chrome(chrome-plugin 全部前端门禁)、intellij(JDK21 + Gradle 缓存 + 插件 zip 产物,web 测试也在这个 job 里)、contracts(契约向量)。不上传 PasswordSafe/沙箱目录。
 - **发版**:与 Chrome 扩展**同版本、同一个 Release**。`intellij-plugin/build.gradle.kts` 的 `version` 由 `chrome-plugin/scripts/release.mjs` 一并改写(发版提交里落成正式版本号并一直留在那儿,不回退成 SNAPSHOT;下次发版再被改成新版本号),`buildPlugin` 产出 `intellij-plugin-<version>.zip`(约 17 MB,含 sqlite-jdbc 多平台原生库),由 release CI 附进同一个 draft;`plugin.xml` 不写 `<version>`,由 gradle 注入。Plugin Verifier 对 IC 2025.1+ 校验。JCEF 不可用的运行时里「开始句法学习」Action 不可用并提示切换 JetBrains Runtime。
 - **重启语义**:扩展点(applicationService / applicationConfigurable / notificationGroup)与 Action 都在 `plugin.xml` 声明。只改 class 内容、不碰 plugin.xml 的更新可热加载(IDE 不提示重启,日志见 `loaded without restart`);改动 plugin.xml(增删扩展点)则 IDE 提示重启——这是插件是否要求重启的判定依据。
 

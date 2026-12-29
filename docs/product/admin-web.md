@@ -6,7 +6,7 @@
 
 ## 下一步为什么是 W01
 
-现在有 `server/src/main/resources/templates/{admin,console}.html` 两套表单，但没有 `web/` 工程。`LocalConsole` 已能调整积分与预算、限制本人试用、查看最近派发；`AdminController` 提供部分管理操作。`OfficialService` 在启动时按属性创建供应商。继续增加属性、后台模板或插件开关都无法让管理员在网页中完成首次开通。
+现在有 `syntax-api/src/main/resources/templates/{admin,console}.html` 两套表单，但没有 `syntax-portal/` 工程。`LocalConsole` 已能调整积分与预算、限制本人试用、查看最近派发；`AdminController` 提供部分管理操作。`OfficialService` 在启动时按属性创建供应商。继续增加属性、后台模板或插件开关都无法让管理员在网页中完成首次开通。
 
 先交一条最小的真实路径：**管理员打开 Web → 登录并二次验证 → 看到“尚未设置模型”或实际缺项 → 下一步明确指向模型管理**。第一步必须接真实 Java 权限和状态；如果只有静态菜单、前端假数据或 curl 演示，W01 不通过。W01 本身不是整个 MVP。
 
@@ -34,8 +34,8 @@
 
 ## 工程边界与迁移决定
 
-- `web/`：独立 TypeScript 前端，建议 Vite + Vue 3，独立依赖锁、开发、测试、构建和交付。先迁移管理端；官网和账号中心后续沿用同一工程、按权限分路由。前后端分离不要求跨域。生产推荐同源按路径代理，不能把旧 HTML 嵌进 iframe 当作拆分。
-- `server/`：纯 Java Spring Boot，负责 OAuth 回调、身份与授权、JSON 管理 API、校验、存储、模型调用、审计和成本。管理 API 不接受插件学习令牌。浏览器路由守卫只改善体验，不能替代服务器授权。继续保留 OAuth 同意页直到新流程通过回归。
+- `syntax-portal/`：独立 TypeScript 前端，建议 Vite + Vue 3，独立依赖锁、开发、测试、构建和交付。先迁移管理端；官网和账号中心后续沿用同一工程、按权限分路由。前后端分离不要求跨域。生产推荐同源按路径代理，不能把旧 HTML 嵌进 iframe 当作拆分。
+- `syntax-api/`：纯 Java Spring Boot，负责 OAuth 回调、身份与授权、JSON 管理 API、校验、存储、模型调用、审计和成本。管理 API 不接受插件学习令牌。浏览器路由守卫只改善体验，不能替代服务器授权。继续保留 OAuth 同意页直到新流程通过回归。
 - 本机现有 `LocalConsole` 校验精确 Host、Origin、回环来源、无转发头。W01 先用独立构建出的静态文件与 Java 同源访问测试，不要直接把现有敏感接口开放给任意开发端口。若做开发代理，须单独定义受信任入口并测试，不能关闭 CSRF、放宽生产证书校验或接受伪造身份头。生产 `/admin` 暂不替换。
 - 先抽共享应用服务，再接新 JSON 控制器；旧表单迁移期只能调用同一服务。逐页迁移，保留旧路径直至新页通过角色和功能回归。切换完成后旧表单只作跳转或关闭，不能保留第二条可绕过审批的写路径。
 - 数据迁移只追加，不改已执行 SQL。先盘点当前分支未提交的文件初始化逻辑与测试；移除 `quota.daily-*` 自动建策略与 `official.*` 作为活动配置源，保留数据库中已有策略、用量、授权与暂停状态。旧模型密钥不自动搬运、不记录；管理员在网页重新录入并验证。缺失新配置保持关闭。迁移前备份，回滚不让旧服务连已升级的库。
@@ -46,7 +46,7 @@
 
 ### W01
 
-**管理员身份与真实概览，下一项。** 对应 M0.1。先写身份矩阵测试，再建 `web/` 和管理只读 API。本项不动账本公式、不发模型请求、不做供应商编辑。
+**管理员身份与真实概览，下一项。** 对应 M0.1。先写身份矩阵测试，再建 `syntax-portal/` 和管理只读 API。本项不动账本公式、不发模型请求、不做供应商编辑。
 
 1. 盘点 `security/{SecurityConfig,OAuthConfig}`、`identity/{AccountController,LocalConsole}`、`admin/AdminSecurity`、`ai/OfficialService` 与 `quota/{Ledger,Admission}`。明确已有 GitHub 登录、管理员白名单、二次验证和会话过期时的返回位置。首次管理员只能由部署者指定，不允许首个登录用户自动提升权限。
 2. 约定 `GET /session` 返回授权阶段 `SIGN_IN_REQUIRED / FORBIDDEN / VERIFY_REQUIRED / READY` 与适用的下一步，未登录 401、非管理员或未完成第二验证 403，禁止返回密钥、管理员名单、个人身份原文。二次验证复用安全校验，不把一次性口令放在 URL。认证成功回到 `/manage`，不跳到读者的设备授权页。

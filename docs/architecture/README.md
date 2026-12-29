@@ -11,7 +11,7 @@
 - **`chrome-plugin/`** —— Chrome MV3 扩展:把网页里的英文段落**就地替换**成逐句句法拆解卡片(每个成分三行——角色标签 / 英文原文 / 中文译文),点任一成分展开详细解析面板。句法分析由用户自配的**任意 OpenAI 兼容端点**完成(云端 API 或本地 Ollama),结果按句缓存在 IndexedDB。完整 npm 工程,TypeScript + Vite + `vite-plugin-web-extension`;Vitest(happy-dom / fake-indexeddb)单测,Playwright E2E(加载真实构建产物 + 本地假 OpenAI 服务器)。
 - **`intellij-plugin/`** —— IntelliJ IDEA Markdown 预览插件:Kotlin + Gradle IntelliJ Platform,SQLite 缓存(与 Chrome 扩展互通),JCEF 桥接预览页;web 侧 TS 测试在该子目录里独立跑。
 
-- **`server/`**：独立 Java 服务，提供 GitHub 登录、设备授权、额度与受控模型调用。自配直连不需要后端；官方模式的数据流和限制见[隐私政策](../../PRIVACY.md)。
+- **`syntax-api/`**：独立 Java 服务，提供 GitHub 登录、设备授权、额度与受控模型调用。自配直连不需要后端；官方模式的数据流和限制见[隐私政策](../../PRIVACY.md)。
 
 两个客户端不共享运行代码，跨端契约放在 `shared-fixtures/`。仓库由 `springai-agentdemo` 单仓拆出(git filter-repo,历史完整保留)。
 

@@ -73,4 +73,4 @@
 - 本机 GitHub：[设计](../superpowers/specs/2026-12-28-real-local-design.md) / [计划](../superpowers/plans/2026-12-28-real-local.md)。
 - 本轮首段：[设计](../superpowers/specs/2026-12-29-first-learning-design.md) / [实施](../superpowers/plans/2026-12-29-first-learning.md)。历史方案中的路径与模板数值不等于实际生效配置。
 - 定位顺序：Chrome `popup/popup.ts`、`options/options.ts` → `background/official-auth.ts`、`official-client.ts`、`service-worker.ts`；IDEA `settings/OfficialAuth.kt`、`EnglishSyntaxConfigurable.kt` → `model/OfficialClient.kt`；服务端 `identity/LocalConsole.java`、`ai/OfficialService.java`、`quota/QuotaController.java`、`ai/Gateway.java`。跨端改动先冻结共享向量，再改两端，不放宽安全门。
-- 测试入口与门禁以 [AGENTS.md](../../AGENTS.md) 和[构建手册](../architecture/build-test-release.md)为准。另跑 `./gradlew --offline -p server clean test bootJar`、`python3 -I deploy/real-local-test.py`。前者仅缓存齐备时可离线，真实依赖测试需本地 Docker。UI 改动必须另做无指导走查。
+- 测试入口与门禁以 [AGENTS.md](../../AGENTS.md) 和[构建手册](../architecture/build-test-release.md)为准。另跑 `./gradlew --offline -p syntax-api clean test bootJar`、`python3 -I deploy/real-local-test.py`。前者仅缓存齐备时可离线，真实依赖测试需本地 Docker。UI 改动必须另做无指导走查。

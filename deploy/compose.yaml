@@ -35,7 +35,7 @@ services:
     secrets: [cache, password]
   app:
     <<: *limits
-    build: ../server
+    build: ../syntax-api
     cpus: 1.5
     mem_limit: 768m
     read_only: true

@@ -92,7 +92,7 @@ docker_local=("${clean[@]}" "DOCKER_HOST=unix://$sock" COMPOSE_DISABLE_ENV_FILE=
 dc() { "${docker_local[@]}" compose --env-file /dev/null -p syntaxreallocal -f deploy/real-local.yaml "$@"; }
 if [[ $1 == stop ]]; then dc stop; exit 0; fi
 
-if [[ $1 == up ]]; then "${clean[@]}" ./gradlew --offline -p server bootJar; fi
+if [[ $1 == up ]]; then "${clean[@]}" ./gradlew --offline -p syntax-api bootJar; fi
 if [[ ! -f $private/db ]]; then openssl rand -hex 32 > "$private/db"; fi
 if [[ ! -f $private/cache.conf ]]; then
   password=$(openssl rand -hex 32)
@@ -127,5 +127,5 @@ if client:
 env.update(SPRING_CONFIG_ADDITIONAL_LOCATION="optional:file:.real-local/github.properties",
            SPRING_DATASOURCE_PASSWORD=(root / "db").read_text().strip(),
            SPRING_DATA_REDIS_PASSWORD=(root / "cache.conf").read_text().split()[1])
-os.execvpe("java", ["java", "-jar", "server/build/libs/syntax-server.jar",
+os.execvpe("java", ["java", "-jar", "syntax-api/build/libs/syntax-api.jar",
                     "--spring.profiles.active=local", "--spring.config.location=classpath:/"], env)'

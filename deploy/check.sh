@@ -58,7 +58,7 @@ seed() {
 dispatch_check() {
   local result unbudgeted_dispatches positive_dispatches
   # Run a second, loopback-only application with a test provider, on the same disposable DB.
-  (cd "$DRILL_DIR" && jar xf ../../server/build/libs/syntax-server.jar BOOT-INF)
+  (cd "$DRILL_DIR" && jar xf ../../syntax-api/build/libs/syntax-api.jar BOOT-INF)
   javac --release 21 -proc:none -cp "$DRILL_DIR/BOOT-INF/classes:$DRILL_DIR/BOOT-INF/lib/*" \
     -d "$DRILL_DIR/BOOT-INF/classes" DispatchDrill.java
   chmod -R a+rX "$DRILL_DIR/BOOT-INF"

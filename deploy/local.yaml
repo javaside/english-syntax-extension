@@ -54,7 +54,7 @@ services:
     read_only: true
     tmpfs: [/tmp]
     user: '10001:10001'
-    volumes: [keys:/run/demo:ro, '../server/build/local:/demo:ro']
+    volumes: [keys:/run/demo:ro, '../syntax-api/build/local:/demo:ro']
     environment:
       OAUTH_CHROME_ID: '${DEMO_ID:-}'
     entrypoint: [java, -cp, '/demo/classes:/demo/lib/*', local.Demo]

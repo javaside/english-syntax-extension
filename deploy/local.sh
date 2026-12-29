@@ -19,7 +19,7 @@ export COMPOSE_DISABLE_ENV_FILE=1
 dc() { docker compose --env-file /dev/null -p syntaxofficiallocal -f deploy/local.yaml "$@"; }
 case $1 in
   up)
-    ./gradlew --offline -p server localRuntime
+    ./gradlew --offline -p syntax-api localRuntime
     dc up -d --wait --wait-timeout 110 --no-build --pull never --force-recreate
     ;;
   status) dc ps -a ;;

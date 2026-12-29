@@ -7,7 +7,7 @@ isolated=(env -i PATH="$PATH" HOME="$HOME" JAVA_HOME="${JAVA_HOME:-}")
 mkdir -p build
 work=$(mktemp -d "$PWD/build/local-clients.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
-# Only tracked client inputs from one revision; never copy .env, dist, server or IDE state.
+# Only tracked client inputs from one revision; never copy .env, dist, syntax-api or IDE state.
 inputs=(chrome-plugin shared-fixtures)
 if [[ $# == 0 ]]; then
   inputs+=(build.gradle.kts settings.gradle.kts gradle.properties gradle gradlew intellij-plugin)
@@ -58,7 +58,7 @@ JS
   ./gradlew --offline --no-configuration-cache -x buildSearchableOptions :intellij-plugin:buildPlugin :intellij-plugin:test --tests '*OfficialAuthTest.oneCallbackPerGrant'
 )
 if [[ ${1:-} == --m0 ]]; then
-  "${isolated[@]}" ./gradlew --offline -p server m0 -Pextension="$work/chrome-plugin/dist"
+  "${isolated[@]}" ./gradlew --offline -p syntax-api m0 -Pextension="$work/chrome-plugin/dist"
   exit 0
 fi
 node deploy/local-clients-test.mjs "$work/chrome-plugin/dist"

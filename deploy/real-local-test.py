@@ -3,7 +3,7 @@ import base64, hashlib, os, pathlib, pty, re, select, shutil, tempfile
 
 idea = pathlib.Path('.run/Syntax_Server.run.xml').read_text()
 assert '../.real-local/official.properties' in idea and 'local-console.directory=../.real-local' in idea
-assert './.real-local/official.properties' in pathlib.Path('server/src/main/resources/application-local.properties').read_text()
+assert './.real-local/official.properties' in pathlib.Path('syntax-api/src/main/resources/application-local.properties').read_text()
 
 with tempfile.TemporaryDirectory(dir='.') as root:
     folder = pathlib.Path(root) / 'deploy'
