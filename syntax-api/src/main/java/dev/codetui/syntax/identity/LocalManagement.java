@@ -36,6 +36,9 @@ class LocalManagement {
         this.devices=devices;
     }
     boolean listed(String github) { return !allowed.isEmpty() && allowed.equals(github); }
+    boolean ownTrial(Map<String,Object> row,Principal principal) {
+        return UUID.fromString(principal.getName()).equals(row.get("trial_account")) && allowed.equals(row.get("trial_github"));
+    }
     boolean localSetup() { return local; }
     boolean bootstrap() { return local && allowed.isEmpty(); }
 

@@ -40,6 +40,15 @@ class ManagementApi {
         return http.securityMatcher("/manage","/manage/**",API+"**")
                 .logout(l->l.disable()).requestCache(c->c.disable())
                 .exceptionHandling(e->e.accessDeniedHandler((r,s,f)->{
+                    // Reject the stale form; only a trusted document navigation gets a fresh GET.
+                    if(f instanceof org.springframework.security.web.csrf.CsrfException && "POST".equals(r.getMethod())
+                            && (API+"login").equals(r.getRequestURI()) && FORM.equalsIgnoreCase(r.getContentType())
+                            && "navigate".equals(r.getHeader("Sec-Fetch-Mode")) && "document".equals(r.getHeader("Sec-Fetch-Dest"))
+                            && management.trusted(r)) {
+                        s.setStatus(303);
+                        s.setHeader("Location","/manage/#login-expired");
+                        return;
+                    }
                     s.setStatus(403);
                     s.setContentType("application/json");
                     s.getWriter().write("{\"error\":\"REQUEST_DENIED\"}");
@@ -143,7 +152,8 @@ class ManagementApi {
             var state=stage(session,principal);
             if(state!=Stage.READY) return ResponseEntity.status(state.status).body(Map.of("stage",state));
             var row=management.snapshot();
-            String scope=!Boolean.FALSE.equals(row.get("paused")) ? "PAUSED" : row.get("trial_account")==null ? "OPEN" : "TRIAL";
+            String scope=!Boolean.FALSE.equals(row.get("paused")) ? "PAUSED" : row.get("trial_account")==null ? "OPEN" :
+                    management.ownTrial(row,principal) ? "TRIAL" : "TRIAL_UNAVAILABLE";
             String policy=row.get("site_limit")==null ? "MISSING" : official.initialized() ? "CONFIGURED" : "INCOMPATIBLE";
             var missing=official.missingSettings();
             boolean model=missing.stream().noneMatch(k->k.startsWith("official."));

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { Overview } from './api'
 defineProps<{ data: Overview }>()
-const scopes = { PAUSED:'已暂停', TRIAL:'仅本人试用', OPEN:'所有授权账号' }
+const scopes = { PAUSED:'已暂停', TRIAL:'仅本人试用', TRIAL_UNAVAILABLE:'原试用范围不可用（试用身份已变化）', OPEN:'所有授权账号' }
 const steps = {
   CHECK_REDIS:['限流服务不可用','请部署者恢复 Redis 连接，然后刷新检查。'],
   SET_MODEL:['尚未设置模型','下一步是到模型管理设置供应商和模型。本版仅可查看状态。'],

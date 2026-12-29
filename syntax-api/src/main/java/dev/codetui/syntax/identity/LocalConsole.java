@@ -74,7 +74,7 @@ class LocalConsole {
             session.removeAttribute("consoleNotice");
             var values=management.snapshot();
             model.addAttribute("scope",values.get("trial_account")==null ? "已向所有授权账号开放" :
-                    UUID.fromString(principal.getName()).equals(values.get("trial_account")) && allowed.equals(values.get("trial_github"))
+                    management.ownTrial(values,principal)
                             ? "仅本人试用" : "试用身份已变化，请暂停后重新确认");
             model.addAllAttributes(values);
             long version=(long)values.get("version");

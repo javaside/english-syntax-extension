@@ -121,6 +121,8 @@ class LocalLoginTest {
         String origin=base.toString();
         assertEquals(403,admin("session",null,"Authorization","Bearer learning").statusCode());
         assertEquals(403,admin("login","_csrf="+enc(guest)).statusCode());
+        assertEquals(403,admin("login","_csrf=bad","Origin",origin).statusCode());
+        assertEquals(403,admin("login","_csrf=bad","Origin",origin+"1","Sec-Fetch-Mode","navigate","Sec-Fetch-Dest","document").statusCode());
         subject=43;
         try {
             String url=location(admin("login","_csrf="+enc(guest),"Origin",origin));
@@ -249,7 +251,12 @@ class LocalLoginTest {
             var next=rotated.getBean(Ledger.class);
             denied(()->next.reserve(owner,UUID.randomUUID(),job));
             denied(()->next.reserve(other,UUID.randomUUID(),job));
-        } finally { base=saved; }
+            fresh(); subject=43; request(begin(),null);
+            String csrf=stage(403,"VERIFY_REQUIRED");
+            issue(code);
+            assertEquals(200,admin("verify","code="+code,"Origin",base.toString(),"X-CSRF-TOKEN",csrf).statusCode());
+            assertEquals("TRIAL_UNAVAILABLE",json.readTree(admin("overview",null).body()).get("scope").asString());
+        } finally { base=saved; subject=42; browser=operatorBrowser; }
         assertEquals(302,request("/console",token+setup.replace("version=0","version=20261229")).statusCode());
         assertEquals(owner.accountId(),sql.queryForObject("select trial_account from quota_active",UUID.class));
         assertEquals(owner.accountId(),sql.queryForObject("select target from admin_audit where action='TRIAL'",UUID.class));

@@ -58,6 +58,12 @@ test('精确金额与依赖故障；断网立即撤掉概览', async () => {
   expect(text()).not.toContain('1.000001')
 })
 
+test('管理员更换后旧试用范围不可用',async () => {
+  mount(ready,[200,{...snapshot,scope:'TRIAL_UNAVAILABLE'}])
+  await vi.waitFor(() => expect(text()).toContain('原试用范围不可用'))
+  expect(text()).not.toMatch(/仅本人|所有授权账号/)
+})
+
 test('概览读到过期则重查身份',async () => {
   mount(ready,[403,{stage:'VERIFY_REQUIRED'}],verify)
   await vi.waitFor(() => expect(text()).toContain('二次验证'))

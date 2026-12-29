@@ -41,8 +41,19 @@ try {
   await page.goto('http://127.0.0.1:18765/manage/')
   await show(login)
   await check(401)
+  await page.context().clearCookies()
+  let loginPosts = 0
+  page.on('request', req => {
+    if (req.method()==='POST' && req.url().endsWith('/api/admin/v1/login')) loginPosts++
+  })
+  await click(login)
+  await show('登录会话已失效，请重新点击登录。')
+  await show(login)
+  await check(401)
+  assert.equal(loginPosts,1)
   await click(login)
   await show('当前账号无管理权限')
+  assert.equal(loginPosts,2)
   await check(403)
   await click('退出')
   await show(login)

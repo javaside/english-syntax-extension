@@ -69,7 +69,11 @@ async function refresh(action?:api.Action, background=false) {
 function resume() { if (!document.hidden) void refresh() }
 function suspend() { clear(); notice.value = failure.value = '' }
 onMounted(() => {
-  void refresh()
+  const expired = location.hash==='#login-expired'
+  if (expired) history.replaceState(null,'',location.pathname)
+  void refresh().then(() => {
+    if (expired && state.value?.nextAction==='LOGIN') notice.value='登录会话已失效，请重新点击登录。'
+  })
   window.addEventListener('pagehide', suspend)
   window.addEventListener('pageshow', restore)
   document.addEventListener('visibilitychange', checkVisible)

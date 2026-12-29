@@ -16,7 +16,7 @@ Chrome `official.spec.ts` 用回环假服务切换 EXHAUSTED → AVAILABLE，多
 
 在下述开发 Mac 环境另需 Python 3、离线 Gradle 缓存和 `postgres:17-alpine`、`redis:8-alpine`。新建独立 [GitHub OAuth App](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps)，首页 `http://127.0.0.1:18765/login/page`，回调精确填写 `http://127.0.0.1:18765/login/github/callback`。仅本人可信机器使用 HTTP 回环。
 
-IDEA 开发：在根目录 `bash deploy/real-local.sh infra` 仅启动 PostgreSQL 和 Redis，并生成 Git 忽略、仅本人可读的 `.real-local/idea.properties`。已有 demo 占用 18765 时先 `bash deploy/local.sh stop`。从仓库根目录直接运行 `Server.java` 时，只需启用 `local`，该 profile 会自动导入 `.real-local/idea.properties` 和可选的 `.real-local/github.properties`。若缺少数据库配置，Flyway 会报 `no password was provided`，先执行上述 infra 命令，不要把口令写进仓库。也可同步 Gradle 后选 `Syntax Server` 直接 Run/Debug（JDK 21，工作目录为 server）。若 IDE 模块命名不同，在 Edit Configurations 的 classpath 选择包含 `dev.codetui.syntax.Server` 的 main 模块。GitHub 可选：执行 configure 后重启，或在本地环境中提供两个变量，勿写入共享运行配置。不要同时执行 up 和 IDEA Run。
+IDEA 开发：在根目录 `bash deploy/real-local.sh infra` 仅启动 PostgreSQL 和 Redis，并生成 Git 忽略、仅本人可读的 `.real-local/idea.properties`。已有 demo 占用 18765 时先 `bash deploy/local.sh stop`。从仓库根目录直接运行 `Server.java` 时，只需启用 `local`，该 profile 会自动导入 `.real-local/idea.properties` 和可选的 `.real-local/github.properties`。若缺少数据库配置，Flyway 会报 `no password was provided`，先执行上述 infra 命令，不要把口令写进仓库。也可同步 Gradle 后选 `Syntax Server` 直接 Run/Debug（JDK 21，工作目录为 `syntax-api`，共享配置中的 `../.real-local` 相对此目录解析，不要照搬到仓库根目录）。若 IDE 模块命名不同，在 Edit Configurations 的 classpath 选择包含 `dev.codetui.syntax.Server` 的 main 模块。GitHub 可选：执行 configure 后重启，或在本地环境中提供两个变量，勿写入共享运行配置。不要同时执行 up 和 IDEA Run。
 
 ```bash
 bash deploy/real-local.sh configure  # 终端不回显，依次输入 Client ID 与 secret
@@ -35,7 +35,7 @@ bash deploy/real-local.sh stop       # 仅停 syntaxreallocal，保留卷
 env -i PATH="$PATH" HOME="$HOME" JAVA_HOME="${JAVA_HOME:-}" ./gradlew --offline -p syntax-api -PisolatedTests test --tests '*LocalLoginTest*' portalBrowser
 ```
 
-`portal.yml` 单独安装、测试、类型检查并构建，再运行浏览器验收。`PortalBrowser` 先检查端口，再在新目录用独立 PostgreSQL、Redis 和回环 GitHub 测试上游启动 Spring；只有绑定成功才执行 `syntax-portal/browser.mjs`，不要单独启动该脚本。Chromium 核对匿名 401、普通账号及未验证管理员 403、验证后 200、锁定和模拟时钟推进 300 秒后 403、重新验证、断网恢复及退出 401。不使用真实凭据、不发起模型请求。端口占用请中止，不操作现有服务。
+`portal.yml` 单独安装、测试、类型检查并构建，再运行浏览器验收。`PortalBrowser` 先检查端口，再在新目录用独立 PostgreSQL、Redis 和回环 GitHub 测试上游启动 Spring；只有绑定成功才执行 `syntax-portal/browser.mjs`，不要单独启动该脚本。Chromium 核对匿名 401、登录前清除 Cookie 后回到登录页且不重放、手动重新登录、普通账号及未验证管理员 403、验证后 200、锁定和模拟时钟推进 300 秒后 403、重新验证、断网恢复及退出 401。不使用真实凭据、不发起模型请求。端口占用请中止，不操作现有服务。
 
 **人工启动（仅新环境，与隔离验收二选一）**：GitHub 回调为 `http://127.0.0.1:18765/login/github/callback`。
 

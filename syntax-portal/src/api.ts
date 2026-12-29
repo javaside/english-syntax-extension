@@ -12,7 +12,7 @@ export type Session = z.infer<typeof sessionSchema>
 const setting = z.enum(['MISSING','CONFIGURED'])
 const amount = z.string().regex(/^\d+\.\d{6}$/)
 const overviewSchema = z.object({
-  scope:z.enum(['PAUSED','TRIAL','OPEN']),
+  scope:z.enum(['PAUSED','TRIAL','TRIAL_UNAVAILABLE','OPEN']),
   checks:z.object({database:z.literal('AVAILABLE'),redis:z.enum(['AVAILABLE','UNAVAILABLE']),
     model:setting,ledger:setting,limits:setting,policy:setting.or(z.literal('INCOMPATIBLE')),trial:z.literal('NOT_RUN')}),
   nextAction:z.enum(['CHECK_REDIS','SET_MODEL','CHECK_LEDGER','SET_POLICY','RUN_TEST']),
