@@ -157,7 +157,11 @@ export async function createPopupPage(
       .login(account.generation)
       .then((ok) => {
         if (ok) {
-          subline.textContent = "请在设置页查看服务状态。";
+          secondary.remove();
+          primary.disabled = false;
+          primary.textContent = "刷新状态";
+          alternative = () => location.reload();
+          subline.textContent = "授权完成。刷新扩展查看服务状态，或回到原网页重新打开扩展。";
           return;
         }
         primary.disabled = false;
@@ -184,6 +188,8 @@ export async function createPopupPage(
       primary.disabled = false;
       subline.textContent = info.message + (info.available ? prefetchSuffix : "");
       if (info.login && status.state === "stopped") {
+        subline.textContent +=
+          " 授权后回到原网页，重新打开扩展点「开始学习」，或悬停英文段落按 Alt+T。";
         primary.textContent = info.login;
         alternative = login;
         if (

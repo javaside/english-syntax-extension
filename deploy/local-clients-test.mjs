@@ -80,16 +80,23 @@ try {
     const deadline = Date.now() + 5000;
     while (!await sw.evaluate(() => !!globalThis.finish)) assert.ok(Date.now()<deadline);
     await popup.close();
-    // openOptionsPage may navigate a blank tab instead of creating a page.
-    const optionsURL = `chrome-extension://${actual}/${manifest.options_ui.page}`;
-    assert.ok(!ctx.pages().some(p => p.url() === optionsURL));
+    // The user chose another tab during login. Never activate the old one or replace a blank tab.
+    const other = await ctx.newPage();
+    await other.goto('data:text/html,<p>Still reading</p>');
+    const tabs = () => sw.evaluate(async () => (await chrome.tabs.query({})).map(t => [t.id,t.windowId,t.active]));
+    const before = await tabs();
+    const urls = ctx.pages().map(p => p.url());
     await sw.evaluate(() => globalThis.finish());
     const until = Date.now() + 5000;
-    let options;
-    while (!(options = ctx.pages().find(p => p.url() === optionsURL))) {
-      assert.ok(Date.now() < until, 'SW must return to options after popup closes');
-      await new Promise(resolve => setTimeout(resolve, 25));
-    }
+    while (!await sw.evaluate(async () => {
+      const {learningGeneration:g, learningReady:r} = await chrome.storage.session.get(['learningGeneration','learningReady']);
+      return g && g===r;
+    })) assert.ok(Date.now()<until,'login did not settle');
+    assert.deepEqual(await tabs(),before);
+    assert.deepEqual(ctx.pages().map(p => p.url()),urls);
+    assert.equal(await other.locator('p').innerText(),'Still reading');
+    const options = await ctx.newPage();
+    await options.goto(`chrome-extension://${actual}/${manifest.options_ui.page}`);
     await options.getByText(/已登录.*尚未开通/).waitFor({timeout:5000});
     assert.equal(options.url(), `chrome-extension://${actual}/${manifest.options_ui.page}`);
     assert.equal(await options.locator('#official-login').isVisible(),false);

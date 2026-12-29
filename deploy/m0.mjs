@@ -68,14 +68,22 @@ try {
       void chrome.tabs.create({url});
     });
   });
-  const options = () => ctx.pages().find(p => p.url()===optionsURL);
+  const active = () => sw.evaluate(async () => {
+    const [tab] = await chrome.tabs.query({active:true,lastFocusedWindow:true});
+    return [tab.id,tab.windowId];
+  });
+  const original = await active();
+  const articleURL = article.url();
+  const documentHandle = await article.evaluateHandle(() => document);
   const requests = [];
   ctx.on('request',r => {
     const u = new URL(r.url());
     if (u.origin===origin && (u.pathname==='/oauth2/token' || u.pathname.startsWith('/api/'))) requests.push(u.pathname);
   });
   async function authorize(cancel) {
+    const pages = ctx.pages().map(p=>p.url());
     const login = await popup();
+    await expect.poll(login.text).toContain('授权后回到原网页');
     const pending = ctx.waitForEvent('page');
     await login.click('登录免费使用');
     const auth = await pending;
@@ -93,15 +101,29 @@ try {
     expect(location?.startsWith(callback+'?')).toBe(true);
     await auth.close();
     await sw.evaluate(url => globalThis.finishLogin(url),location);
-    await expect.poll(() => !!options()).toBe(true);
-    return options();
+    await expect.poll(() => sw.evaluate(async () => {
+      const {learningGeneration:g,learningReady:r} = await chrome.storage.session.get(['learningGeneration','learningReady']);
+      return !!g && g===r;
+    })).toBe(true);
+    // Before opening any UI (popup() brings the article to front), verify the same live document.
+    expect(await active()).toEqual(original);
+    expect(ctx.pages().map(p=>p.url())).toEqual(pages);
+    expect(article.url()).toBe(articleURL);
+    expect(await article.evaluate(d=>d===document && !document.hidden,documentHandle)).toBe(true);
+    await expect(article.locator('.component')).toHaveCount(0);
+    expect(requests).toEqual(cancel ? [] : ['/oauth2/token','/api/v1/me','/api/v1/quota']);
+    const result = await popup();
+    await expect.poll(result.text).toMatch(cancel ? /登录免费使用/ : subject==='42' ? /已登录.*尚未开通/ : /已登录.*已暂停/);
+    await result.close();
   }
-  const denied = await authorize(true);
-  await expect(denied.locator('#official-login')).toBeVisible();
+  await authorize(true);
   expect(requests).toEqual([]);
-  await denied.close();
-  console.log('M0 cancelled; zero token/API calls');
-  const account = await authorize(false);
+  console.log('M0 cancelled; original tab, zero token/API calls');
+  await authorize(false);
+  console.log('M0 authorized; original tab, no automatic learning');
+  const account = await ctx.newPage();
+  await account.goto(optionsURL);
+  await expect(account.locator('#official-login')).not.toBeVisible();
   await expect(account.getByText(subject==='42' ? /已登录.*尚未开通/ : /已登录.*已暂停/)).toBeVisible();
   expect(requests.slice(0,3)).toEqual(['/oauth2/token','/api/v1/me','/api/v1/quota']);
   console.log('M0 login + consent + trusted options',subject);

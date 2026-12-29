@@ -246,7 +246,7 @@ it("failed local logout never refreshes the surviving grant", async () => {
   await f.auth.logout();
   expect((await f.restart().status()).state).toBe("signedOut");
 });
-it("popup can only read a redacted status and login once; SW returns to options", async () => {
+it("popup can only read a redacted status and login once; SW leaves tabs alone", async () => {
   const f = fake(),
     open = vi.fn(async () => {}),
     send = accountSender(f.auth, "login", open);
@@ -261,7 +261,7 @@ it("popup can only read a redacted status and login once; SW returns to options"
   const result = await send(popup, "login", old);
   expect(result).toMatchObject({ status: { mode: "official", remaining: 9 } });
   expect(JSON.stringify(result)).not.toContain(accountId);
-  expect(open).toHaveBeenCalledOnce();
+  expect(open).not.toHaveBeenCalled();
   expect(await send(popup, "login", old)).toMatchObject({ type: "ERROR" });
   expect(f.launch).toHaveBeenCalledOnce();
 });

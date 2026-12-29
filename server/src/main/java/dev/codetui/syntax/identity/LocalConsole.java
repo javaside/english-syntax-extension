@@ -63,6 +63,7 @@ class LocalConsole {
 
     private final boolean local;
     boolean listed(String github) { return !allowed.isEmpty() && allowed.equals(github); }
+    boolean localSetup() { return local; }
     boolean bootstrap() { return local && allowed.isEmpty(); }
 
     // Avoid sendError dispatch to the stateless fallback (which would replace 403 with 401).
@@ -162,7 +163,7 @@ class LocalConsole {
             String units=r.getObject("input_tokens")==null ? "无明细" :
                     r.getLong("input_tokens")+" / "+r.getLong("output_tokens")+" / "+r.getLong("hidden_tokens");
             String cost=r.getTimestamp("reconciled_at")==null || r.getObject("charged")==null
-                    ? "费用未知，预留上界 "+yuan(r.getLong("micros")) : "估算 "+yuan(r.getLong("charged"));
+                    ? "费用未知，按上界预留（非实扣） "+yuan(r.getLong("micros")) : "估算 "+yuan(r.getLong("charged"));
             return new Dispatch(r.getTimestamp("dispatched_at").toInstant().toString(),source,number,result,units,cost);
         },java.sql.Timestamp.from(clock.instant().minus(Duration.ofHours(48))));
     }

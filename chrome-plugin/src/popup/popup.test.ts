@@ -56,7 +56,7 @@ const subline = (): HTMLElement => document.querySelector<HTMLElement>("[data-su
 
 describe("首次学习", () => {
   it.each([
-    ["signedOut", undefined, "登录免费使用", "授权"],
+    ["signedOut", undefined, "登录免费使用", "授权后回到原网页"],
     ["signedIn", "AVAILABLE", "开始学习", "官方"],
     ["signedIn", "PAUSED", "查看缓存", "暂停"],
     ["signedIn", "NOT_CONFIGURED", "查看缓存", "尚未开通"],
@@ -103,6 +103,8 @@ describe("首次学习", () => {
       );
     else if (title !== "开始学习") {
       expect(login).toHaveBeenCalledWith("g");
+      await vi.waitFor(() => expect(primary().textContent).toBe("刷新状态"));
+      expect(subject.openOptions).not.toHaveBeenCalled();
       expect(subject.sendCommand).not.toHaveBeenCalled();
     }
   });

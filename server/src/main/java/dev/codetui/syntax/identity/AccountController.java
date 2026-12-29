@@ -66,6 +66,7 @@ class AccountController {
         model.addAttribute("github",github);
         model.addAttribute("operator",console.filter(c->c.listed(github)).isPresent());
         model.addAttribute("bootstrap",github!=null && console.filter(LocalConsole::bootstrap).isPresent());
+        model.addAttribute("localSetup",github!=null && console.filter(LocalConsole::localSetup).isPresent());
         var summary=service.summary(id);
         model.addAttribute("summary",summary);
         model.addAttribute("status",switch(summary.quota().serviceStatus()) {

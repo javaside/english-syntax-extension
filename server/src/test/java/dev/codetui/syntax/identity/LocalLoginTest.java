@@ -50,6 +50,7 @@ class LocalLoginTest {
             request(begin(),null);
             var page=request("/account",null).body();
             assertTrue(page.contains("bash deploy/real-local.sh official") && page.contains("不会自动授权"));
+            assertTrue(page.contains("<h2>首次配置本机服务</h2>"));
             assertFalse(page.contains("/console"));
             assertEquals(403,request("/console",null).statusCode());
         } finally { base=saved; }
@@ -121,7 +122,8 @@ class LocalLoginTest {
         try {
             fresh(); subject=43; request(begin(),null);
             var reader=request("/account",null).body();
-            assertTrue(reader.contains("已暂停"));
+            assertTrue(reader.contains("已暂停") && reader.contains("核对 GitHub 数字 ID"));
+            assertFalse(reader.contains("数字 ID：42") || reader.contains("名单"));
             assertFalse(reader.contains("运营者") || reader.contains("real-local") || reader.contains("/console"));
         } finally { subject=42; browser=operatorBrowser; }
         var ledger=app.getBean(Ledger.class);
@@ -175,7 +177,7 @@ class LocalLoginTest {
         assertEquals(2,history.split(shortId,-1).length-1);
         assertTrue(history.contains("流式被拒") && history.contains("降级") && history.contains("取消"));
         assertTrue(history.contains("CHROME") && history.contains("CORE") && history.contains("31 / 2 / 0"));
-        assertTrue(history.contains("费用未知") && history.contains("估算 0.000078"));
+        assertTrue(history.contains("费用未知，按上界预留（非实扣）") && history.contains("估算 0.000078"));
         assertFalse(history.contains(trace.toString()) || history.contains(first.toString()) || history.contains(owner.accountId().toString()));
         assertFalse(history.contains(pending.toString().substring(0,8)) || request("/account",null).body().contains(shortId));
         settlement.verifyUsage(first,new Settlement.Usage(5,0,0));

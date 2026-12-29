@@ -18,7 +18,14 @@ public final class ChromeModel implements AutoCloseable {
         flash = CompatibleProvider.flash(http.getAddress().getPort(),"dummy");
         http.createContext("/chat/completions", x -> {
             try(x) {
-                String prompt = JSON.readTree(x.getRequestBody()).at("/messages/0/content").asString();
+                var wire = JSON.readTree(x.getRequestBody());
+                if (!"POST".equals(x.getRequestMethod()) || !"/chat/completions".equals(x.getRequestURI().toString())
+                        || !"deepseek-flash".equals(wire.path("model").asString(""))
+                        || !JSON.createObjectNode().put("type","disabled").equals(wire.path("thinking"))
+                        || wire.has("reasoning_effort") || !wire.path("stream").isBoolean() || !wire.path("stream").asBoolean()) {
+                    x.sendResponseHeaders(400,-1); return;
+                }
+                String prompt = wire.at("/messages/0/content").asString();
                 Task task = prompt.contains("Numbered sentence requests:") ? Task.CORE :
                         prompt.contains("为什么用 fixed") ? Task.CHAT : Task.DETAIL;
                 calls.add(task);

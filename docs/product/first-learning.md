@@ -29,8 +29,8 @@
 3. 在网页用 GitHub 登录，打开 `/account` 查看自己的 GitHub 数字 ID。普通用户到此不需要任何密钥。管理员在可信终端运行 `bash deploy/real-local.sh official`，输入该数字 ID 和自己的 DeepSeek 密钥，重启后端。仅在 `.real-local/` 私有文件中保存，不提交、不复制到 issue 或聊天。不要删除或重建账本摘要密钥。
 4. 登录 `/console`，在本机执行 `bash deploy/real-local.sh code` 生成一次性口令。两分钟内使用，一次尝试后重新生成。该入口只用于个人本机，通过 GitHub 白名单和第二验证；不是生产 `/admin`。不能通过反代开放本机控制台。
 5. 显式设置全站每日金额上限、账号日积分和追问子限额。新策略初始暂停。先确认使用范围、供应商价格及供应商侧限额。只有获得真实费用授权才启用；启用后已获授权的其他账号也可能消耗预算。试完暂停，已发请求仍可能产生费用。费率估算并非供应商实扣，不能用模型可达性替代账单核对。
-6. 运行 `bash deploy/local-clients.sh`，它从当前 HEAD 构建而非未提交源码。独立 Chrome 配置加载 `build/local-clients/chrome/`，已有同 ID 时重新加载并刷新网页；隔离的 IDEA 2026 安装 `build/local-clients/idea-local.zip`，勿覆盖日常插件。不要用默认发行包验证本机登录。
-7. Chrome 在普通英文页点扩展登录，网页确认设备权限，返回后点开始学习，或打开 `/sample` 悬停英文按 `Alt+T`。IDEA 在设置的 English Syntax Learning 登录，同账号打开英文 Markdown 预览，悬停段落按 `Alt+T`。示例仅是可选材料，不是指定口令。用另一篇未解析过的文章复验。
+6. M0 运行 `bash deploy/local-clients.sh --chrome-only`，只更新 Chrome 目录；双端一起构建才用 `bash deploy/local-clients.sh`。两者都从当前 HEAD 构建而非未提交源码。独立 Chrome 配置加载 `build/local-clients/chrome/`，已有同 ID 时重新加载并刷新网页；隔离的 IDEA 2026 安装 `build/local-clients/idea-local.zip`，勿覆盖日常插件。不要用默认发行包验证本机登录。
+7. Chrome 在普通英文页点扩展登录，网页确认设备权限，授权或取消均不跳设置页，授权完成后在原网页重开扩展点开始学习，或打开 `/sample` 悬停英文按 `Alt+T`。IDEA 在设置的 English Syntax Learning 登录，同账号打开英文 Markdown 预览，悬停段落按 `Alt+T`。示例仅是可选材料，不是指定口令。用另一篇未解析过的文章复验。
 8. 在 `/account` 看余额和设备，`/console` 看全站用量。停止时先停 Java，再按需 `bash deploy/real-local.sh stop`；保留卷及其配套私有文件。真实配置与预算可能跨重启保留，停止进程不等于撤销权限。
 
 ## 三、排障顺序

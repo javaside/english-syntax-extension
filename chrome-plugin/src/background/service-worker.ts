@@ -635,9 +635,7 @@ export function registerServiceWorker(
           if (action !== "status" && current === generation) {
             switching = false;
             void sessionArea?.set({ learningReady: epoch }).catch(() => undefined);
-            // 授权时原弹窗通常已关闭。只回到扩展，不复用授权前的标签或启动解析。
-            if (popup && action === "login")
-              void chromeApi.runtime.openOptionsPage().catch(() => undefined);
+            // 身份窗口由 Chrome 收回；不导航、不激活标签，也不代用户启动学习。
           }
         }
       } catch {

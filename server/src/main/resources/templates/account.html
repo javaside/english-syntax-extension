@@ -15,7 +15,8 @@
 <p th:text="${device.client == 'chrome' ? 'Chrome' : 'IntelliJ IDEA'} + ' · 授权时间（UTC） ' + ${device.created}"></p>
 <input type="hidden" name="deviceId" th:value="${device.id}"><button class="quiet">撤销此设备</button></form></section>
 <section th:if="${operator}"><h2>本机运营者</h2><a href="/console">进入本机控制台</a></section>
-<details th:if="${bootstrap}"><summary>首次配置本机服务</summary>
-<p>登录不会自动授权。若由你管理本机，请记下上方 GitHub 数字 ID，停止应用，在仓库根目录的可信终端执行 <code>bash deploy/real-local.sh official</code>，按提示配置后重启应用，使用同一账号登录验证。不要在网页输入供应商密钥。</p></details>
+<section th:if="${bootstrap}"><h2>首次配置本机服务</h2>
+<p>登录不会自动授权。若由你管理本机，请记下上方 GitHub 数字 ID，停止应用，在仓库根目录的可信终端执行 <code>bash deploy/real-local.sh official</code>，按提示配置后重启应用，使用同一账号登录验证。不要在网页输入供应商密钥。</p></section>
+<p th:if="${localSetup and !bootstrap and !operator}">若由你管理本机却找不到管理入口，请先核对 GitHub 数字 ID。账号不对请退出后换号；配置有误请停止应用，在可信终端重新配置并重启。不要在网页提交密钥。</p>
 <section><small>退出网页不影响已授权设备或本地缓存。</small><form method="post" th:action="@{/account/logout}"><button class="quiet">退出网页登录</button></form>
 <details><summary>注销账号</summary><form method="post" th:action="@{/account/delete}"><button class="stop">确认注销、删除身份绑定并撤销全部设备</button></form></details></section></html>
