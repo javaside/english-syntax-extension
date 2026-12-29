@@ -408,12 +408,13 @@ export async function createOptionsPage(
         const result = mutating
           ? await official.account(action, expected)
           : await official.account(action);
-        mutating = false;
-        if (current !== revision) return;
-        const enabled = await dependencies.getPrefetchDetail();
         if (current !== revision) return;
         if (expected !== result.generation) clear.checked = false;
+        // 先登记返回代次：预载读取期间忽略自身 learningReady，外部换号仍可抢占。
         displayed = result;
+        mutating = false;
+        const enabled = await dependencies.getPrefetchDetail();
+        if (current !== revision) return;
         prefetchInput.checked = enabled;
         void refreshStats().catch(() => {
           cacheStats.textContent = "统计暂不可用";

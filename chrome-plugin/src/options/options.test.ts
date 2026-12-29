@@ -79,6 +79,66 @@ function fillRequiredProfile(): void {
 }
 
 describe("Options page", () => {
+  it.each(["own", "external"])(
+    "handles %s learningReady while logout awaits prefetch settings",
+    async (source) => {
+      let notify!: (generation: string, ready: boolean) => void;
+      let finish!: (enabled: boolean) => void;
+      const pending = new Promise<boolean>((resolve) => {
+        finish = resolve;
+      });
+      const getPrefetchDetail = vi.fn(() => Promise.resolve(false));
+      let owner = "account-A";
+      const node = root();
+      await createOptionsPage(
+        node,
+        dependencies({
+          getPrefetchDetail,
+          official: {
+            origin: "https://fake.invalid",
+            observe: (listener) => {
+              notify = listener;
+            },
+            account: async (action) => {
+              if (action === "logout") {
+                await Promise.resolve();
+                notify("logout", false);
+                owner = "";
+              }
+              return owner
+                ? { mode: "official", state: "signedIn", generation: owner, accountId: owner }
+                : {
+                    mode: "official",
+                    state: "signedOut",
+                    generation: "logout",
+                    revokeFailed: action === "logout",
+                  };
+            },
+          },
+        }),
+      );
+      await vi.waitFor(() => expect(node.textContent).toContain(owner));
+      getPrefetchDetail.mockReturnValueOnce(pending);
+      node.querySelector<HTMLButtonElement>("#official-logout")!.click();
+      await vi.waitFor(() => expect(getPrefetchDetail).toHaveBeenCalledTimes(2));
+      notify("logout", true);
+      if (source === "external") {
+        owner = "account-B";
+        notify(owner, false);
+        notify(owner, true);
+        await vi.waitFor(() => expect(node.textContent).toContain(owner));
+      }
+      finish(true);
+      await pending;
+      if (source === "own") {
+        await vi.waitFor(() => expect(node.textContent).toContain("未登录"));
+        expect(node.textContent).toContain("请前往官网账号页撤销设备授权");
+      } else {
+        expect(node.textContent).toContain(owner);
+        expect(node.querySelector<HTMLInputElement>("[data-prefetch-detail]")!.checked).toBe(false);
+      }
+    },
+  );
   it.each(["picker", "read"])(
     "rejects an import across account change during %s",
     async (phase) => {
