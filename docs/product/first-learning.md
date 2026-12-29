@@ -22,11 +22,13 @@
 | 原有自配用户 | 保持原有主操作 | 不读取官方凭据发给自配；自配不依赖官方站点 |
 | 换号或退出 | 显示当前账号，清缓存单独确认 | 取消在途、拒收旧回调、清追问，旧窗口不得导入或删除新账号数据；远程撤销失败要说明 |
 
-## 二、本机真实测试路径（开发者）
+## 二、旧控制台联调路径（仅开发者复现）
+
+以下是迁移前实现，不是当前运营方式的设计要求。新交付须满足 [独立 Web 后台 W01–W06](admin-web.md) 和 [M0 全部验收项](m0.md)，不得要求管理员在属性文件中维护模型或积分。
 
 1. 在仓库根目录确认 `git status -sb` 和 `git log -1 --oneline`。使用本分支和 JDK 21。只启动开发库：`bash deploy/real-local.sh infra`。若旧演练占用 18765，先确认是自己的演练，再 `bash deploy/local.sh stop`。两套数据和账号不互认。
 2. IDEA 从仓库根运行 `Server.java`，profile `local`，或用共享 `Syntax Server`。也可以 `bash deploy/real-local.sh up`，二者选一。打开 `http://127.0.0.1:18765/`，不是旧演练邮箱。若未配置 GitHub，用 `bash deploy/real-local.sh configure`，回调 `http://127.0.0.1:18765/login/github/callback`，重启。已有 GitHub 环境变量要保留在实际启动进程中。
-3. 在网页用 GitHub 登录，打开 `/account` 查看自己的 GitHub 数字 ID。普通用户到此不需要任何密钥。管理员在可信终端运行 `bash deploy/real-local.sh official`，输入该数字 ID 和自己的 DeepSeek 密钥，重启后端。仅在 `.real-local/` 私有文件中保存，不提交、不复制到 issue 或聊天。不要删除或重建账本摘要密钥。
+3. 在网页用 GitHub 登录，打开 `/account` 查看自己的 GitHub 数字 ID。普通用户到此不需要任何密钥。管理员用 IDEA 启动后端，参照 `application.properties` 注释，通过 Spring 本机配置或 IDEA 环境变量设置管理员数字 ID、DeepSeek、账本和限流参数后重启。`up` 不转发模型环境变量。密钥不提交、不复制到 issue 或聊天。不要删除或重建账本摘要密钥。
 4. 登录 `/console`，在本机执行 `bash deploy/real-local.sh code` 生成一次性口令。两分钟内使用，一次尝试后重新生成。该入口只用于个人本机，通过 GitHub 白名单和第二验证；不是生产 `/admin`。不能通过反代开放本机控制台。
 5. 显式设置全站每日金额上限、账号日积分和追问子限额。新策略初始暂停。先确认使用范围、供应商价格及供应商侧限额。只有获得真实费用授权才启用；启用后已获授权的其他账号也可能消耗预算。试完暂停，已发请求仍可能产生费用。费率估算并非供应商实扣，不能用模型可达性替代账单核对。
 6. M0 运行 `bash deploy/local-clients.sh --chrome-only`，只更新 Chrome 目录；双端一起构建才用 `bash deploy/local-clients.sh`。两者都从当前 HEAD 构建而非未提交源码。独立 Chrome 配置加载 `build/local-clients/chrome/`，已有同 ID 时重新加载并刷新网页；隔离的 IDEA 2026 安装 `build/local-clients/idea-local.zip`，勿覆盖日常插件。不要用默认发行包验证本机登录。
