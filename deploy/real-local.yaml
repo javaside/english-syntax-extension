@@ -1,0 +1,33 @@
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: syntax_real
+      POSTGRES_DB: syntax_real
+    # Read the owner-only bind mount before the official entrypoint drops privileges.
+    command: ["sh", "-ec", "export POSTGRES_PASSWORD=$$(cat /run/secrets/db); exec docker-entrypoint.sh postgres"]
+    secrets: [db]
+    ports: ["127.0.0.1:19766:5432"]
+    volumes: ["postgres:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "syntax_real"]
+      interval: 2s
+      retries: 40
+  redis:
+    image: redis:8-alpine
+    ports: ["127.0.0.1:19767:6379"]
+    volumes: ["cache:/data"]
+    secrets: [cache_config]
+    command: ["sh", "-ec", "exec docker-entrypoint.sh redis-server - < /run/secrets/cache_config"]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q NOAUTH"]
+      interval: 2s
+      retries: 40
+secrets:
+  db:
+    file: ../.real-local/db
+  cache_config:
+    file: ../.real-local/cache.conf
+volumes:
+  postgres:
+  cache:

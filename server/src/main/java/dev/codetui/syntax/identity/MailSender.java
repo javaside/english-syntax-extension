@@ -20,6 +20,8 @@ class MailSender {
         this.limits = limits;
     }
 
+    boolean enabled() { return channel != null && from != null && limits.enabled(); }
+
     static String address(String input) {
         if (input.length() > 254 || input.contains("..")) return null;
         String value = input.strip().toLowerCase(Locale.ROOT);
@@ -28,7 +30,7 @@ class MailSender {
 
     void start(String input, String ip, String session) {
         String email = address(input);
-        if (channel == null || email == null || from == null) return;
+        if (!enabled() || email == null) return;
         String code = limits.issue(email, ip, session);
         if (code == null) return;
         var message = new SimpleMailMessage();

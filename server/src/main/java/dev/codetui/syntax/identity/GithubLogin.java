@@ -46,6 +46,8 @@ class GithubLogin {
                 .redirectUri(fields.get(5)).build();
     }
 
+    boolean enabled() { return registration != null; }
+
     OAuth2AuthorizationRequest begin(HttpServletRequest request) {
         if (registration == null) return null;
         var resolver = new DefaultOAuth2AuthorizationRequestResolver(

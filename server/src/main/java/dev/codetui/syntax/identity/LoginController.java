@@ -39,6 +39,8 @@ public class LoginController {
 
     @GetMapping("/page")
     String page(HttpSession session, Model model) {
+        model.addAttribute("github", github.enabled());
+        model.addAttribute("mail", mail.enabled());
         if (session.getAttribute("user") instanceof User user) model.addAttribute("account", user.account());
         if (session.getAttribute("binding") instanceof Binding binding && clock.instant().isBefore(binding.expires())) {
             model.addAttribute("step", binding.expected());
@@ -100,28 +102,44 @@ public class LoginController {
     }
 
     @GetMapping("/github/callback")
-    void callback(@RequestParam(value="state", defaultValue="") String state,
-                  @RequestParam(value="code", defaultValue="") String code,
-                  HttpServletRequest request, HttpServletResponse response) {
+    String callback(HttpServletRequest request, HttpServletResponse response, Model model) {
         var session = request.getSession();
         synchronized (session) {
             response.setHeader("Referrer-Policy", "no-referrer");
-            if (rejectExpiredBinding(request, response)) return;
-            if (!(session.getAttribute("pending") instanceof Pending p) || code.isBlank()
-                    || !p.auth().getState().equals(state) || !clock.instant().isBefore(p.expires())) {
-                response.setStatus(403);
-                return;
+            String expired = "登录请求已过期或无效，请重试。";
+            String failed = "GitHub 登录失败，请重试。";
+            if (rejectExpiredBinding(request, response) || !(session.getAttribute("pending") instanceof Pending p)
+                    || !p.auth().getState().equals(single(request, "state")) || !clock.instant().isBefore(p.expires())) {
+                return problem(session, response, model, expired);
             }
             session.removeAttribute("pending");
+            if (request.getParameter("error") != null) {
+                return problem(session, response, model, "access_denied".equals(single(request, "error"))
+                        ? "已取消 GitHub 登录，可重试。" : failed);
+            }
+            String code = single(request, "code");
+            if (code.isBlank()) return problem(session, response, model, failed);
             String subject;
             try {
                 subject = github.subject(p.auth(), code);
             } catch (RuntimeException failure) {
-                response.setStatus(403);
-                return;
+                return problem(session, response, model, failed);
             }
+            if (!clock.instant().isBefore(p.expires())) return problem(session, response, model, expired);
             finish("github", subject, request, response);
+            return response.getStatus() == 403 ? problem(session, response, model, failed) : null;
         }
+    }
+
+    private String single(HttpServletRequest request, String name) {
+        String[] values = request.getParameterValues(name);
+        return values != null && values.length == 1 ? values[0] : "";
+    }
+
+    private String problem(HttpSession session, HttpServletResponse response, Model model, String message) {
+        response.setStatus(403);
+        model.addAttribute("problem", message);
+        return page(session, model);
     }
 
     private boolean rejectExpiredBinding(HttpServletRequest request, HttpServletResponse response) {
@@ -178,6 +196,9 @@ public class LoginController {
             session.removeAttribute("resume");
             response.setStatus(302);
             response.setHeader("Location", location);
+        } else if (provider.equals("github") && session.getAttribute("binding") == null) {
+            response.setStatus(302);
+            response.setHeader("Location", "/account");
         } else home(response);
     }
 

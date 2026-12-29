@@ -1,15 +1,27 @@
 <!doctype html>
 <html lang="zh"><meta charset="utf-8"><meta name="referrer" content="no-referrer">
-<title>登录与绑定</title>
-<h1>登录与绑定</h1>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>登录 · 英语句法学习</title>
+<style>
+body{margin:10vh auto;max-width:26rem;padding:0 1.25rem;font:1rem/1.6 system-ui;color:#182231}
+button,input{padding:.65rem;font:inherit}button{cursor:pointer}form{margin:1.25rem 0}
+.primary{background:#182231;color:white;border:none;width:100%;border-radius:.5rem;font-weight:600}
+[role=alert]{color:#922a19}p{overflow-wrap:anywhere}
+</style>
+<main><h1>英语句法学习</h1>
 <p th:if="${account != null}" th:attr="data-account=${account}" th:text="|当前账号：${account}|"></p>
 <p th:if="${step != null}" th:text="|请重新验证：${step}|"></p>
+<p role="alert" th:if="${problem != null}" th:text="${problem}"></p>
+<form th:if="${github and (step == null or step == 'github')}" method="post" th:action="@{/login/github}">
+<button class="primary">使用 GitHub 登录</button></form>
+<p th:unless="${github}">尚未配置 GitHub 登录，请联系服务管理员。</p>
+<section th:if="${mail and (step == null or step == 'email')}">
 <form method="post" th:action="@{/login/email/start}">
 <label>邮箱 <input type="email" name="email" required></label><button>发送验证码</button></form>
 <form method="post" th:action="@{/login/email/verify}">
 <label>邮箱 <input type="email" name="email" required></label>
 <label>验证码 <input name="code" autocomplete="one-time-code" required></label><button>验证邮箱</button></form>
-<form method="post" th:action="@{/login/github}"><button>通过 GitHub 验证</button></form>
-<form method="post" th:action="@{/login/bind}" th:if="${account != null}"><button>绑定另一身份（先验证当前身份，再验证新身份）</button></form>
+</section>
+<form method="post" th:action="@{/login/bind}" th:if="${account != null and github and mail and step == null}"><button>绑定另一身份（先验证当前身份，再验证新身份）</button></form>
 <a th:if="${account != null}" href="/account">管理设备与账号</a>
-</html>
+</main></html>

@@ -26,9 +26,11 @@ class LoginLimits {
         this.budget = budget;
     }
 
+    boolean enabled() { return !key.isBlank() && key.length() >= 32 && budget > 0; }
+
     // Reserve before delivery, never refund an uncertain send. Lock buckets in a fixed order.
     String issue(String email, String ip, String session) {
-        if (key.isBlank() || key.length() < 32 || budget <= 0) return null;
+        if (!enabled()) return null;
         return transactions.execute(tx -> {
             if (!allow("send", email, ip, Math.min(budget, 10000), 30, 10)) {
                 tx.setRollbackOnly();

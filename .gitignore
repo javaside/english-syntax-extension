@@ -9,6 +9,7 @@ test-results/
 .codetui/
 .DS_Store
 .worktrees/
+/.real-local/
 release/
 RELEASE_NOTES.md
 store-assets/

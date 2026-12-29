@@ -1,5 +1,19 @@
 # 构建、测试与发布
 
+## 正式 Server 的本机 GitHub 登录
+
+在下述开发 Mac 环境另需 Python 3、离线 Gradle 缓存和 `postgres:17-alpine`、`redis:8-alpine`。新建独立 [GitHub OAuth App](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps)，首页 `http://127.0.0.1:18765/login/page`，回调精确填写 `http://127.0.0.1:18765/login/github/callback`。仅本人可信机器使用 HTTP 回环。
+
+```bash
+bash deploy/real-local.sh configure  # 终端不回显，依次输入 Client ID 与 secret
+bash deploy/real-local.sh up         # 前台运行正式 bootJar；Ctrl-C 后再停数据服务
+bash deploy/real-local.sh stop       # 仅停 syntaxreallocal，保留卷
+```
+
+也可由秘密管理器同时注入 `LOGIN_GITHUB_ID`、`LOGIN_GITHUB_SECRET`，优先于 `.real-local/github`。不要在命令行写值、启用跟踪或上传 `.real-local/`（目录 700，文件 600；数据库密码需与卷一同保留）。OAuth 配置不交给 Gradle 或 Compose。无配置时页面提示不可用，不启动邮件或模型模拟。仅绑定 127.0.0.1，Postgres 19766、Redis 19767；18765 与 demo 互斥，冲突时不会自动停服。切换栈后客户端须退出旧账号再登录，旧令牌不可通用。Chrome ID `gncenmibgbfjkolajppdkpehhomdlcna`；IDEA 使用动态回环端口。
+
+`./gradlew --offline -p server test --tests '*LocalLoginTest'` 用随机端口启动正式 Spring、独立 PostgreSQL 和仅测试的回环 GitHub，验证上游 S256、取消/失败/过期、网页跳转及两种客户端的授权确认、换票与 `/api/v1/me`，不访问真实 GitHub。
+
 ## 官方入口：仅本地演练，不是生产安装脚本
 
 仅在确认不承载生产业务的开发 Mac 上显式授权演练。两脚本还要求非 root、desktop-linux 上下文、本人持有的 `~/.docker/run/docker.sock`、Docker Desktop Linux 引擎（docker-desktop，Swarm inactive）；普通本地 socket 不足以证明隔离。仓库根使用 JDK 21、Node 22、OpenSSL、本地 Docker Compose（支持 `up --wait`）：
