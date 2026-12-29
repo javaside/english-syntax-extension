@@ -19,6 +19,12 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/login")
 public class LoginController {
     private record User(UUID account, String provider, String subject) {}
+
+    static String githubId(HttpSession session, UUID account) {
+        if (session.getAttribute("user") instanceof User u && u.account().equals(account)
+                && "github".equals(u.provider())) return u.subject();
+        return null;
+    }
     private record Binding(User user, String expected, Instant expires) {}
     private record Pending(OAuth2AuthorizationRequest auth, Instant expires) {}
     private final IdentityService identities;
@@ -196,7 +202,7 @@ public class LoginController {
             session.removeAttribute("resume");
             response.setStatus(302);
             response.setHeader("Location", location);
-        } else if (provider.equals("github") && session.getAttribute("binding") == null) {
+        } else if (session.getAttribute("binding") == null) {
             response.setStatus(302);
             response.setHeader("Location", "/account");
         } else home(response);

@@ -1,11 +1,20 @@
-<!doctype html>
-<html lang="zh"><meta charset="utf-8"><meta name="referrer" content="no-referrer">
-<title>账号与设备</title><h1>账号与设备</h1>
-<p th:text="|账号 ${account}，登录时间 ${session.loginTime}|"></p>
+<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/site.css">
+<title>账号与设备</title><nav><a href="/">英语句法学习</a><a href="/account">刷新状态</a></nav>
+<h1>账号与设备</h1>
+<p th:text="${github != null ? 'GitHub 数字 ID：' + github : '已登录 · 使用 GitHub 登录可查看数字 ID'}"></p>
+<small th:if="${session.loginTime != null}" th:text="|本次登录（UTC） ${session.loginTime}|"></small>
+<h2 th:text="${status}"></h2>
+<p>官方服务 · DeepSeek Flash</p>
+<p th:text="|今日剩余 ${summary.quota.remaining} 积分 / 每日 ${summary.dailyLimit} 积分 · 已用 ${summary.used} · 预留 ${summary.quota.reserved}|"></p>
+<small>每天北京时间 08:00（UTC 零点）重置。状态为当前估算，长文和追问还受单次预留、子额度与全站预算限制。服务不可用时可继续查看已有缓存。</small>
+<p><a href="/sample">在 Chrome 试读英文示例</a></p>
+<section><h2>已授权设备</h2>
+<p th:if="${devices.isEmpty()}">暂无设备。请从插件发起登录，在网页确认授权后返回插件。</p>
 <form th:each="device : ${devices}" method="post" th:action="@{/account/revoke}">
-<span th:text="|${device.client}，授权时间 ${device.created}|"></span>
-<input type="hidden" name="deviceId" th:value="${device.id}"><button>撤销此设备</button></form>
-<form method="post" th:action="@{/account/logout}"><button>退出网页登录</button></form>
-<details><summary>注销账号</summary>
-<form method="post" th:action="@{/account/delete}"><button>确认注销、删除身份绑定并撤销全部设备</button></form></details>
-</html>
+<p th:text="${device.client == 'chrome' ? 'Chrome' : 'IntelliJ IDEA'} + ' · 授权时间（UTC） ' + ${device.created}"></p>
+<input type="hidden" name="deviceId" th:value="${device.id}"><button class="quiet">撤销此设备</button></form></section>
+<section th:if="${local}"><h2>本机运营者</h2><a th:if="${operator}" href="/console">进入本机控制台</a>
+<p th:unless="${operator}">仅限白名单内的 GitHub 登录。首次配置请在仓库根目录执行 <code>bash deploy/real-local.sh official</code> 并重启应用。</p></section>
+<section><small>退出网页不影响已授权设备或本地缓存。</small><form method="post" th:action="@{/account/logout}"><button class="quiet">退出网页登录</button></form>
+<details><summary>注销账号</summary><form method="post" th:action="@{/account/delete}"><button class="stop">确认注销、删除身份绑定并撤销全部设备</button></form></details></section></html>

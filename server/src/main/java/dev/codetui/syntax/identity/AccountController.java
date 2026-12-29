@@ -14,8 +14,13 @@ import org.springframework.web.server.ResponseStatusException;
 class AccountController {
     private final DeviceSessionService devices;
     private final org.springframework.security.oauth2.server.authorization.OAuth2AuthorizationService grants;
-    AccountController(DeviceSessionService devices,
+    private final dev.codetui.syntax.ai.OfficialService service;
+    private final java.util.Optional<LocalConsole> console;
+    AccountController(DeviceSessionService devices, dev.codetui.syntax.ai.OfficialService service,
+                      java.util.Optional<LocalConsole> console,
                       org.springframework.security.oauth2.server.authorization.OAuth2AuthorizationService grants) {
+        this.service = service;
+        this.console = console;
         this.devices = devices;
         this.grants = grants;
     }
@@ -33,23 +38,42 @@ class AccountController {
 
     @GetMapping("/consent")
     String consent(Principal user, @RequestParam("client_id") String client, @RequestParam("state") String state,
-                   Model model) {
+                   HttpSession session, Model model) {
         var grant = grants.findByToken(state, new org.springframework.security.oauth2.server.authorization.OAuth2TokenType("state"));
         if (grant == null || !user.getName().equals(grant.getPrincipalName()) || !client.equals(grant.getRegisteredClientId()))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         var request = grant.<org.springframework.security.oauth2.core.endpoint.OAuth2AuthorizationRequest>getAttribute(
                 org.springframework.security.oauth2.core.endpoint.OAuth2AuthorizationRequest.class.getName());
-        model.addAttribute("account", account(user));
+        UUID id=account(user);
+        model.addAttribute("account",id);
+        model.addAttribute("github",LoginController.githubId(session,id));
         model.addAttribute("client", client);
         model.addAttribute("state", state);
         model.addAttribute("scopes", request.getScopes());
         return "consent";
     }
 
+    @GetMapping("/") String home(Principal user, Model model) {
+        model.addAttribute("signedIn",user!=null);
+        return "home";
+    }
+    @GetMapping("/sample") String sample() { return "sample"; }
+
     @GetMapping("/account")
-    String page(Principal user, Model model) {
+    String page(Principal user, HttpSession session, Model model) {
         UUID id = account(user);
-        model.addAttribute("account", id);
+        String github=LoginController.githubId(session,id);
+        model.addAttribute("github",github);
+        model.addAttribute("operator",console.filter(c->c.listed(github)).isPresent());
+        model.addAttribute("local",console.isPresent());
+        var summary=service.summary(id);
+        model.addAttribute("summary",summary);
+        model.addAttribute("status",switch(summary.quota().serviceStatus()) {
+            case AVAILABLE -> "服务可用 · 请在插件中开始解析";
+            case NOT_CONFIGURED -> "服务尚未开通，请联系运营者，无需重复登录";
+            case PAUSED -> "服务已暂停或暂不可用，请稍后刷新";
+            case EXHAUSTED -> "今日个人或全站余额不足以预留一次解析，请等待重置";
+        });
         model.addAttribute("devices", devices.devices(id));
         return "account";
     }

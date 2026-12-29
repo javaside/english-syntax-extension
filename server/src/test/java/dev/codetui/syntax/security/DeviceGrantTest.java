@@ -290,6 +290,12 @@ class DeviceGrantTest {
             jdbc.update("update accounts set disabled=true where public_id=?", UUID.fromString(account));
             assertEquals(403, authorize("idea", CALLBACK, UUID.randomUUID().toString(), "S256").getStatus());
         }
+        @Test void noProductionConsoleEvenWithBrowserSession() throws Exception {
+            assertFalse(app.containsBean("localConsole"));
+            assertEquals(403,mvc.perform(get("/console").with(user(account))).andReturn().getResponse().getStatus());
+            assertEquals(403,mvc.perform(post("/console").with(user(account)).with(csrf())
+                    .param("action","open")).andReturn().getResponse().getStatus());
+        }
         @Test void browserAndStatus() throws Exception {
             Pair first = issue("idea", CALLBACK);
             String id = device(first);

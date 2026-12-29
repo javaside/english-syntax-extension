@@ -26,6 +26,8 @@ public final class OfficialService implements AutoCloseable {
     private final boolean fixture;
     private final List<String> missing;
     private final int minimumInput;
+    private final boolean local;
+    private static final long LOCAL_BASE=VERSION*1_000_000L;
 
     static TaskRules rules() {
         var limits=new EnumMap<Job.Task,TaskRules.Limit>(Job.Task.class);
@@ -37,6 +39,7 @@ public final class OfficialService implements AutoCloseable {
     OfficialService(Environment env,JdbcTemplate db,PlatformTransactionManager manager,Admission admission,
                     Ledger ledger,Optional<Provider> injected) {
         this.db=db;
+        local=Arrays.equals(env.getActiveProfiles(),new String[]{"local"});
         tx=new TransactionTemplate(manager);
         this.admission=admission;
         this.ledger=ledger;
@@ -64,11 +67,34 @@ public final class OfficialService implements AutoCloseable {
 
     // Version alone is not enough: an existing installation may use the same number for other prices.
     public boolean initialized() {
-        return db.queryForObject("""
-                select exists(select from quota_active join quota_policy using(version)
-                where version=? and input_rate=? and output_rate=? and hidden_rate=?
-                and output_max=? and hidden_max=0 and micros_per_point=?)
-                """,Boolean.class,VERSION,INPUT,OUTPUT,OUTPUT,MAX_OUTPUT,POINT);
+        return reviewedVersion()!=0;
+    }
+
+    private long reviewedVersion() {
+        long v=db.queryForObject("""
+                select coalesce(max(version),0) from quota_active join quota_policy using(version)
+                where input_rate=? and output_rate=? and hidden_rate=?
+                and output_max=? and hidden_max=0 and micros_per_point=?
+                """,Long.class,INPUT,OUTPUT,OUTPUT,MAX_OUTPUT,POINT);
+        return v==VERSION || local && v>LOCAL_BASE && v<LOCAL_BASE+1_000_000 ? v : 0;
+    }
+
+    public boolean changeBudget(long expected,long site,long points,long chat,String operator) {
+        if(!local || fixture || !missing.isEmpty() || !admission.reachable()) throw unavailable();
+        if(expected<=0 || site<=0 || points<=0 || chat<=0 || chat>points || operator==null || operator.isBlank())
+            throw new IllegalArgumentException();
+        return tx.execute(s->{
+            db.execute("lock table quota_active in share row exclusive mode");
+            long next=expected==VERSION ? LOCAL_BASE+1 : expected+1;
+            if(reviewedVersion()!=expected || next>=LOCAL_BASE+1_000_000) return false;
+            if(db.update("""
+                    insert into quota_policy select ?,?,?,?,input_rate,output_rate,hidden_rate,output_max,hidden_max,micros_per_point
+                    from quota_policy where version=? on conflict do nothing
+                    """,next,site,points,chat,expected)!=1) return false;
+            db.update("update quota_active set version=?",next);
+            db.update("insert into admin_audit(operator,action,previous_version,version) values (?,'POLICY',?,?)",operator,expected,next);
+            return true;
+        });
     }
 
     public boolean initialize(long siteMicros,long accountPoints,long chatPoints,String operator) {
@@ -88,14 +114,24 @@ public final class OfficialService implements AutoCloseable {
         });
     }
 
-    private boolean ready() { return fixture || missing.isEmpty() && initialized(); }
     private static ResponseStatusException unavailable() { return new ResponseStatusException(SERVICE_UNAVAILABLE,"AI_PAUSED"); }
     Provider upstream() {
-        if(!ready()) throw unavailable();
-        return provider;
+        if(fixture) return provider;
+        long version=reviewedVersion();
+        if(!missing.isEmpty() || version==0) throw unavailable();
+        if(version==VERSION) return provider;
+        // Pin the reviewed snapshot; an intervening switch still fails Ledger.reserve/claim.
+        return (task,prompt)->{
+            var plan=provider.prepare(task,prompt);
+            var b=plan.bounds();
+            if(b.version()!=VERSION) throw unavailable();
+            return new Provider.Plan(new Ledger.Bounds(version,b.envelopeBytes(),b.output(),b.hidden(),b.maxMicros()),plan.attempt());
+        };
     }
-    public Ledger.Quota quota(Principal actor) {
-        boolean configured=ready() && admission.configured() && ledger.digestReady();
-        return ledger.quota(actor,configured,configured && admission.reachable(),fixture?0:VERSION,minimumInput);
+    public Ledger.Quota quota(Principal actor) { return summary(actor.accountId()).quota(); }
+    public Ledger.Summary summary(UUID account) {
+        long version=fixture ? 0 : reviewedVersion();
+        boolean configured=(fixture || missing.isEmpty() && version!=0) && admission.configured() && ledger.digestReady();
+        return ledger.summary(account,configured,configured && admission.reachable(),version,minimumInput);
     }
 }

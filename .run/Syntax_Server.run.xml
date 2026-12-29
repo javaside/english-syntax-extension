@@ -3,7 +3,7 @@
     <option name="MAIN_CLASS_NAME" value="dev.codetui.syntax.Server" />
     <module name="syntax-server.main" />
     <option name="WORKING_DIRECTORY" value="$PROJECT_DIR$/server" />
-    <option name="PROGRAM_PARAMETERS" value="--spring.profiles.active=local --spring.config.location=classpath:/ --spring.config.additional-location=file:../.real-local/idea.properties,optional:file:../.real-local/github.properties" />
+    <option name="PROGRAM_PARAMETERS" value="--spring.profiles.active=local --spring.config.location=classpath:/ --spring.config.additional-location=file:../.real-local/idea.properties,optional:file:../.real-local/github.properties,optional:file:../.real-local/official.properties --local-console.directory=../.real-local" />
     <method v="2">
       <option name="Make" enabled="true" />
     </method>

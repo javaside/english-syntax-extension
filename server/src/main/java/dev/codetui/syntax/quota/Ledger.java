@@ -92,29 +92,31 @@ public final class Ledger {
     }
 
     public Quota quota(Principal actor) {
-        return quota(actor,false,false,0,0);
+        return summary(actor.accountId(),false,false,0,0).quota();
     }
 
-    public Quota quota(Principal actor,boolean configured,boolean reachable,long expectedVersion,int minimumInput) {
+    public record Summary(Quota quota,long used,long dailyLimit) {}
+
+    public Summary summary(UUID accountId,boolean configured,boolean reachable,long expectedVersion,int minimumInput) {
         return tx.execute(s -> {
             var p=policy().orElse(null);
             var day=today();
             var reset=day.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant();
-            if(p==null) return new Quota(0,0,reset,0,ServiceStatus.NOT_CONFIGURED);
-            var account=balance(day,"ACCOUNT",actor.accountId());
+            if(p==null) return new Summary(new Quota(0,0,reset,0,ServiceStatus.NOT_CONFIGURED),0,0);
+            var account=balance(day,"ACCOUNT",accountId);
             long remaining=account.remaining(p.accountLimit());
             ServiceStatus status;
             if(!configured || expectedVersion!=0 && expectedVersion!=p.version()) status=ServiceStatus.NOT_CONFIGURED;
             else if(!reachable || db.queryForObject("""
                     select paused or exists(select from quota_pause where account_id=? and until_at>?) from quota_active
-                    """,Boolean.class,actor.accountId(),Timestamp.from(clock.instant()))) status=ServiceStatus.PAUSED;
+                    """,Boolean.class,accountId,Timestamp.from(clock.instant()))) status=ServiceStatus.PAUSED;
             else {
                 // Even an empty prompt needs the output reservation. Exact input is checked at reserve time.
                 var floor=p.price(minimumInput,p.outputMax(),p.hiddenMax());
                 status=remaining<floor.points() || balance(day,"SITE",SITE).remaining(p.siteLimit())<floor.micros()
                         ?ServiceStatus.EXHAUSTED:ServiceStatus.AVAILABLE;
             }
-            return new Quota(remaining,account.reserved,reset,p.version(),status);
+            return new Summary(new Quota(remaining,account.reserved,reset,p.version(),status),account.used,p.accountLimit());
         });
     }
 

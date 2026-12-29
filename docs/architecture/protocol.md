@@ -2,6 +2,10 @@
 
 隔离示例的官方入口限制请求体 256 KiB，超限 413，按连接来源限流返回 429，管理路径不对外。代理覆盖来源和 HTTPS 转发头，丢弃 Forwarded；应用使用 framework 解析，仅可在受控私网信任固定入口。演练内模拟 HTTPS 头，未验证 TLS。
 
+## 官网与本机控制台
+
+公开 GET `/`、`/sample` 和 `/site.css`；浏览器登录后 `/account` 仅按当前账号读取用量，无设备权限。独立 `/console` 只在单一 local 下接受 127.0.0.1 两端、Host 精确匹配监听端口、无转发头、无认证头或查询串、真实 GitHub 登录 subject 等于 `local-console.github-id` 且仍归当前活跃账号的会话。GET 未解锁只显示验证表单。POST 同源 Origin、CSRF、表单 action=verify，终端 96 位口令只存时间和摘要，120 秒，先原子移走再校验，失败亦消费。成功轮换会话 ID 与 CSRF，授权仅绑定新会话 ID 五分钟；换号、退出、lock 或超时失效。budget（site 元、points、chat、version）、open（version）需 confirm=yes，pause 可在 Redis 掉线时执行。启停和版本审计仅取服务器核验的操作人。生产 `/admin` 链不接受此授权。
+
 ## 登录账号服务状态
 
 `GET /api/v1/quota` 仍需 quota.read 设备 Bearer；缺策略也返回 200，remaining/reserved/policyVersion 为 0，resetAt 为下一个 UTC 午夜。新增 serviceStatus（旧服务缺省时沿用旧逻辑）：缺配置或策略不匹配 NOT_CONFIGURED，Redis 不可达、全站或本人暂停 PAUSED，本站或本人不足最低预留 EXHAUSTED，否则 AVAILABLE。余额是本人积分，停服不清零；状态不是派发许可，实际模板大小、追问子额度、预载降级、并发与频率在请求时另判。状态查询不触发模型请求。

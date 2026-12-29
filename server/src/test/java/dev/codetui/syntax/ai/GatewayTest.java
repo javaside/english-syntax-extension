@@ -39,6 +39,7 @@ class GatewayTest {
         pg.start(); redis.start();
         var spring = new SpringApplication(Server.class);
         spring.addInitializers(ctx -> {
+            if (properties.containsKey("test.local")) ctx.getEnvironment().setActiveProfiles("local");
             if(fake!=null) ctx.getBeanFactory().registerSingleton("fake",fake);
             ctx.getEnvironment().getPropertySources().addFirst(new org.springframework.core.env.MapPropertySource("fixture",properties));
         });

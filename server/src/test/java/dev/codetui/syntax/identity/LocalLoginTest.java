@@ -30,6 +30,84 @@ class LocalLoginTest {
     String fake;
     HttpClient browser;
     volatile Instant now = Instant.now();
+    final org.testcontainers.containers.GenericContainer<?> redis = new org.testcontainers.containers.GenericContainer<>("redis:8-alpine").withExposedPorts(6379);
+    @org.junit.jupiter.api.io.TempDir static java.nio.file.Path privateDir;
+    volatile int subject = 42;
+
+    String csrf(String page) { return "_csrf=" + enc(field(page,"_csrf")); }
+    void issue(String code) throws Exception {
+        java.nio.file.Files.writeString(privateDir.resolve("challenge"),
+                now.getEpochSecond()+":"+HexFormat.of().formatHex(digest(code)));
+    }
+    @Test void localConsole() throws Exception {
+        assertTrue(request("/",null).body().contains("/sample"));
+        assertTrue(request("/sample",null).body().contains("<article"));
+        assertTrue(request("/console",null).statusCode()>=400);
+        subject=43;
+        try {
+            request(begin(),null);
+            assertEquals(403,request("/console?github=42",null).statusCode());
+            assertEquals(403,request("/console",null).statusCode());
+        } finally { subject=42; }
+        request(begin(),null);
+        var account=request("/account",null).body();
+        assertTrue(account.contains("GitHub 数字 ID：42") && account.contains("尚未开通"));
+        String locked=request("/console",null).body();
+        assertFalse(locked.contains("name=\"site\""));
+        String token=csrf(locked);
+        String setup="&action=budget&site=1.25&points=900&chat=400&version=0&confirm=yes";
+        assertEquals(403,request("/console",token+setup).statusCode());
+        String code="0123456789abcdef01234567";
+        String verify=token+"&action=verify&code="+code;
+        issue(code);
+        assertEquals(403,request("/console","action=verify&code="+code).statusCode());
+        assertEquals(403,request("/console",verify+"0").statusCode());
+        assertEquals(403,request("/console",verify).statusCode());
+        issue(code);
+        now=now.plusSeconds(121);
+        assertEquals(403,request("/console",verify).statusCode());
+        issue(code);
+        var ok=request("/console",verify);
+        assertEquals(302,ok.statusCode());
+        var panel=request("/console",null).body();
+        assertFalse(panel.contains(code) || panel.contains("dummy-secret"));
+        assertTrue(panel.contains("name=\"site\"") && panel.contains("/sample"));
+        token=csrf(panel);
+        assertTrue(request("/admin/usage",null).statusCode()>=400);
+        var foreign=HttpRequest.newBuilder(base.resolve("/console")).header("Origin","http://127.0.0.1:1")
+                .header("Content-Type","application/x-www-form-urlencoded").POST(HttpRequest.BodyPublishers.ofString(token+setup));
+        assertEquals(403,browser.send(foreign.build(), HttpResponse.BodyHandlers.discarding()).statusCode());
+        assertEquals(403,browser.send(HttpRequest.newBuilder(base.resolve("/console"))
+                .header("X-Forwarded-For","127.0.0.1").build(), HttpResponse.BodyHandlers.discarding()).statusCode());
+        var cookies=((CookieManager)browser.cookieHandler().orElseThrow()).getCookieStore().getCookies();
+        String cookie=cookies.stream().filter(c->c.getName().equals("syntax-real-local")).findFirst().orElseThrow().getValue();
+        try(var socket=new Socket("127.0.0.1",base.getPort())) {
+            socket.setSoTimeout(3000);
+            socket.getOutputStream().write(("GET /console HTTP/1.1\r\nHost: forged.invalid:"+base.getPort()
+                    +"\r\nCookie: syntax-real-local="+cookie+"\r\nConnection: close\r\n\r\n").getBytes(UTF_8));
+            assertTrue(new String(socket.getInputStream().readAllBytes(),UTF_8).startsWith("HTTP/1.1 403"));
+        }
+        assertEquals(400,request("/console",token+setup.replace("400","901")).statusCode());
+        assertEquals(302,request("/console",token+setup).statusCode());
+        assertTrue(request("/console",null).body().contains("已创建"));
+        assertEquals(409,request("/console",token+setup).statusCode());
+        var sql=app.getBean(org.springframework.jdbc.core.JdbcTemplate.class);
+        assertTrue(sql.queryForObject("select paused from quota_active",Boolean.class));
+        assertEquals(1250000,sql.queryForObject("select site_limit from quota_policy",Long.class));
+        assertEquals(302,request("/console",token+"&action=open&version=20261229&confirm=yes").statusCode());
+        assertTrue(request("/account",null).body().contains("服务可用"));
+        assertTrue(request("/console",null).body().contains("暂停新请求"));
+        assertEquals(302,request("/console",token+setup.replace("version=0","version=20261229").replace("900","800")).statusCode());
+        assertEquals(2,sql.queryForObject("select count(*) from quota_policy",Integer.class));
+        assertEquals(302,request("/console",token+"&action=pause").statusCode());
+        account=request("/account",null).body();
+        assertTrue(account.contains("已暂停") && account.contains("800"));
+        assertEquals(4,sql.queryForObject("select count(*) from admin_audit where operator='github:42'",Integer.class));
+        assertEquals(0,sql.queryForObject("select count(*) from quota_request",Integer.class));
+        now=now.plusSeconds(301);
+        assertEquals(403,request("/console",token+setup).statusCode());
+        assertEquals(403,request("/console",csrf(request("/console",null).body())+"&action=verify&code="+code).statusCode());
+    }
 
     ConfigurableApplicationContext boot(boolean configured) {
         var boot = new SpringApplication(Server.class);
@@ -41,6 +119,16 @@ class LocalLoginTest {
             props.put("spring.datasource.password", db.getPassword());
             props.put("login.github.id", configured ? "test" : "");
             props.put("login.github.secret", configured ? "fixture" : "");
+            props.put("spring.data.redis.host",redis.getHost());
+            props.put("spring.data.redis.port",redis.getMappedPort(6379));
+            props.put("local-console.directory",privateDir.toString());
+            props.put("local-console.github-id","42");
+            props.put("quota.digest-key",Base64.getEncoder().encodeToString(new byte[32]));
+            props.put("quota.limits","4,4,4,1,1,1");
+            props.put("official.enabled","true");
+            props.put("official.api-key","dummy-secret");
+            props.put("official.model","deepseek-flash");
+            props.put("official.pricing","peak-2-8");
             if (configured) {
                 props.put("login.github.authorize", fake + "/authorize");
                 props.put("login.github.token", fake + "/token");
@@ -59,7 +147,7 @@ class LocalLoginTest {
     }
 
     @BeforeAll void start() throws Exception {
-        db.start();
+        db.start(); redis.start();
         github = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         fake = "http://127.0.0.1:" + github.getAddress().getPort();
         github.createContext("/authorize", req -> {
@@ -80,7 +168,7 @@ class LocalLoginTest {
             reply(req, ok, "{\"access_token\":\"fixture-token\",\"token_type\":\"bearer\",\"scope\":\"\"}");
         });
         github.createContext("/user", req -> reply(req,
-                "Bearer fixture-token".equals(req.getRequestHeaders().getFirst("Authorization")), "{\"id\":42}"));
+                "Bearer fixture-token".equals(req.getRequestHeaders().getFirst("Authorization")), "{\"id\":"+subject+"}"));
         github.start();
         app = boot(true);
     }
@@ -98,7 +186,7 @@ class LocalLoginTest {
     @AfterAll void stop() {
         if (app != null) app.close();
         if (github != null) github.stop(0);
-        db.close();
+        db.close(); redis.close();
     }
     @BeforeEach void fresh() { browser = HttpClient.newBuilder().cookieHandler(new CookieManager()).build(); }
 
@@ -149,6 +237,7 @@ class LocalLoginTest {
         String consent = location(request(path, null));
         String page = request(consent, null).body();
         assertTrue(page.contains("确认设备授权"));
+        assertTrue(page.contains("GitHub 数字 ID：42") && page.contains("DeepSeek"));
         String redirect = location(request("/oauth2/authorize", "client_id=" + client + "&scope=learning&scope=quota.read"
                 + "&state=" + enc(field(page, "state")) + "&_csrf=" + enc(field(page, "_csrf"))));
         assertTrue(redirect.startsWith(callback + "?"));
@@ -184,6 +273,7 @@ class LocalLoginTest {
         URI uri = base.resolve(path);
         assertTrue(uri.toString().startsWith(base + "/") || uri.toString().startsWith(fake + "/"));
         var builder = HttpRequest.newBuilder(uri);
+        if(path.equals("/console") && body!=null) builder.header("Origin",base.toString());
         if (body != null) builder.header("Content-Type", "application/x-www-form-urlencoded").POST(HttpRequest.BodyPublishers.ofString(body));
         return browser.send(builder.build(), HttpResponse.BodyHandlers.ofString());
     }

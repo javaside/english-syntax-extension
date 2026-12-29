@@ -2,14 +2,10 @@
 <html lang="zh"><meta charset="utf-8"><meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>登录 · 英语句法学习</title>
-<style>
-body{margin:10vh auto;max-width:26rem;padding:0 1.25rem;font:1rem/1.6 system-ui;color:#182231}
-button,input{padding:.65rem;font:inherit}button{cursor:pointer}form{margin:1.25rem 0}
-.primary{background:#182231;color:white;border:none;width:100%;border-radius:.5rem;font-weight:600}
-[role=alert]{color:#922a19}p{overflow-wrap:anywhere}
-</style>
-<main><h1>英语句法学习</h1>
-<p th:if="${account != null}" th:attr="data-account=${account}" th:text="|当前账号：${account}|"></p>
+<link rel="stylesheet" href="/site.css">
+<main><a href="/">英语句法学习</a><h1>登录学习账号</h1>
+<p>登录后可查看积分和设备。从插件进入时，下一步请确认设备授权。登录本身不会发送学习内容。</p>
+<p th:if="${account != null}" th:attr="data-account=${account}">已登录 · 再次登录可以切换账号。</p>
 <p th:if="${step != null}" th:text="|请重新验证：${step}|"></p>
 <p role="alert" th:if="${problem != null}" th:text="${problem}"></p>
 <form th:if="${github and (step == null or step == 'github')}" method="post" th:action="@{/login/github}">

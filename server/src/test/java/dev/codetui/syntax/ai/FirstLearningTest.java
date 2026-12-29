@@ -56,7 +56,7 @@ class FirstLearningTest {
         });
         server.start();
         try(var provider=CompatibleProvider.flash(server.getAddress().getPort(),"dummy")) {
-            stack.start(provider,Map.of("official.enabled","true","official.api-key","dummy",
+            stack.start(provider,Map.of("test.local",true,"official.enabled","true","official.api-key","dummy",
                     "official.model","deepseek-flash","official.pricing","peak-2-8","quota.limits","4,4,4,1,1,1"));
             stack.setup();
             var service=stack.app.getBean(OfficialService.class);
@@ -81,7 +81,13 @@ class FirstLearningTest {
             assertEquals(2L*(calls.getFirst().getBytes(UTF_8).length+1024)+8L*8192,
                     stack.db.queryForObject("select micros from quota_request",Long.class));
             status("AVAILABLE",998);
+            assertTrue(service.changeBudget(20261229,1000000,1100,400,"github:42"));
+            assertFalse(service.changeBudget(20261229,2000000,1400,400,"github:42"));
+            status("AVAILABLE",1098);
             assertEquals(200,stack.post(core()).statusCode());
+            assertEquals(2,stack.db.queryForObject("select count(distinct policy_version) from quota_request",Integer.class));
+            long version=stack.db.queryForObject("select version from quota_active",Long.class);
+            assertTrue(service.changeBudget(version,1000000,1000,500,"github:42"));
             status("AVAILABLE",997);
             stack.db.update("update quota_active set paused=true");
             assertFalse(service.initialize(1000000,1000,500,"admin"));
