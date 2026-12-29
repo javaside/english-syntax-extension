@@ -33,17 +33,15 @@ class LocalConsole {
     private final LocalManagement management;
     private final Clock clock;
     private final JdbcTemplate db;
-    private final TransactionTemplate tx;
     private final OfficialService service;
     private final Admission admission;
 
-    LocalConsole(LocalManagement management, Optional<Clock> clock, JdbcTemplate db, TransactionTemplate tx,
+    LocalConsole(LocalManagement management, Optional<Clock> clock, JdbcTemplate db,
                  OfficialService service, Admission admission) {
         this.management=management;
         allowed=management.allowed;
         this.clock=clock.orElseGet(Clock::systemUTC);
         this.db=db;
-        this.tx=tx;
         this.service=service;
         this.admission=admission;
     }
@@ -81,7 +79,7 @@ class LocalConsole {
             if(version!=0) model.addAttribute("budget",yuan((long)values.get("site_limit")));
             model.addAttribute("spent",yuan((long)values.get("used")));
             model.addAttribute("held",yuan((long)values.get("reserved")));
-            model.addAttribute("missing",service.missingSettings());
+
             model.addAttribute("compatible",version==0 || service.initialized());
             model.addAttribute("redis",admission.reachable());
             model.addAttribute("attempts",recentAttempts());
@@ -156,16 +154,11 @@ class LocalConsole {
         var values=r.getParameterValues(name);
         return values!=null && values.length==1 ? values[0] : "";
     }
-    private static long number(HttpServletRequest r,String name) {
-        String text=field(r,name);
-        if(!text.matches("0|[1-9][0-9]{0,15}")) throw new IllegalArgumentException();
-        return Long.parseLong(text);
-    }
     @PostMapping(consumes="application/x-www-form-urlencoded")
     String act(HttpServletRequest r,HttpServletResponse response,Principal principal,Model model) {
         HttpSession session=r.getSession();
         synchronized(session) {
-            String operator=management.operator(r,principal);
+            management.operator(r,principal);
             String action=field(r,"action");
             if(action.equals("verify")) {
                 if(!management.verify(r,response)) return problem(response,model,403,"口令错误、已用或过期，请重新生成。");
@@ -177,44 +170,9 @@ class LocalConsole {
                 management.lock(session);
                 return "redirect:/account";
             }
-            boolean changed;
-            String message;
-            try {
-                if(!action.equals("pause") && !field(r,"confirm").equals("yes")) throw new IllegalArgumentException();
-                switch(action) {
-                    case "pause", "trial", "open" -> {
-                        boolean stop=action.equals("pause");
-                        var mode=stop ? OfficialService.Access.ALL : action.equals("trial") ? OfficialService.Access.TRIAL : OfficialService.Access.OPEN;
-                        changed=service.switchAccess(mode,stop?0:number(r,"version"),stop?0:number(r,"epoch"),
-                                UUID.fromString(principal.getName()),allowed);
-                        message=switch(mode) {
-                            case ALL -> "已暂停新派发。";
-                            case TRIAL -> "已开启仅本人试用。";
-                            case OPEN -> "已向所有授权账号开放付费请求。";
-                        };
-                    }
-                    case "budget" -> {
-                        long version=number(r,"version"), points=number(r,"points"), chat=number(r,"chat");
-                        String site=field(r,"site");
-                        if(!site.matches("(0|[1-9][0-9]{0,8})([.][0-9]{1,6})?")) throw new IllegalArgumentException();
-                        long micros=new BigDecimal(site).movePointRight(6).longValueExact();
-                        changed=tx.execute(s->{
-                            db.execute("lock table quota_active in share row exclusive mode");
-                            if(!IdentityService.lockGithub(db,UUID.fromString(principal.getName()),allowed)) return false;
-                            return version==0 ? service.initialize(micros,points,chat,operator)
-                                    : service.changeBudget(version,micros,points,chat,operator);
-                        });
-                        message=version==0 ? "已创建预算，仍为暂停。核对后再启用。" : "日上限已调整，今日用量和启停状态未变。";
-                    }
-                    default -> throw new IllegalArgumentException();
-                }
-            } catch(IllegalArgumentException invalid) {
-                return problem(response,model,400,"请确认风险并填写正数。金额最多 9 位整数、6 位小数；积分最多 16 位整数，追问不超过总积分。");
-            } catch(ResponseStatusException unavailable) {
-                return problem(response,model,503,"配置不完整或 Redis 不可达，未保存。请检查配置并重试。");
-            }
-            if(!changed) return problem(response,model,409,"未更改。请刷新核对配置、Redis 和预算版本；策略冲突时请检查是否使用独立本机库。");
-            session.setAttribute("consoleNotice",message);
+            if(!action.equals("pause") || !service.switchAccess(OfficialService.Access.PAUSED,0,0,0,
+                    UUID.fromString(principal.getName()),allowed)) return problem(response,model,403,"请使用管理后台。");
+            session.setAttribute("consoleNotice","已暂停新派发。");
             return "redirect:/console";
         }
     }

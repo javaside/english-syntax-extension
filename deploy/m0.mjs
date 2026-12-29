@@ -153,15 +153,21 @@ try {
     await panel.goto(origin+'/console');
     await panel.locator('[name=code]').fill('0123456789abcdef01234567');
     await panel.getByText('验证并进入').click();
-    for (const [name,value] of Object.entries({site:'2',points:'2000',chat:'500'}))
-      await panel.locator(`[name=${name}]`).fill(value);
+    await expect(panel.locator('#recent')).toBeVisible();
     async function confirm(action) {
-      const button = panel.locator(`button[value=${action}]`);
-      await panel.locator('form').filter({has:button}).locator('[name=confirm]').check();
-      await button.click();
+      const status=await panel.evaluate(async action=>{
+        const api='/api/admin/v1/';
+        const {csrfToken}=await (await fetch(api+'session')).json();
+        const {version,epoch,model}=await (await fetch(api+'quota')).json();
+        const budget=action==='budget';
+        const body=new URLSearchParams(budget?{version,site:'2',points:'2000',chat:'500',limits:'4,4,4,1,1,1'}:
+          {version,epoch,model,scope:'TRIAL',confirm:'TRIAL'});
+        return (await fetch(api+(budget?'quota':'scope'),{method:budget?'PUT':'POST',headers:{'X-CSRF-TOKEN':csrfToken},body})).status;
+      },action);
+      expect(status).toBe(200);
     }
     await confirm('budget');
-    await paused();
+    await expect.poll(async()=>panel.evaluate(async()=> (await (await fetch('/api/admin/v1/quota')).json()).scope)).toBe('PAUSED');
     await confirm('trial');
     await account.locator('#official-status').click();
     await expect(account.getByText(/今日剩余 2000/)).toBeVisible();

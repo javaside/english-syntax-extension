@@ -1,5 +1,7 @@
 # 模块地图
 
+W03 `syntax-portal/src/Quota.vue` 管理积分、预算、限流和服务范围；`ManagementApi` 调用 `OfficialService` 原子切换，`Admission` 动态读取策略。`V11__managed_quota.sql` 增加六窗、验证证据、活动模型引用及一次性标记；`deploy/bootstrap-unused.sql` 只供 `real-local.sh bootstrap-unused` 核验未使用旧卷，`local-master.py` 独占发放两把独立密钥。
+
 W02 `syntax-portal/src/Models.vue` 从概览进入，复用 App 会话与 api.ts；`syntax-api` 的 `ai/ModelMaster.java` 仅读取外置或本机私有主密钥，`ai/ModelDrafts.java` 管理固定目录、加密、版本冲突和按版本构造受限供应商。`V10__model_drafts.sql` 只追加，独立于派发；`deploy/local-master.py` 由 real-local.sh 在检查本机卷后调用。
 
 W01 独立工程 `syntax-portal/`：`src/main.ts` 挂载 `App.vue`（会话、授权轮询和失效清屏），`api.ts` 负责同源读写与响应校验，`Dashboard.vue` 与 `style.css` 呈现只读状态、下一步和人民币预算。`App.test.ts` 测状态分支；`browser.mjs` 由 Java 测试夹具 `PortalBrowser.java` 拉起，验证生产构建与真实 Spring 会话。

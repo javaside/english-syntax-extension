@@ -1,36 +1,15 @@
 <!doctype html><html lang="zh"><meta charset="utf-8"><meta name="referrer" content="same-origin"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/site.css">
-<title>本机控制台</title><nav><a href="/account">账号与设备</a><a href="/console">刷新用量</a></nav>
+<title>本机控制台</title><nav><a href="/account">账号与设备</a><a href="/console">刷新用量</a><a href="/manage/quota">积分与预算</a></nav>
 <h1>本机控制台</h1><strong role="status" th:text="${notice}"></strong>
 <h2 th:text="${version == 0 ? '尚未创建预算' : (paused ? '已暂停' : scope)}"></h2>
-<form th:if="${compatible and version != 0 and !paused}" method="post" th:action="@{/console}"><button class="stop" name="action" value="pause">暂停新请求</button> 已派发的请求仍可能产生费用。</form>
+<form method="post" th:action="@{/console}"><button class="stop" name="action" value="pause">暂停新请求</button> 已派发的请求仍可能产生费用。</form>
 <p>DeepSeek Flash · 今日全站估算（元）</p>
 <strong th:text="|已用 ${spent} · 预留 ${held}|"></strong> <span th:if="${version != 0}" th:text="| / 上限 ${budget}|"></span>
 <p th:if="${version != 0}" th:text="${pressure == 'ALL' ? '已到上限，停止派发' : (pressure == 'PRELOAD' or preload_paused and !paused ? '详解已暂停' : (pressure == 'WARN' ? '已达预算八成' : ''))}"></p>
 <p th:unless="${compatible}" role="alert">策略与固定价格不匹配。请检查是否使用独立本机数据库，不会覆盖现有策略。</p>
 <p th:unless="${redis}" role="alert">Redis 不可达，无法派发。检查本机数据服务和连接配置。</p>
-<p th:unless="${missing.isEmpty()}" role="alert">缺少或无效：<span th:text="${missing}"></span>。请在 Spring 本机配置或 IDEA 环境变量中补齐后重启。</p>
-<p th:if="${missing.isEmpty() and redis}">配置齐全，Redis 可达。尚不能证明供应商凭据、余额或模型可用。</p>
-<small>北京时间每天 08:00 重置。按每百万输入 2 元、输出 8 元估算，非实际账单。单次最多预留 0.32768 元、328 积分；预算太小可能无法解析。修复、降级和详解可能另计费。变价请先暂停。</small>
-<p>今日已用包含未核实费用的上界占用，不代表实付。估算按原策略计算，未扣缓存折扣，请与供应商账单核对。<a href="#recent">查看最近派发</a></p>
-<main th:if="${compatible and redis and missing.isEmpty()}">
-<section th:if="${version != 0 and paused}"><h2>仅本人试用</h2>
-<form method="post" th:action="@{/console}"><input type="hidden" name="version" th:value="${version}"><input type="hidden" name="epoch" th:value="${epoch}">
-<label><input type="checkbox" name="confirm" value="yes" required> 仅允许当前账号的授权设备向 DeepSeek 发送内容，由我承担费用。</label>
-<button name="action" value="trial">开启仅本人试用</button></form>
-<h2>向所有授权账号开放</h2>
-<form method="post" th:action="@{/console}"><input type="hidden" name="version" th:value="${version}">
-<input type="hidden" name="epoch" th:value="${epoch}">
-<label><input type="checkbox" name="confirm" value="yes" required> 允许所有已授权账号在预算内发送内容给 DeepSeek，由我承担费用。</label>
-<button name="action" value="open">启用付费请求</button></form></section>
-<section><h2 th:text="${version == 0 ? '设置每日上限' : '调整每日上限'}"></h2>
-<form method="post" th:action="@{/console}"><input type="hidden" name="version" th:value="${version}">
-<label>全站预算（元）<input type="number" min="0.000001" step="0.000001" required name="site" th:value="${budget}"></label>
-<label>每个账号的总积分<input type="number" min="1" required name="points" th:value="${account_limit}"></label>
-<label>其中可用于追问的积分<input type="number" min="1" required name="chat" th:value="${chat_limit}"></label>
-<label><input type="checkbox" name="confirm" value="yes" required> 已核对金额与积分。首次保存后保持暂停；调整立即生效，不清空用量、不改变开关。</label>
-<button name="action" value="budget" th:text="${version == 0 ? '创建预算并保持暂停' : '保存新上限'}"></button></form></section></main>
-<section><h2>用真实插件试解析</h2><p>启用后，在 Chrome 用自己的插件账号授权，选择一段未缓存英文解析。以插件结果为准，再刷新本站用量。打开示例本身不计费。</p>
-<a href="/sample" target="_blank" rel="noopener">打开英文示例</a></section>
+<p>今日已用包含未核实费用的上界占用，不代表实付。估算按原策略计算，未扣缓存折扣，请与供应商账单核对。</p>
+<a href="/sample" target="_blank" rel="noopener">打开英文示例</a>
 <form method="post" th:action="@{/console}"><button class="quiet" name="action" value="lock">锁定并返回账号</button></form>
 <section id="recent"><h2>最近派发</h2>
 <p>全站近 48 小时，最多 30 次，时间为 UTC。缓存命中和认领前拦截不产生派发记录。首派与降级按请求短号关联。</p>

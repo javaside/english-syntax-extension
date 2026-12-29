@@ -90,6 +90,20 @@ test('概览读到过期则重查身份',async () => {
   await vi.waitFor(() => expect(text()).toContain('二次验证'))
 })
 
+test('超限且依赖故障仍可暂停；冲突不重放',async()=>{
+  history.replaceState(null,'','/manage/quota')
+  const request=mount(ready,[200,{scope:'OPEN',points:'1',chat:'1',version:'20261229000001',epoch:'5',model:2,
+    site:'1.000000',used:'1.100000',reserved:'0.000000',pressure:'ALL',limits:'1,2,3,4,5,6',minimum:'0.075000',minimumPoints:75,
+    verified:false,tried:false,digest:false,redis:false,compatible:true}],[409,{}],[200,{saved:true}],[403,{}],verify)
+  await vi.waitFor(()=>expect(text()).toContain('超过预算'))
+  document.querySelector('form')!.dispatchEvent(new Event('submit'))
+  await vi.waitFor(()=>expect(text()).toContain('冲突'))
+  expect(request).toHaveBeenCalledTimes(3)
+  document.querySelector<HTMLButtonElement>('.stop')!.click()
+  await vi.waitFor(()=>expect(text()).toContain('二次验证'))
+  expect(request).toHaveBeenNthCalledWith(4,'/api/admin/v1/scope',expect.objectContaining({method:'POST'}))
+})
+
 test('数据库错误不冒充登录失效', async () => {
   mount([503,{error:'DATABASE_UNAVAILABLE'}])
   await vi.waitFor(() => expect(text()).toContain('数据库'))

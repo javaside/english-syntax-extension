@@ -36,9 +36,8 @@ public final class Gateway {
     }
 
     public void execute(Principal actor,UUID key,Job job,Consumer<Event> sink) {
-        var upstream = provider.upstream();
-        try(var lease = admission.check(actor,job)) {
-            var plan = upstream.prepare(job.task(),catalog.render(job));
+        try(var upstream = provider.upstream(); var lease = admission.check(actor,job)) {
+            var plan = upstream.provider().prepare(job.task(),catalog.render(job));
             if(plan==null || plan.bounds()==null || plan.attempt()==null)
                 throw new ResponseStatusException(SERVICE_UNAVAILABLE,"AI_PAUSED");
             UUID id = ledger.reserve(actor,key,job,plan.bounds(),r->chain.reserve(actor,job,r));

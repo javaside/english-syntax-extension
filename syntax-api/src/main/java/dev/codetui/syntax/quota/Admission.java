@@ -38,8 +38,14 @@ public final class Admission {
     static final java.time.Duration HARD_LIMIT = java.time.Duration.ofSeconds(840);
     private final long timeoutNanos;
 
+    private org.springframework.jdbc.core.JdbcTemplate db;
     @org.springframework.beans.factory.annotation.Autowired
-    Admission(StringRedisTemplate redis, @Value("${quota.limits:}") String limits) {
+    Admission(StringRedisTemplate redis, @Value("${quota.limits:}") String limits, org.springframework.jdbc.core.JdbcTemplate db,
+              org.springframework.core.env.Environment env,Optional<dev.codetui.syntax.ai.Provider> injected) {
+        this(redis,env.matchesProfiles("local") && injected.isEmpty()?"":limits);
+        this.db=db;
+    }
+    Admission(StringRedisTemplate redis,String limits) {
         this(redis,limits,HARD_LIMIT);
     }
 
@@ -55,9 +61,15 @@ public final class Admission {
         return check(actor,job,attrs.getRequest().getRemoteAddr());
     }
 
-    public boolean configured() {
-        return limits.size()==6 && limits.stream().allMatch(v -> v.matches("[1-9][0-9]{0,8}"));
+    public static boolean valid(String value) {
+        return value!=null && value.matches("[1-9][0-9]{0,8}(,[1-9][0-9]{0,8}){5}");
     }
+    private List<String> current() {
+        if(db==null) return limits;
+        return db.query("select windows from quota_active join quota_limits using(version)",
+                rs->rs.next()?List.of(rs.getString(1).split(",",-1)):limits);
+    }
+    public boolean configured() { return valid(String.join(",",current())); }
 
     public boolean reachable() {
         try {
@@ -66,7 +78,8 @@ public final class Admission {
     }
 
     Lease check(Principal actor, Job job, String source) {
-        if (source == null || source.isBlank() || job == null || !configured()) throw paused();
+        var limits=current();
+        if (source == null || source.isBlank() || job == null || !valid(String.join(",",limits))) throw paused();
         var keys = new ArrayList<String>();
         for (String prefix : List.of("{ai}:rate:","{ai}:live:")) {
             keys.add(prefix+"account:"+actor.accountId());

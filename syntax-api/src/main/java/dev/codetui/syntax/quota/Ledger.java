@@ -62,11 +62,33 @@ public final class Ledger {
     }
 
     public static byte[] decodeDigestKey(String key,org.springframework.core.env.Environment env) {
+        if(key.isEmpty() && !env.containsProperty("quota.digest-key") && Arrays.equals(env.getActiveProfiles(),new String[]{"local"})) {
+            return localDigest(env);
+        }
         try { return Base64.getDecoder().decode(key); }
         catch(IllegalArgumentException invalid) {
             if(!Arrays.equals(env.getActiveProfiles(),new String[]{"local"})) throw invalid;
             return new byte[0]; // Fail closed via digestReady(), but keep the local console available.
         }
+    }
+
+    private static byte[] localDigest(org.springframework.core.env.Environment env) {
+        try {
+            var root=java.nio.file.Path.of(env.getProperty("local-console.directory",".real-local")).toAbsolutePath().normalize();
+            var file=root.resolve("ledger-digest");
+            var noFollow=java.nio.file.LinkOption.NOFOLLOW_LINKS;
+            if(!root.equals(root.toRealPath()) || !java.nio.file.Files.isRegularFile(file,noFollow)
+                    || !Integer.valueOf(1).equals(java.nio.file.Files.getAttribute(file,"unix:nlink",noFollow))) return new byte[0];
+            for(var path:List.of(root,file)) {
+                if(!java.nio.file.Files.getOwner(path,noFollow).getName().equals(System.getProperty("user.name"))
+                        || !java.nio.file.Files.getPosixFilePermissions(path,noFollow).equals(
+                        java.nio.file.attribute.PosixFilePermissions.fromString(path==root?"rwx------":"rw-------"))) return new byte[0];
+            }
+            try(var stream=java.nio.file.Files.newInputStream(file,noFollow)) {
+                byte[] bytes=stream.readNBytes(33);
+                return bytes.length==32 && !Arrays.equals(bytes,new byte[32]) ? bytes : new byte[0];
+            }
+        } catch(java.io.IOException | RuntimeException unavailable) { return new byte[0]; }
     }
 
     private LocalDate today() { return LocalDate.ofInstant(clock.instant(), ZoneOffset.UTC); }
@@ -170,7 +192,10 @@ public final class Ledger {
         return reserve(actor,key,job,id -> {});
     }
 
-    public record Bounds(long version,int envelopeBytes,int output,int hidden,long maxMicros) {
+    public record Bounds(long version,int envelopeBytes,int output,int hidden,long maxMicros,Long epoch) {
+        public Bounds(long version,int envelopeBytes,int output,int hidden,long maxMicros) {
+            this(version,envelopeBytes,output,hidden,maxMicros,null);
+        }
         public Bounds {
             if(version<=0 || envelopeBytes<0 || output<=0 || hidden<0 || maxMicros<=0) throw paused();
         }
@@ -191,7 +216,7 @@ public final class Ledger {
             var p = active.price;
             var cost = p.maximum(prompt);
             if(bounds!=null) {
-                if(bounds.version!=p.version() || bounds.output>p.outputMax() || bounds.hidden>p.hiddenMax()) throw paused();
+                if(bounds.epoch!=null && bounds.epoch!=active.epoch || bounds.version!=p.version() || bounds.output>p.outputMax() || bounds.hidden>p.hiddenMax()) throw paused();
                 long input = prompt.getBytes(java.nio.charset.StandardCharsets.UTF_8).length + (long)bounds.envelopeBytes;
                 cost = p.price(input,p.outputMax(),p.hiddenMax());
                 if(cost.micros()>bounds.maxMicros) throw new ResponseStatusException(CONTENT_TOO_LARGE,"INPUT_TOO_LARGE");

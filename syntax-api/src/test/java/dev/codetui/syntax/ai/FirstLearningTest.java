@@ -56,20 +56,19 @@ class FirstLearningTest {
         });
         server.start();
         try(var provider=CompatibleProvider.flash(server.getAddress().getPort(),"dummy")) {
-            stack.start(provider,Map.of("test.local",true,"official.enabled","true","official.api-key","dummy",
-                    "official.model","deepseek-flash","official.pricing","peak-2-8","quota.limits","4,4,4,1,1,1"));
+            stack.start(provider,Map.of("test.local",true,"local-console.github-id","42","models.master-key","ac".repeat(32)));
             stack.setup();
             var service=stack.app.getBean(OfficialService.class);
             status("NOT_CONFIGURED",0);
             assertEquals(503,stack.post(core()).statusCode());
-            assertThrows(IllegalArgumentException.class,()->service.initialize(0,1000,500,"admin"));
-            assertThrows(IllegalArgumentException.class,()->service.initialize(1000000,0,500,"admin"));
-            assertTrue(service.initialize(1000000,1000,500,"admin"));
-            assertFalse(service.initialize(2000000,2000,500,"admin"));
-            status("PAUSED",1000);
+            stack.db.update("insert into identities select 'github','42',id from accounts where public_id=?",stack.account);
+            stack.app.getBean(ModelDrafts.class).save(false,"deepseek","deepseek-flash","0","sk-fixture-0123456789abcdef","github:42");
+            assertTrue(service.save(0,1000000,1000,500,"8,8,8,1,1,1",stack.account,"42"));
+            status("NOT_CONFIGURED",1000);
             assertEquals(503,stack.post(core()).statusCode());
             assertEquals(0,calls.size());
-            stack.db.update("update quota_active set paused=false");
+            stack.db.update("insert into model_verified(model_version,price_version) values(1,20261229)");
+            assertTrue(service.switchAccess(OfficialService.Access.TRIAL,20261229,0,1,stack.account,"42"));
             status("AVAILABLE",1000);
             var result=stack.post(core());
             assertEquals("{\"sentences\":[]}",JSON.readTree(result.body()).path("text").stringValue(),result.body());
@@ -81,16 +80,16 @@ class FirstLearningTest {
             assertEquals(2L*(calls.getFirst().getBytes(UTF_8).length+1024)+8L*8192,
                     stack.db.queryForObject("select micros from quota_request",Long.class));
             status("AVAILABLE",998);
-            assertTrue(service.changeBudget(20261229,1000000,1100,400,"github:42"));
-            assertFalse(service.changeBudget(20261229,2000000,1400,400,"github:42"));
+            assertTrue(service.save(20261229,1000000,1100,400,"8,8,8,1,1,1",stack.account,"42"));
+            assertFalse(service.save(20261229,2000000,1400,400,"8,8,8,1,1,1",stack.account,"42"));
             status("AVAILABLE",1098);
             assertEquals(200,stack.post(core()).statusCode());
             assertEquals(2,stack.db.queryForObject("select count(distinct policy_version) from quota_request",Integer.class));
             long version=stack.db.queryForObject("select version from quota_active",Long.class);
-            assertTrue(service.changeBudget(version,1000000,1000,500,"github:42"));
+            assertTrue(service.save(version,1000000,1000,500,"3,3,3,1,1,1",stack.account,"42"));
             status("AVAILABLE",997);
             stack.db.update("update quota_active set paused=true");
-            assertFalse(service.initialize(1000000,1000,500,"admin"));
+            assertFalse(service.save(0,1000000,1000,500,"3,3,3,1,1,1",stack.account,"42"));
             status("PAUSED",997);
             assertEquals(503,stack.post(core()).statusCode());
             stack.db.update("update quota_active set paused=false");
@@ -139,7 +138,7 @@ class FirstLearningTest {
             stack.db.update("insert into quota_active(version) values (20261229)");
             var service=stack.app.getBean(OfficialService.class);
             assertTrue(service.initialized());
-            assertEquals(List.of("official.enabled"),service.missingSettings());
+            assertFalse(service.verified(1));
             status("NOT_CONFIGURED",1000);
             assertEquals(503,stack.post(core()).statusCode());
             assertEquals(0,calls.get());

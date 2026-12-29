@@ -18,7 +18,15 @@ a { display:inline-block; color:#10675c; font-weight:600; text-underline-offset:
 .step a { display:table; margin:16px 0 0; padding:8px 18px; background:#10675c; color:white; border-radius:8px; text-decoration:none }
 .step a:hover { background:#0c5048 }
 button:hover { background:#eef4f3 }
-button:disabled { opacity:.6; cursor:wait }
+button:disabled { opacity:.6; cursor:not-allowed }
+.actions { flex-wrap:wrap }
+.stop { color:#953219; border-color:#c3806e }
+.windows { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px }
+.windows input { padding:8px; letter-spacing:0 }
+.policy { margin-top:20px }
+.policy input { min-width:0 }
+.policy label { display:block }
+.policy small { display:block; margin:16px 0 }
 :focus-visible { outline:3px solid #448ae0; outline-offset:3px }
 input,.primary { width:100%; min-height:46px }
 input { margin:6px 0 20px; letter-spacing:2px }

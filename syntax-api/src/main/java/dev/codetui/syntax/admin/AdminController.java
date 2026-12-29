@@ -14,7 +14,9 @@ import static org.springframework.http.HttpStatus.*;
 class AdminController {
     private final AdminSecurity security;
     private final JdbcTemplate db;
-    AdminController(AdminSecurity security,JdbcTemplate db) {
+    private final boolean local;
+    AdminController(AdminSecurity security,JdbcTemplate db,org.springframework.core.env.Environment env) {
+        local=env.matchesProfiles("local");
         this.security=security;
         this.db=db;
     }
@@ -50,6 +52,7 @@ class AdminController {
     enum Level { OPEN, PRELOAD, ALL }
     @PostMapping("/pause") @ResponseStatus(NO_CONTENT) @Transactional
     public void pause(@RequestParam("level") Level level) {
+        if(local && level!=Level.ALL) throw new ResponseStatusException(FORBIDDEN);
         if(db.update("update quota_active set paused=?,preload_paused=?",level==Level.ALL,level!=Level.OPEN)!=1)
             throw new ResponseStatusException(CONFLICT);
         audit(level.name(),null,null,db.queryForObject("select version from quota_active",Long.class));
@@ -71,6 +74,7 @@ class AdminController {
     // Only activate immutable, pre-reviewed rows. Initial activation starts paused.
     @PostMapping("/policies") @ResponseStatus(NO_CONTENT) @Transactional
     public void activate(@RequestParam("expected") long expected,@RequestParam("version") long version) {
+        if(local) throw new ResponseStatusException(FORBIDDEN);
         if(expected<0 || version<=expected) throw new ResponseStatusException(CONFLICT);
         int updated=expected==0 ? db.update("""
                 insert into quota_active(version,paused) select version,true from quota_policy where version=?

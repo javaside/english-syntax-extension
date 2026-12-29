@@ -26,7 +26,7 @@ V6 按 UTC 全站已用加预留分级，达到 80% WARN、90% PRELOAD（两类�
 
 `claim` 仅允许 RESERVED 首次转 DISPATCHED 并写入尝试；跨日仅迁移全站预留，等待锁时切日则回滚重试。新日已满或策略撤下、换版时，提交 RELEASED 和全部退款后才报 503。调用方必须在认领成功返回后才发网络请求。`LedgerTest` 在 PostgreSQL 并发核对余额与流水。
 
-网关须先在请求线程 `Admission.check(actor,job)`，持 Lease 至结算并关闭。`quota.limits` 依次为账号/IP/全站每分钟次数和相同顺序并发上限，六个正整数逗号分隔。仅取 remoteAddr，不读转发头；Redis Lua 原子取六窗，限流 429，配置缺失或 Redis 失败 503。关闭仅删除本次并发成员，崩溃租约 15 分钟过期，供应商调用须在租约内结束。预载不提额，`quota_active.preload_paused` 保守阻断两种详解，`paused` 阻断全部；两次认领均复核版本、预算、暂停及设备归属、客户端、learning、有效期、撤权。
+网关须先在请求线程 `Admission.check(actor,job)`，持 Lease 至结算并关闭。本机每次从 `quota_active` 所指的 `quota_limits.windows` 读取，不换 Redis 键；依次为账号/IP/全站每分钟次数和相同顺序并发上限，六个正整数逗号分隔。仅取 remoteAddr，不读转发头；Redis Lua 原子取六窗，限流 429，配置缺失或 Redis 失败 503。关闭仅删除本次并发成员，崩溃租约 15 分钟过期，供应商调用须在租约内结束。预载不提额，`quota_active.preload_paused` 保守阻断两种详解，`paused` 阻断全部；两次认领均复核版本、预算、暂停及设备归属、客户端、learning、有效期、撤权。
 
 `Settlement.finish` 只接服务端 Outcome，按预留版本计算输入/输出/隐藏单位，usage 为实扣积分。NOT_SENT 全退，USED（含校验不合格）及主动 CANCELLED 仅收核实量；平台错误只记全站。仅首次输出前明确 CAPABILITY_REJECTED 转 FALLBACK，`claimFallback` 保留原积分，另占当日同上界全站预算。未知费用记满并告警，UNVERIFIED 可由后续核实回调追加差额；1 小时内三次取消或未知中断暂停账号 1 小时。Recovery 每秒扫描，按预留时刻起 900 秒到期，未认领释放，已派发不重派；到期后只对账全站，不追扣。已决且所有尝试均已对账的请求幂等记录自 settled_at 起保留 48 小时后清理；未决或费用未核实的记录继续保留。
 
@@ -34,7 +34,7 @@ V6 按 UTC 全站已用加预留分级，达到 80% WARN、90% PRELOAD（两类�
 
 **本机逐次核对（V9）**：仅 `/console` 在运营者身份和五分钟解锁均通过后查询全站近 48 小时最新 30 条 `quota_attempt`。UTC 时间、任务、客户端和请求/尝试 UUID 前八位用于关联；按 ordinal 区分首派和降级。缓存、重复查询、认领前拒绝不新增尝试；降级拒绝在首派标记授权或策略阻断。只落枚举原因和已核实的三项 token 数，不采集供应商 ID、原始错误、正文或凭据。补账只补用量，不覆盖原始原因；历史无明细不反推 token。`reconciled_at` 为空时 `charged` 可能是上界占用，绝不能当作已核实估算；核实后仍按原策略估算，非实付。沿用未核实保护和结算满 48 小时后符合清理条件的请求级联删除，明细不进入归档。
 
-本机正式服务由 `OfficialService` 选择，必须显式设置 `official.enabled=true`、`official.model=deepseek-flash`、`official.pricing=peak-2-8`、私有 `official.api-key` 以及上述 `quota.digest-key` 和 `quota.limits`。启动不建策略、不试调。受保护控制台调用 `initialize(siteMicros,accountPoints,chatPoints,operator)`，需 Redis 可达；三个 UTC 日上限为正，追问不超过账号。事务锁定活动表，首次建策略 20261229、暂停并审计；已有活动策略或同版本冲突返回 false，不覆盖、不重置。生产管理员另行 POST `/admin/pause` 选 OPEN 或 ALL。本机 `/console` 独立启停；仅单一 local profile 允许 `changeBudget` 以活动版本为前提，逐次插入 20261229000001 至 20261229999999 的不可变快照、保留费率与开关，切换并审计，不改历史桶或已用/预留。网关仅在固定价格、输出上限及转换比例全匹配时把已审核版本钉入预留 Bounds，切换竞态仍由 Ledger 拒绝，旧派发按旧价结算。派发前核对不可变费率与上限，仍走原 Gateway 和双重预算门。
+本机 `OfficialService.save` 在有草稿后即可设置三个 UTC 日上限及六窗，不依赖 Redis 或派发凭据。事务锁定活动表，首次建策略 20261229、暂停并审计；后续按期望版本插入 20261229000001 至 20261229999999 的不可变快照，不改范围或已用/预留。全站用量含预留，80% 告警、90% 停详解、100% 停派；降额复用 V7 告警。启用要求暂停态、版本及代次一致、最新草稿已验证且可解密、固定价格、账本和 Redis 就绪及至少一次基础预留空间。全开另查本人同模型试用审计。只派发 `quota_active.model_version` 指向的 `model_verified` 版本，轮换不改指针；预留同时核对开启代次，避免切换期间旧模型越权。网关仅在固定价格、输出上限及转换比例全匹配时把已审核版本钉入预留 Bounds，切换竞态仍由 Ledger 拒绝，旧派发按旧价结算。派发前核对不可变费率与上限，仍走原 Gateway 和双重预算门。
 
 `Provider.prepare` 不外发。正式出口仅 `https://api.deepseek.com/chat/completions`，禁代理与重定向；测试才注入回环端口。单条模板 user 消息、thinking.type=disabled，非追问指定 json_object。[峰时价格](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)按每百万输入未命中 2 元、输出 8 元，所有输入按未命中估算，1000 微元/积分。保守预留取流式与缓冲完整 JSON 的较大 UTF-8 字节数（含转义）再加 1024 个供应商封装单位，输入上限 131072，输出含思考最多 8192，单次至多 327680 微元，越界 413；静默 45 秒。**估算不是实际账单或分词保证**，变价须停服重审。按[官方协议](https://api-docs.deepseek.com/api/create-chat-completion/)仅交付字符串 content，忽略 reasoning_content，须 finish_reason=stop；可选 reasoning_tokens 已含于 completion_tokens，不重复收费；未知用量仍按上界占全站预算。
 

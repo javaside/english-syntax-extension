@@ -14,8 +14,8 @@ const amount = z.string().regex(/^\d+\.\d{6}$/)
 const overviewSchema = z.object({
   scope:z.enum(['PAUSED','TRIAL','TRIAL_UNAVAILABLE','OPEN']),
   checks:z.object({database:z.literal('AVAILABLE'),redis:z.enum(['AVAILABLE','UNAVAILABLE']),
-    model:setting.or(z.literal('DRAFT')),ledger:setting,limits:setting,policy:setting.or(z.literal('INCOMPATIBLE')),trial:z.literal('NOT_RUN')}),
-  nextAction:z.enum(['CHECK_REDIS','SET_MODEL','CHECK_LEDGER','SET_POLICY','RUN_TEST']),
+    model:setting.or(z.literal('DRAFT')),ledger:setting,limits:setting,policy:setting.or(z.literal('INCOMPATIBLE')),trial:z.enum(['NOT_RUN','VERIFIED'])}),
+  nextAction:z.enum(['CHECK_REDIS','SET_MODEL','CHECK_LEDGER','SET_POLICY','RUN_TEST','SET_SCOPE']),
   budget:z.object({unit:z.literal('CNY'),used:amount,reserved:amount,limit:amount.nullable()})
 })
 const catalogSchema = z.strictObject({
@@ -41,6 +41,28 @@ export async function save(current:Catalog,csrf:string,apiKey:string) {
   if (status!==200 || data?.version!==version+1) throw Error()
   return catalogSchema.parse(data)
 }
+const quotaSchema=z.strictObject({
+  scope:overviewSchema.shape.scope,version:z.string().regex(/^\d+$/),epoch:z.string().regex(/^\d+$/),model:z.int().nonnegative(),
+  site:amount.nullable(),points:z.string().regex(/^\d*$/),chat:z.string().regex(/^\d*$/),
+  limits:z.string().regex(/^\d+(,\d+){5}$/).nullable(),used:amount,reserved:amount,
+  pressure:z.enum(['OPEN','WARN','PRELOAD','ALL']),minimum:amount,minimumPoints:z.int().positive(),
+  compatible:z.boolean(),verified:z.boolean(),tried:z.boolean(),digest:z.boolean(),redis:z.boolean()
+})
+export type Policy=z.infer<typeof quotaSchema>
+export async function policy() {
+  const {status,data}=await request('quota')
+  if(status===401 || status===403) return
+  if(status!==200) throw Error()
+  return quotaSchema.parse(data)
+}
+export async function change(path:'scope'|'quota',csrf:string,fields:Record<string,string>) {
+  const {status,data}=await request(path,csrf,new URLSearchParams(fields))
+  if(status===401 || status===403) return 'expired'
+  if(status===409) return 'conflict'
+  if(status===400) return 'invalid'
+  if(status!==200 || data.saved!==true) throw Error()
+  return 'saved'
+}
 export type Overview = z.infer<typeof overviewSchema>
 export type Action = 'verify' | 'lock' | 'logout'
 export class DatabaseUnavailable extends Error {}
@@ -49,7 +71,7 @@ async function request(path: string, csrf?: string, body?:URLSearchParams) {
   const headers: Record<string,string> = {Accept:'application/json'}
   if (csrf) headers['X-CSRF-TOKEN'] = csrf
   const response = await fetch('/api/admin/v1/'+path, {
-    method:body?'POST':'GET', credentials:'same-origin', mode:'same-origin', redirect:'error',
+    method:body?(path==='quota'?'PUT':'POST'):'GET', credentials:'same-origin', mode:'same-origin', redirect:'error',
     cache:'no-store', signal:AbortSignal.timeout(12000), headers, body
   })
   if (!response.headers.get('content-type')?.includes('application/json')) throw Error()

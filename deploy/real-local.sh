@@ -13,8 +13,15 @@ with socket.socket() as s:
     try: s.bind(("127.0.0.1", 18765))
     except OSError: sys.exit("127.0.0.1:18765 已占用或不可用（可能是 demo）。未停止或更改任何服务，请在端口空闲后重试。")'
     ;;
+  bootstrap-unused)
+    [[ -t 0 && -t 1 && -t 2 && -d .real-local && -f .real-local/db && -f .real-local/cache.conf ]] || exit 2
+    python3 -I -c '
+import socket
+with socket.socket() as s: s.bind(("127.0.0.1",18765))'
+    python3 -I deploy/local-master.py preflight </dev/null
+    ;;
   configure|infra|stop|code) ;;
-  *) echo 'bash deploy/real-local.sh configure | code | infra | up | stop' >&2; exit 2 ;;
+  *) echo 'bash deploy/real-local.sh configure | code | infra | up | stop | bootstrap-unused' >&2; exit 2 ;;
 esac
 
 private=.real-local
@@ -76,6 +83,19 @@ if [[ $1 == stop ]]; then dc stop; exit 0; fi
 if [[ $1 == up ]]; then "${clean[@]}" ./gradlew --offline -p syntax-api bootJar; fi
 # Capture first: a failed Docker query must never look like an empty installation.
 volumes=$("${docker_local[@]}" volume ls --format '{{.Name}}' --filter name=syntaxreallocal)
+if [[ $1 == bootstrap-unused ]]; then
+  [[ $'\n'$volumes$'\n' == *$'\nsyntaxreallocal_postgres\n'* ]] || exit 2
+  container=$(dc ps -q db)
+  [[ $container =~ ^[a-f0-9]{64}$ ]] || exit 2
+  [[ $("${docker_local[@]}" inspect --format '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Name}}{{end}}{{end}}' "$container") == syntaxreallocal_postgres ]] || exit 2
+  read -r -p '仅限已备份、从未发放过主密钥或账本密钥的旧库。已核对 IDEA、环境、配置和备份，无丢失或轮换风险，且已停应用？输入 NEVER-ISSUED：' answer
+  [[ $answer == NEVER-ISSUED ]] || exit 2
+  # Pass the proof only after successful COMMIT. No Docker or SQL error can mean empty.
+  proof=$("${docker_local[@]}" exec -i "$container" psql -XqAtw -v ON_ERROR_STOP=1 -U syntax_real -d syntax_real < deploy/bootstrap-unused.sql)
+  python3 -I deploy/local-master.py bootstrap <<< "$proof"
+  echo '首次发放完成，请分开安全备份密钥与数据库。'
+  exit 0
+fi
 python3 -I deploy/local-master.py <<< "$volumes"
 if [[ ! -f $private/db ]]; then openssl rand -hex 32 > "$private/db"; fi
 if [[ ! -f $private/cache.conf ]]; then
@@ -106,8 +126,9 @@ if client or secret:
     if not all(re.fullmatch(r"[a-zA-Z0-9._-]+", v) for v in (client, secret)):
         sys.exit("请同时配置有效的 Client ID 和 secret。")
 env = {k:os.environ[k] for k in ("PATH", "HOME", "JAVA_HOME") if k in os.environ}
-if 'MODELS_MASTER_KEY' in os.environ:
-    env['MODELS_MASTER_KEY'] = os.environ['MODELS_MASTER_KEY']
+for name in ("MODELS_MASTER_KEY", "QUOTA_DIGEST_KEY", "LOCAL_CONSOLE_GITHUB_ID"):
+    if name in os.environ:
+        env[name] = os.environ[name]
 if client:
     env.update(LOGIN_GITHUB_ID=client, LOGIN_GITHUB_SECRET=secret)
 env.update(SPRING_CONFIG_ADDITIONAL_LOCATION="optional:file:.real-local/github.properties",

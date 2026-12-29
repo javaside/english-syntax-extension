@@ -60,7 +60,7 @@ class LocalLoginTest {
     HttpResponse<String> admin(String endpoint,String body,String... headers) throws Exception {
         var b=HttpRequest.newBuilder(base.resolve(ADMIN+endpoint));
         if(headers.length>0) b.headers(headers);
-        if(body!=null) b.header("Content-Type","application/x-www-form-urlencoded").POST(HttpRequest.BodyPublishers.ofString(body));
+        if(body!=null) b.header("Content-Type","application/x-www-form-urlencoded").method(endpoint.equals("quota")?"PUT":"POST",HttpRequest.BodyPublishers.ofString(body));
         return browser.send(b.build(),HttpResponse.BodyHandlers.ofString());
     }
     String stage(int status,String stage) throws Exception {
@@ -72,6 +72,9 @@ class LocalLoginTest {
         assertFalse(s.has("github") || s.has("account"));
         if(status!=200) {
             assertEquals(status,admin("overview",null).statusCode());
+            assertEquals(status,admin("quota",null).statusCode());
+            for(String endpoint:List.of("quota","scope"))
+                assertEquals(status,admin(endpoint,"scope=PAUSED","Origin",base.toString(),"X-CSRF-TOKEN",s.get("csrfToken").asString()).statusCode());
             assertEquals(status,admin("models",null).statusCode());
             assertEquals(status,admin("models",DRAFT,"Origin",base.toString(),"X-CSRF-TOKEN",s.get("csrfToken").asString()).statusCode());
         }
@@ -113,7 +116,26 @@ class LocalLoginTest {
             assertFalse(list.body().matches("(?s).*(only|cipher|nonce|apiKey|operator).*"));
             assertEquals(2,sql.queryForObject("select count(distinct nonce) from drafts.model_draft where position('only'::bytea in ciphertext)=0",Integer.class));
             assertEquals(0,sql.queryForObject("select count(*) from drafts.quota_attempt",Integer.class));
+            String budget="version=0&site=1.000001&points=900&chat=400&limits=60,120,120,4,8,8";
+            for(String bad:List.of(budget+"&points=1",budget.replace("400","901"),budget.replace("1.000001","0.0000001"),budget.replace("60,","0,")))
+                assertEquals(400,admin("quota",bad,headers).statusCode());
+            try(var pool=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+                var a=pool.submit(()->admin("quota",budget,headers).statusCode());
+                var b=pool.submit(()->admin("quota",budget,headers).statusCode());
+                assertEquals(Set.of(200,409),Set.of(a.get(),b.get()));
+            }
+            var quota=json.readTree(admin("quota",null).body());
+            assertEquals("PAUSED",quota.get("scope").asString());
+            assertEquals("1.000001",quota.get("site").asString());
+            String trial="scope=TRIAL&confirm=TRIAL&version=20261229&epoch=0&model=2";
+            assertEquals(409,admin("scope",trial,headers).statusCode());
+            assertEquals(400,admin("scope",trial.replace("scope=TRIAL","scope=OPEN"),headers).statusCode());
+            sql.execute("insert into drafts.quota_bucket values ((now() at time zone 'UTC')::date,'SITE','00000000-0000-0000-0000-000000000000',600000,10000)");
+            assertEquals(200,admin("quota",budget.replace("version=0","version=20261229").replace("1.000001","0.5").replace("60,","1,"),headers).statusCode());
+            assertEquals("ALL",json.readTree(admin("quota",null).body()).get("pressure").asString());
+            assertEquals(200,admin("scope","scope=PAUSED",headers).statusCode());
             try(var restarted=boot(true,"42",0,null,settings)) {
+                assertTrue(restarted.getBean(dev.codetui.syntax.quota.Admission.class).configured());
                 var vault=restarted.getBean(dev.codetui.syntax.ai.ModelDrafts.class);
                 assertTrue(vault.readable(1,20261229));
                 assertTrue(vault.readable(2,20261229));
@@ -252,7 +274,7 @@ class LocalLoginTest {
         assertEquals(302,ok.statusCode());
         var panel=request("/console",null).body();
         assertFalse(panel.contains(code) || panel.contains("dummy-secret"));
-        assertTrue(panel.contains("name=\"site\"") && panel.contains("/sample"));
+        assertTrue(!panel.contains("name=\"site\"") && panel.contains("/manage/quota"));
         token=csrf(panel);
         assertTrue(request("/admin/usage",null).statusCode()>=400);
         var foreign=HttpRequest.newBuilder(base.resolve("/console")).header("Origin","http://127.0.0.1:1")
@@ -268,25 +290,26 @@ class LocalLoginTest {
                     +"\r\nCookie: syntax-real-local="+cookie+"\r\nConnection: close\r\n\r\n").getBytes(UTF_8));
             assertTrue(new String(socket.getInputStream().readAllBytes(),UTF_8).startsWith("HTTP/1.1 403"));
         }
-        assertEquals(400,request("/console",token+setup.replace("400","901")).statusCode());
-        assertEquals(302,request("/console",token+setup).statusCode());
-        assertTrue(request("/console",null).body().contains("已创建"));
-        assertEquals(409,request("/console",token+setup).statusCode());
+        for(String action:List.of("budget","trial","open")) assertEquals(403,request("/console",token+setup.replace("budget",action)).statusCode());
         var sql=app.getBean(org.springframework.jdbc.core.JdbcTemplate.class);
+        String[] headers={"Origin",base.toString(),"X-CSRF-TOKEN",stage(200,"READY")};
+        assertEquals(200,admin("models",DRAFT,headers).statusCode());
+        String budget="version=0&site=1.25&points=900&chat=400&limits=4,4,4,1,1,1";
+        assertEquals(200,admin("quota",budget,headers).statusCode());
         assertTrue(sql.queryForObject("select paused from quota_active",Boolean.class));
         assertEquals(1250000,sql.queryForObject("select site_limit from quota_policy",Long.class));
-        var form=request("/console",null).body();
-        String scope="&version=20261229&epoch="+field(form,"epoch");
-        assertTrue(form.contains("仅本人试用"));
-        assertEquals(400,request("/console",token+scope+"&action=trial").statusCode());
-        assertEquals(302,request("/console",token+scope+"&action=trial&confirm=yes").statusCode());
-        assertEquals(409,request("/console",token+scope+"&action=open&confirm=yes").statusCode());
+        String trial="scope=TRIAL&confirm=TRIAL&version=20261229&epoch=0&model=1";
+        assertEquals(409,admin("scope",trial,headers).statusCode());
+        sql.update("insert into model_verified(model_version,price_version) values(1,20261229)");
+        assertEquals(409,admin("scope",trial.replace("TRIAL","OPEN"),headers).statusCode());
+        assertEquals(200,admin("scope",trial,headers).statusCode());
+        assertEquals(409,admin("scope",trial.replace("TRIAL","OPEN"),headers).statusCode());
         assertTrue(request("/account",null).body().contains("服务可用"));
         var summary=json.readTree(admin("overview",null).body());
         assertEquals("TRIAL",summary.get("scope").asString());
         assertEquals("1.250000",summary.at("/budget/limit").asString());
         assertEquals("CNY",summary.at("/budget/unit").asString());
-        assertEquals("RUN_TEST",summary.get("nextAction").asString());
+        assertEquals("SET_SCOPE",summary.get("nextAction").asString());
         var operatorBrowser=browser;
         try {
             fresh(); subject=43; request(begin(),null);
@@ -315,7 +338,7 @@ class LocalLoginTest {
             assertEquals(200,admin("verify","code="+code,"Origin",base.toString(),"X-CSRF-TOKEN",csrf).statusCode());
             assertEquals("TRIAL_UNAVAILABLE",json.readTree(admin("overview",null).body()).get("scope").asString());
         } finally { base=saved; subject=42; browser=operatorBrowser; }
-        assertEquals(302,request("/console",token+setup.replace("version=0","version=20261229")).statusCode());
+        assertEquals(200,admin("quota",budget.replace("version=0","version=20261229"),headers).statusCode());
         assertEquals(owner.accountId(),sql.queryForObject("select trial_account from quota_active",UUID.class));
         assertEquals(owner.accountId(),sql.queryForObject("select target from admin_audit where action='TRIAL'",UUID.class));
         denied(()->ledger.reserve(other,UUID.randomUUID(),job));
@@ -367,21 +390,24 @@ class LocalLoginTest {
         settlement.finish(ledger.claim(oldRetry),new Settlement.Outcome(Settlement.Kind.CAPABILITY_REJECTED,
                 new Settlement.Usage(1,0,0),false));
         assertEquals(302,request("/console",token+"&action=pause").statusCode());
-        var paused=request("/console",null).body();
-        String open=token+"&action=open&version="+field(paused,"version")+"&confirm=yes&epoch=";
-        assertEquals(409,request("/console",open+field(form,"epoch")).statusCode());
-        assertEquals(302,request("/console",open+field(paused,"epoch")).statusCode());
+        var paused=json.readTree(admin("quota",null).body());
+        String version=paused.get("version").asString();
+        String open="scope=OPEN&confirm=OPEN&model=1&version="+version+"&epoch=";
+        assertEquals(409,admin("scope",open+"0",headers).statusCode());
+        assertEquals(200,admin("scope",open+paused.get("epoch").asString(),headers).statusCode());
         denied(()->ledger.claimFallback(oldRetry));
         assertTrue(request("/account",null).body().contains("服务可用"));
         denied(()->ledger.claim(stale));
         assertTrue(request("/console",null).body().contains("暂停新请求"));
-        assertEquals(302,request("/console",token+setup.replace("900","800").replace("version=0","version="+field(paused,"version"))).statusCode());
+        assertEquals(200,admin("quota",budget.replace("900","800").replace("version=0","version="+version),headers).statusCode());
         assertEquals(3,sql.queryForObject("select count(*) from quota_policy",Integer.class));
         assertEquals(302,request("/console",token+"&action=pause").statusCode());
         account=request("/account",null).body();
         assertTrue(account.contains("已暂停") && account.contains("800"));
         assertEquals(7,sql.queryForObject("select count(*) from admin_audit where operator='github:42'",Integer.class));
         assertEquals(0,sql.queryForObject("select count(*) from quota_attempt a join quota_request r on r.id=a.request_id where r.account_id=?",Integer.class,other.accountId()));
+        assertEquals(200,admin(ROTATE,DRAFT.replace("=0&","=1&"),headers).statusCode());
+        assertFalse(json.readTree(admin("quota",null).body()).get("verified").asBoolean());
         now=now.plusSeconds(301);
         assertFalse(request("/console",null).body().contains(oldRetry.toString().substring(0,8)));
         assertEquals(403,request("/console",token+setup).statusCode());
@@ -426,11 +452,7 @@ class LocalLoginTest {
             props.put("local-console.directory",privateDir.toString());
             props.put("local-console.github-id",allowed);
             props.put("quota.digest-key",Base64.getEncoder().encodeToString(new byte[32]));
-            props.put("quota.limits","4,4,4,1,1,1");
-            props.put("official.enabled","true");
-            props.put("official.api-key","dummy-secret");
-            props.put("official.model","deepseek-flash");
-            props.put("official.pricing","peak-2-8");
+            props.put("models.master-key",overrides.containsKey("spring.flyway.default-schema")?"":"ab".repeat(32));
             if (configured) {
                 props.put("login.github.authorize", fake + "/authorize");
                 props.put("login.github.token", fake + "/token");
@@ -495,6 +517,28 @@ class LocalLoginTest {
         db.close(); redis.close();
     }
     @BeforeEach void fresh() { browser = HttpClient.newBuilder().cookieHandler(new CookieManager()).build(); }
+
+    @Test void bootstrapProof() throws Exception {
+        try(var pg=new PostgreSQLContainer("postgres:17-alpine").withDatabaseName("syntax_real").withUsername("syntax_real")) {
+            pg.start();
+            org.flywaydb.core.Flyway.configure().dataSource(pg.getJdbcUrl(),pg.getUsername(),pg.getPassword()).load().migrate();
+            pg.copyFileToContainer(org.testcontainers.utility.MountableFile.forClasspathResource("bootstrap-unused.sql"),"/tmp/proof.sql");
+            String[] cmd={"psql","-XqAtw","-v","ON_ERROR_STOP=1","-U","syntax_real","-d","syntax_real","-f","/tmp/proof.sql"};
+            var occupied=pg.execInContainer("psql","-XqAtw","-v","ON_ERROR_STOP=1","-U","syntax_real","-d","syntax_real",
+                    "-c","insert into model_draft(version,model,price_version,master_id,nonce,ciphertext,operator) values(1,'deepseek-flash',20261229,repeat('a',32)::bytea,repeat('b',12)::bytea,'sealed','fixture')",
+                    "-f","/tmp/proof.sql");
+            assertEquals(0,occupied.getExitCode(),occupied.getStderr());
+            assertEquals("",occupied.getStdout());
+            // Recreate only this disposable database's schema for the successful first-run case.
+            var flyway=org.flywaydb.core.Flyway.configure().cleanDisabled(false).dataSource(pg.getJdbcUrl(),pg.getUsername(),pg.getPassword()).load();
+            flyway.clean();
+            flyway.migrate();
+            var first=pg.execInContainer(cmd);
+            assertEquals(0,first.getExitCode(),first.getStderr());
+            assertEquals("EMPTY",first.getStdout().strip());
+            assertEquals("",pg.execInContainer(cmd).getStdout());
+        }
+    }
 
     @Test void disabled() throws Exception {
         URI saved = base;

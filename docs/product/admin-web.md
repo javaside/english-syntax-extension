@@ -2,11 +2,11 @@
 
 [路线图](../../ROADMAP.md) · [Chrome 验收与历史基线](m0.md) · [已有工程架构](../architecture/README.md)
 
-**状态：W01–W02 已通过本机隔离验收，`/manage` 和 `/api/admin/v1` 仅在本机 local 环境可用。后续功能待开发。** 本文替代旧计划中“模型密钥由终端配置、日额度由属性文件初始化、管理员借插件代替网页试解析、后台延至 M3”的安排。保留原有 Java 网关、认证、缓存、账本和成本保护。若与旧施工文档冲突，产品范围按本文与 ROADMAP，安全规则从严。
+**状态：W01–W03 已通过本机隔离验收，`/manage` 和 `/api/admin/v1` 仅在本机 local 环境可用。后续功能待开发。** 本文替代旧计划中“模型密钥由终端配置、日额度由属性文件初始化、管理员借插件代替网页试解析、后台延至 M3”的安排。保留原有 Java 网关、认证、缓存、账本和成本保护。若与旧施工文档冲突，产品范围按本文与 ROADMAP，安全规则从严。
 
 ## 为什么先做 W01
 
-除独立的 `syntax-portal/` 外，仍保留 `syntax-api/src/main/resources/templates/{admin,console}.html` 两套表单。`LocalConsole` 已能调整积分与预算、限制本人试用、查看最近派发；`AdminController` 提供部分管理操作。`OfficialService` 在启动时按属性创建供应商。继续增加属性、后台模板或插件开关都无法让管理员在网页中完成首次开通。
+除独立的 `syntax-portal/` 外，仍保留 `syntax-api/src/main/resources/templates/{admin,console}.html` 两套表单。W03 后 `LocalConsole` 仅保留验证、锁定、暂停和最近派发；`AdminController` 在 local 不能切策略或解除暂停。`OfficialService` 不再从启动属性创建供应商。继续增加属性、后台模板或插件开关都无法让管理员在网页中完成首次开通。
 
 先交一条最小的真实路径：**管理员打开 Web → 登录并二次验证 → 看到“尚未设置模型”或实际缺项 → 下一步明确指向模型管理**。第一步必须接真实 Java 权限和状态；如果只有静态菜单、前端假数据或 curl 演示，W01 不通过。W01 本身不是整个 MVP。
 
@@ -80,4 +80,4 @@
 
 ## 交接纪律
 
-下一次从 W03 开始。W02 隔离证据：`LocalLoginTest.modelDrafts` 覆盖并发冲突、重启后固定版本读取和错主密钥，`portalBrowser` 用测试凭据在 Chromium 新增、轮换并刷新。见[主密钥与命令](../architecture/build-test-release.md#w01-同源管理端联调)。未外发；旧派发路径不读取草稿。首个阻塞是尚无独立预算与启停页，W04 仍须有绑定密钥和价格版本的真实试解析证据才能切换。每次提交更新任务 ID、证据和首个阻塞，保持 `ROADMAP.md`、本文件、`m0.md` 一致。历史 `docs/superpowers` 文档用于追溯，不作现行产品承诺。交付前检查：是否还要求运营者改属性文件、是否还有无效按钮、是否把自动化当作付费实测、是否在前端返回了不必要的敏感字段。任何一项为是，返回对应任务处理。
+下一次从 W04 开始。W03 隔离证据：`LocalLoginTest` 覆盖权限、并发、越限、旧表单拒绝和试用隔离；`FirstLearningTest` 用回环假上游验证限流热切换；`portalBrowser` 在 Chromium 保存草稿和预算并验证暂停。见[升级与命令](../architecture/build-test-release.md#w01-同源管理端联调)。首个阻塞：没有受限试解析和真实成功证据，不能启用。测试库模拟证据不算付费验证。每次提交更新任务 ID、证据和首个阻塞，保持 `ROADMAP.md`、本文件、`m0.md` 一致。历史 `docs/superpowers` 文档用于追溯，不作现行产品承诺。交付前检查：是否还要求运营者改属性文件、是否还有无效按钮、是否把自动化当作付费实测、是否在前端返回了不必要的敏感字段。任何一项为是，返回对应任务处理。

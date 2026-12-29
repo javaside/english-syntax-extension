@@ -3,6 +3,8 @@ import { onMounted, onUnmounted, ref } from 'vue'
 import * as api from './api'
 import Dashboard from './Dashboard.vue'
 import Models from './Models.vue'
+import Quota from './Quota.vue'
+const quotaPage = location.pathname==='/manage/quota'
 const modelPage = location.pathname==='/manage/models'
 const catalog = ref<api.Catalog>()
 
@@ -41,7 +43,7 @@ async function refresh(action?:api.Action, background=false) {
     }
     let next = await api.session()
     if (id!==generation) return
-    if (next.stage==='READY' && !background) {
+    if (next.stage==='READY' && !background && !quotaPage) {
       state.value = next
       const data = modelPage ? await api.models() : await api.overview()
       if (id!==generation) return
@@ -102,7 +104,7 @@ onUnmounted(() => {
       <button v-if="state && state.stage!=='SIGN_IN_REQUIRED'" :disabled="busy" @click="refresh('logout')">退出</button>
     </div>
   </div></header>
-  <main :class="{gate:!snapshot && !(catalog && state?.stage==='READY' && !failure)}" aria-live="polite">
+  <main :class="{gate:!snapshot && !((quotaPage || catalog) && state?.stage==='READY' && !failure)}" aria-live="polite">
     <p v-if="notice" role="alert">{{ notice }}</p>
     <p v-if="busy">正在核对管理状态…</p>
     <template v-else-if="failure"><h1>连接异常</h1><p>{{ failure }}</p><button class="primary" @click="refresh()">重新连接</button></template>
@@ -127,6 +129,7 @@ onUnmounted(() => {
       </form>
       <small>验证后可查看 5 分钟。离开时请锁定后台。</small>
     </template>
+    <Quota v-else-if="quotaPage && state?.stage==='READY'" :csrf="state.csrfToken" @expired="refresh()" />
     <Models v-else-if="catalog && state?.stage==='READY'" :initial="catalog" :csrf="state.csrfToken" @expired="refresh()" />
     <Dashboard v-else-if="snapshot" :data="snapshot" />
   </main>

@@ -38,6 +38,7 @@ async function submit() {
 
 <template>
   <a href="/manage">返回概览</a>
+  <a v-if="data.version" href="/manage/quota">　积分与预算</a>
   <h1>模型管理</h1>
   <p>这里只保存草稿，不会调用模型、产生费用或切换当前服务。</p>
   <div class="columns">

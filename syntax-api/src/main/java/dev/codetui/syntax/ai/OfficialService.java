@@ -1,5 +1,6 @@
 package dev.codetui.syntax.ai;
 
+import dev.codetui.syntax.identity.IdentityService;
 import dev.codetui.syntax.quota.*;
 import dev.codetui.syntax.security.DeviceSessionService.Principal;
 import org.springframework.core.env.Environment;
@@ -11,24 +12,21 @@ import org.springframework.web.server.ResponseStatusException;
 import java.util.*;
 import static org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE;
 
-/** No startup writes or probes. Only the authenticated operator may initialize the immutable policy. */
 @Service
-public final class OfficialService implements AutoCloseable {
+public final class OfficialService {
     static final String MODEL="deepseek-flash";
     static final long VERSION=20261229, INPUT=2_000_000, OUTPUT=8_000_000, POINT=1000;
     static final int MAX_OUTPUT=8192, MAX_INPUT=131072;
+    private static final long LOCAL_BASE=VERSION*1_000_000L;
     private final JdbcTemplate db;
     private final TransactionTemplate tx;
     private final Admission admission;
     private final Ledger ledger;
-    private final Provider provider;
-    private final CompatibleProvider owned;
-    private final boolean fixture;
-    private final List<String> missing;
-    private final int minimumInput;
-    private final boolean local;
-    private final String localOperator;
-    private static final long LOCAL_BASE=VERSION*1_000_000L;
+    private final ModelDrafts drafts;
+    private final Provider injected;
+    private final boolean fixture,local;
+    private final String operator;
+    private final int minimumInput=CompatibleProvider.minimumInput(Job.Task.CORE,new TemplateCatalog().coreFloor());
 
     static TaskRules rules() {
         var limits=new EnumMap<Job.Task,TaskRules.Limit>(Job.Task.class);
@@ -38,40 +36,21 @@ public final class OfficialService implements AutoCloseable {
     }
 
     OfficialService(Environment env,JdbcTemplate db,PlatformTransactionManager manager,Admission admission,
-                    Ledger ledger,Optional<Provider> injected) {
+                    Ledger ledger,Optional<Provider> injected,ModelDrafts drafts) {
         this.db=db;
-        localOperator=dev.codetui.syntax.identity.IdentityService.localGithub(env);
+        this.drafts=drafts;
+        operator=IdentityService.localGithub(env);
         local=Arrays.equals(env.getActiveProfiles(),new String[]{"local"});
         tx=new TransactionTemplate(manager);
         this.admission=admission;
         this.ledger=ledger;
-        fixture=injected.isPresent() && !(injected.get() instanceof CompatibleProvider p && p.isFlash());
-        var absent=new ArrayList<String>();
-        if(!"true".equals(env.getProperty("official.enabled"))) absent.add("official.enabled");
-        if(!MODEL.equals(env.getProperty("official.model"))) absent.add("official.model");
-        if(!"peak-2-8".equals(env.getProperty("official.pricing"))) absent.add("official.pricing");
-        if(!ledger.digestReady()) absent.add("quota.digest-key");
-        if(!admission.configured()) absent.add("quota.limits");
-        String key=env.getProperty("official.api-key","");
-        if(!key.matches("[A-Za-z0-9._-]{1,512}"))
-            absent.add("official.api-key");
-        missing=List.copyOf(absent);
-        owned=injected.isEmpty() && missing.isEmpty()?CompatibleProvider.flash(key):null;
-        provider=injected.orElse(owned);
-        if(provider!=null && !fixture) {
-            String empty=new TemplateCatalog().coreFloor();
-            minimumInput=empty.getBytes(java.nio.charset.StandardCharsets.UTF_8).length
-                    +provider.prepare(Job.Task.CORE,empty).bounds().envelopeBytes();
-        } else minimumInput=0;
+        this.injected=injected.orElse(null);
+        fixture=this.injected!=null && !(this.injected instanceof CompatibleProvider p && p.isFlash());
     }
-    @Override public void close() { if(owned!=null) owned.close(); }
-    public List<String> missingSettings() { return missing; }
-
-    // Version alone is not enough: an existing installation may use the same number for other prices.
-    public boolean initialized() {
-        return reviewedVersion()!=0;
-    }
-
+    public boolean digestReady() { return ledger.digestReady(); }
+    public long floorMicros() { return (minimumInput*INPUT+MAX_OUTPUT*OUTPUT)/1_000_000; }
+    public long floorPoints() { return Math.ceilDiv(floorMicros(),POINT); }
+    public boolean initialized() { return reviewedVersion()!=0; }
     private long reviewedVersion() {
         long v=db.queryForObject("""
                 select coalesce(max(version),0) from quota_active join quota_policy using(version)
@@ -80,82 +59,98 @@ public final class OfficialService implements AutoCloseable {
                 """,Long.class,INPUT,OUTPUT,OUTPUT,MAX_OUTPUT,POINT);
         return v==VERSION || local && v>LOCAL_BASE && v<LOCAL_BASE+1_000_000 ? v : 0;
     }
-
-    public enum Access { ALL, TRIAL, OPEN }
-
-    public boolean switchAccess(Access action,long expected,long epoch,UUID account,String github) {
-        boolean stop=action==Access.ALL, trial=action==Access.TRIAL;
-        if(!local || fixture || !github.equals(localOperator) || github.isEmpty()) return false;
-        if(!stop && (!missing.isEmpty() || !admission.reachable())) return false;
+    private boolean authorized(UUID account,String github) {
+        return local && !operator.isEmpty() && operator.equals(github) && IdentityService.lockGithub(db,account,github);
+    }
+    public boolean save(long expected,long site,long points,long chat,String limits,UUID account,String github) {
+        if(site<=0 || points<=0 || chat<=0 || chat>points || !Admission.valid(limits)) throw new IllegalArgumentException();
         return tx.execute(s->{
+            db.execute("lock table quota_active in share row exclusive mode");
+            if(!authorized(account,github) || drafts.metadata().version()==0) return false;
+            return publish(expected,site,points,chat,limits,"github:"+github);
+        });
+    }
+    private boolean publish(long expected,long site,long points,long chat,String limits,String actor) {
+        if(expected==0 ? db.queryForObject("select exists(select from quota_active)",Boolean.class) : reviewedVersion()!=expected) return false;
+        long next=expected==0 ? VERSION : expected==VERSION ? LOCAL_BASE+1 : expected+1;
+        if(next>=LOCAL_BASE+1_000_000) return false;
+        if(db.update("""
+                insert into quota_policy(version,site_limit,account_limit,chat_limit,input_rate,output_rate,
+                    hidden_rate,output_max,hidden_max,micros_per_point) values (?,?,?,?,?,?,?,?,0,?) on conflict do nothing
+                """,next,site,points,chat,INPUT,OUTPUT,OUTPUT,MAX_OUTPUT,POINT)!=1) return false;
+        db.update("insert into quota_limits values (?,?)",next,limits);
+        if(expected==0) db.update("insert into quota_active(version,paused) values (?,true)",next);
+        else db.update("update quota_active set version=?",next);
+        db.update("insert into admin_audit(operator,action,previous_version,version) values (?,'POLICY',?,?)",actor,expected,next);
+        return true;
+    }
+    public boolean tried(UUID account,int model) {
+        return db.queryForObject("select exists(select from admin_audit where action='TRIAL' and target=? and operator=? and model_version=?)",
+                Boolean.class,account,"github:"+operator,model);
+    }
+    public boolean verified(int model) {
+        return model>0 && db.queryForObject("select exists(select from model_verified where model_version=? and price_version=?)",
+                Boolean.class,model,VERSION) && drafts.readable(model,VERSION);
+    }
+    public enum Access { PAUSED, TRIAL, OPEN }
+    public boolean switchAccess(Access action,long expected,long epoch,int model,UUID account,String github) {
+        boolean stop=action==Access.PAUSED, trial=action==Access.TRIAL;
+        if(!stop && (!digestReady() || !admission.reachable())) return false;
+        return tx.execute(s->{
+            db.execute("lock table quota_active in share row exclusive mode");
             var rows=db.queryForList("select version,paused,scope_epoch from quota_active for update");
-            if(rows.isEmpty() || !initialized()) return false;
+            if(!authorized(account,github)) return false;
+            if(rows.isEmpty()) return stop;
             var row=rows.getFirst();
             long version=(long)row.get("version");
-            if(!stop && (!(boolean)row.get("paused") || version!=expected || (long)row.get("scope_epoch")!=epoch)) return false;
-            if(!dev.codetui.syntax.identity.IdentityService.lockGithub(db,account,github)) return false;
             if(stop) db.update("update quota_active set paused=true,preload_paused=true");
-            else db.update("update quota_active set paused=false,preload_paused=false,trial_account=?,trial_github=?",
-                    trial?account:null,trial?github:null);
-            db.update("insert into admin_audit(operator,action,target,version) values (?,?,?,?)",
-                    "github:"+github,action.name(),account,version);
+            else {
+                db.execute("lock table model_draft in share mode");
+                if(!(boolean)row.get("paused") || version!=expected || (long)row.get("scope_epoch")!=epoch || !initialized()
+                        || drafts.metadata().version()!=model || !verified(model) || !admission.configured()) return false;
+                if(!trial && !tried(account,model)) return false;
+                if(db.update("""
+                        update quota_active a set paused=false,preload_paused=false,trial_account=?,trial_github=?,model_version=?
+                        from quota_policy p where p.version=a.version and p.account_limit>=? and p.site_limit>?
+                        and p.site_limit> ? + coalesce((select used::numeric+reserved from quota_bucket where kind='SITE'
+                            and day=(clock_timestamp() at time zone 'UTC')::date and owner='00000000-0000-0000-0000-000000000000'),0)
+                        """,trial?account:null,trial?github:null,model,floorPoints(),floorMicros(),floorMicros())!=1) return false;
+            }
+            db.update("insert into admin_audit(operator,action,target,version,model_version) values (?,?,?,?,?)",
+                    "github:"+github,stop?"ALL":action.name(),account,version,stop?null:model);
             return true;
         });
     }
-
-    public boolean changeBudget(long expected,long site,long points,long chat,String operator) {
-        if(!local || fixture || !missing.isEmpty() || !admission.reachable()) throw unavailable();
-        if(expected<=0 || site<=0 || points<=0 || chat<=0 || chat>points || operator==null || operator.isBlank())
-            throw new IllegalArgumentException();
-        return tx.execute(s->{
-            db.execute("lock table quota_active in share row exclusive mode");
-            long next=expected==VERSION ? LOCAL_BASE+1 : expected+1;
-            if(reviewedVersion()!=expected || next>=LOCAL_BASE+1_000_000) return false;
-            if(db.update("""
-                    insert into quota_policy select ?,?,?,?,input_rate,output_rate,hidden_rate,output_max,hidden_max,micros_per_point
-                    from quota_policy where version=? on conflict do nothing
-                    """,next,site,points,chat,expected)!=1) return false;
-            db.update("update quota_active set version=?",next);
-            db.update("insert into admin_audit(operator,action,previous_version,version) values (?,'POLICY',?,?)",operator,expected,next);
-            return true;
-        });
-    }
-
-    public boolean initialize(long siteMicros,long accountPoints,long chatPoints,String operator) {
-        if(siteMicros<=0 || accountPoints<=0 || chatPoints<=0 || chatPoints>accountPoints
-                || operator==null || operator.isBlank()) throw new IllegalArgumentException();
-        if(fixture || !missing.isEmpty() || !admission.reachable()) throw unavailable();
-        return tx.execute(s->{
-            db.execute("lock table quota_active in share row exclusive mode");
-            if(db.queryForObject("select exists(select from quota_active)",Boolean.class)) return false;
-            if(db.update("""
-                    insert into quota_policy(version,site_limit,account_limit,chat_limit,input_rate,output_rate,
-                        hidden_rate,output_max,hidden_max,micros_per_point) values (?,?,?,?,?,?,?,?,0,?) on conflict do nothing
-                    """,VERSION,siteMicros,accountPoints,chatPoints,INPUT,OUTPUT,OUTPUT,MAX_OUTPUT,POINT)!=1) return false;
-            db.update("insert into quota_active(version,paused) values (?,true)",VERSION);
-            db.update("insert into admin_audit(operator,action,previous_version,version) values (?,'POLICY',0,?)",operator,VERSION);
-            return true;
-        });
-    }
-
-    private static ResponseStatusException unavailable() { return new ResponseStatusException(SERVICE_UNAVAILABLE,"AI_PAUSED"); }
-    Provider upstream() {
-        if(fixture) return provider;
+    private record Active(long version,long epoch,int model) {}
+    private Active active() {
+        if(!local || !digestReady()) return null;
         long version=reviewedVersion();
-        if(!missing.isEmpty() || version==0) throw unavailable();
-        if(version==VERSION) return provider;
-        // Pin the reviewed snapshot; an intervening switch still fails Ledger.reserve/claim.
-        return (task,prompt)->{
-            var plan=provider.prepare(task,prompt);
+        if(version==0) return null;
+        return db.query("""
+                select scope_epoch,model_version from quota_active join quota_limits using(version)
+                join model_verified using(model_version) where version=? and price_version=?
+                """,rs->rs.next()?new Active(version,rs.getLong(1),rs.getInt(2)):null,version,VERSION);
+    }
+    record Upstream(Provider provider,CompatibleProvider owned) implements AutoCloseable {
+        public void close() { if(owned!=null) owned.close(); }
+    }
+    Upstream upstream() {
+        if(fixture) return new Upstream(injected,null);
+        var a=active();
+        if(a==null || !drafts.readable(a.model,VERSION)) throw new ResponseStatusException(SERVICE_UNAVAILABLE,"AI_PAUSED");
+        var owned=injected==null ? drafts.pinned(a.model,VERSION) : null;
+        Provider source=owned==null ? injected : owned;
+        return new Upstream((task,prompt)->{
+            var plan=source.prepare(task,prompt);
             var b=plan.bounds();
-            if(b.version()!=VERSION) throw unavailable();
-            return new Provider.Plan(new Ledger.Bounds(version,b.envelopeBytes(),b.output(),b.hidden(),b.maxMicros()),plan.attempt());
-        };
+            if(b.version()!=VERSION) throw new ResponseStatusException(SERVICE_UNAVAILABLE,"AI_PAUSED");
+            return new Provider.Plan(new Ledger.Bounds(a.version,b.envelopeBytes(),b.output(),b.hidden(),b.maxMicros(),a.epoch),plan.attempt());
+        },owned);
     }
     public Ledger.Quota quota(Principal actor) { return summary(actor.accountId()).quota(); }
     public Ledger.Summary summary(UUID account) {
-        long version=fixture ? 0 : reviewedVersion();
-        boolean configured=(fixture || missing.isEmpty() && version!=0) && admission.configured() && ledger.digestReady();
-        return ledger.summary(account,configured,configured && admission.reachable(),version,minimumInput);
+        var a=fixture ? null : active();
+        boolean configured=(fixture || a!=null && drafts.readable(a.model,VERSION)) && admission.configured() && digestReady();
+        return ledger.summary(account,configured,configured && admission.reachable(),a==null?0:a.version,fixture?0:minimumInput);
     }
 }

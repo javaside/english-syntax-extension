@@ -71,4 +71,27 @@ with tempfile.TemporaryDirectory(dir='.') as root:
     master.unlink()
     master.symlink_to(script.resolve())
     assert generate()!=0 and master.is_symlink()
+    master.unlink()
+    digest=private/'ledger-digest'
+    assert digest.stat().st_mode & 0o777==0o600
+    old=digest.read_bytes()
+    assert generate()==0 and not master.exists() and digest.read_bytes()==old
+    def bootstrap(proof,**extra):
+        r=subprocess.run(['python3','-I',helper,'bootstrap'],cwd=root,input=proof,capture_output=True,
+                         env={'PATH':os.environ['PATH'],**extra})
+        assert not r.stdout and old not in r.stderr
+        return r.returncode
+    assert bootstrap(b'EMPTY\n')!=0 # previously issued
+    for path in private.iterdir(): path.unlink()
+    for bad in (b'',b'DATA\n',b'EMPTY\nEMPTY\n'):
+        assert bootstrap(bad)!=0 and not master.exists()
+    assert bootstrap(b'EMPTY\n',MODELS_MASTER_KEY='')!=0
+    assert bootstrap(b'EMPTY\n',QUOTA_DIGEST_KEY='x')!=0
+    config=private/'idea.properties'
+    config.write_text('quota.digest-key=fixture\n')
+    assert bootstrap(b'EMPTY\n')!=0 and not master.exists() and config.read_text()=='quota.digest-key=fixture\n'
+    config.unlink()
+    assert bootstrap(b'EMPTY\n')==0 and master.exists() and digest.exists()
+    master.unlink()
+    assert bootstrap(b'EMPTY\n')!=0 and not master.exists()
 print('Sandbox configuration, permissions and terminal code passed')

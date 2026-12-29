@@ -35,6 +35,8 @@ processResources {
     from('../shared-fixtures/contracts.json') { into 'shared-prompts/v1' }
 }
 
+processTestResources { from('../deploy/bootstrap-unused.sql') }
+
 test {
     useJUnitPlatform()
     if (project.hasProperty('isolatedTests')) {

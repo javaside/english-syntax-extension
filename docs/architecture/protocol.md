@@ -1,12 +1,14 @@
 # 协议与数据模型参考
 
-## W01–W02 本机管理（仅单一 local profile）
+## W01–W03 本机管理（仅单一 local profile）
+
+W03 `/manage/quota`：READY 后 GET `/api/admin/v1/quota` 返回 version、epoch、points、chat（字符串）、site/used/reserved/minimum（元，六位小数）、minimumPoints、limits（六窗逗号串）、model（草稿版本）、scope、pressure、compatible、verified、tried、digest、redis。初始 version=0，site/limits=null。PUT `/quota` 精确单值字段 version、points、chat（正整数最多 16 位）、site（正数，最多 9+6 位）、limits（六个 1–9 位正整数）。POST `/scope` 暂停仅 scope=PAUSED；启用传 scope=TRIAL 或 OPEN、同值 confirm、version、epoch、model。两者均同源表单、X-CSRF-TOKEN；200 {saved:true} 后重新 GET，400 INVALID_POLICY，409 POLICY_CONFLICT 刷新核对，不重放。
 
 `identity/ManagementApi` 独立浏览器过滤链 `/api/admin/v1`，不接受 Authorization、转发头、查询串或跨源 Origin。Host 必须精确为 127.0.0.1:本地端口，POST 必带同源 Origin、Spring 会话 CSRF（X-CSRF-TOKEN 或表单 _csrf），表单编码。`LocalManagement` 与 `/console` 共用回环门、当前 GitHub 用户/绑定/账号有效性复核、120 秒单次口令、绑定 Session ID 的 300 秒授权及 UTC 当日账本查询。生产 `/admin`、插件 OAuth 不走此链。
 
 - W02 READY：GET `/models` 和 POST `/models`（version=0）、`/models/deepseek-flash/rotate`（version=当前正整数）成功均返回 200 `{provider,model,version,updatedAt,writable,priceVersion,inputRate,outputRate,maxInput,maxOutput}`，未保存时 0/null。费率为人民币元/百万，输入上限字节，输出 Token。写仅接受 X-CSRF-TOKEN 头及四个单值表单字段 provider=deepseek、model=deepseek-flash、version、apiKey；非法 400 INVALID_MODEL，旧版本 409 VERSION_CONFLICT，缺失或错配主密钥 503 MASTER_UNAVAILABLE。概览无旧配置而有草稿时 checks.model=DRAFT，仍不视为配置就绪。严禁请求体采集。
 - GET `/session` → `{stage,nextAction,csrfToken}`：401 SIGN_IN_REQUIRED（LOGIN 或 CONFIGURE_LOGIN）、403 FORBIDDEN（LOGOUT）或 VERIFY_REQUIRED（VERIFY）、200 READY（OVERVIEW）。POST `/login` 顶层表单跳 GitHub，回跳目标随服务端 pending 保存，成功固定回 `/manage`。登录表单 CSRF 校验失败时，仅通过回环和 Origin 检查的顶层文档导航返回 303 到固定 `/manage/#login-expired`，重新读取会话，等待手动登录，不重放 POST；其他 CSRF 拒绝仍为 403 JSON。POST `/verify` 提交 code，成功轮换 session 与 CSRF；POST `/lock` 回到待验证，POST `/logout` 销毁网页登录。每次变更后重取 session。
-- GET `/overview` 非 READY 仅返回阶段和对应状态码；成功返回 scope（PAUSED/TRIAL/TRIAL_UNAVAILABLE/OPEN，暂停优先；试用账号和 GitHub ID 均匹配当前管理员才是 TRIAL，否则原试用范围不可用，不转移授权）、checks（database/redis/model/policy/ledger/limits/trial）、nextAction、budget（unit=CNY，used/reserved/limit 为六位小数字符串，未设上限 null）。旧模型配置仅表明配置状态，绝非凭据验证；trial 永为 NOT_RUN，零模型探测。数据库读失败 503 DATABASE_UNAVAILABLE，无金额；Redis 不通为 200 + UNAVAILABLE。
+- GET `/overview` 非 READY 仅返回阶段和对应状态码；成功返回 scope（PAUSED/TRIAL/TRIAL_UNAVAILABLE/OPEN，暂停优先；试用账号和 GitHub ID 均匹配当前管理员才是 TRIAL，否则原试用范围不可用，不转移授权）、checks（database/redis/model/policy/ledger/limits/trial）、nextAction、budget（unit=CNY，used/reserved/limit 为六位小数字符串，未设上限 null）。trial 仅当最新草稿有匹配价格的验证记录且可解密时为 VERIFIED，否则 NOT_RUN，零模型探测。数据库读失败 503 DATABASE_UNAVAILABLE，无金额；Redis 不通为 200 + UNAVAILABLE。
 
 Chrome `OfficialStatus.state` 的 `refreshUnknown` 区别于 `offline`（检查网络后重试）和 `expired`（明确失效）。弹窗和设置提示本机缓存仍可用、联网后重新授权；弹窗查看缓存仅发送 `cacheOnly: true`。
 
@@ -14,7 +16,7 @@ Chrome `OfficialStatus.state` 的 `refreshUnknown` 区别于 `offline`（检查�
 
 ## 官网与本机控制台
 
-公开 GET `/`、`/sample` 和 `/site.css`；浏览器登录后 `/account` 仅按当前账号读取用量，无设备权限。独立 `/console` 只在单一 local 下接受 127.0.0.1 两端、Host 精确匹配监听端口、无转发头、无认证头或查询串、真实 GitHub 登录 subject 等于 `local-console.github-id` 且仍归当前活跃账号的会话。GET 未解锁只显示验证表单。POST 同源 Origin、CSRF、表单 action=verify，终端 96 位口令只存时间和摘要，120 秒，先原子移走再校验，失败亦消费。成功轮换会话 ID 与 CSRF，授权仅绑定新会话 ID 五分钟；换号、退出、lock 或超时失效。budget（site 元、points、chat、version）、trial 或 open（version、epoch）需 confirm=yes。只从暂停态开启，过期表单拒绝；trial 只绑定当前已验证账号，open 才清除限制。pause 可在 Redis 掉线时执行。试用范围外账号只见 PAUSED，不显示管理入口或配置；仅单一 local 尚无有效白名单时，GitHub 登录者在账号页可见首次终端配置说明，不能网页自授。启停和版本审计仅取服务器核验的操作人。生产 `/admin` 链不接受此授权。
+公开 GET `/`、`/sample` 和 `/site.css`；浏览器登录后 `/account` 仅按当前账号读取用量，无设备权限。独立 `/console` 只在单一 local 下接受 127.0.0.1 两端、Host 精确匹配监听端口、无转发头、无认证头或查询串、真实 GitHub 登录 subject 等于 `local-console.github-id` 且仍归当前活跃账号的会话。GET 未解锁只显示验证表单。POST 同源 Origin、CSRF、表单 action=verify，终端 96 位口令只存时间和摘要，120 秒，先原子移走再校验，失败亦消费。成功轮换会话 ID 与 CSRF，授权仅绑定新会话 ID 五分钟；换号、退出、lock 或超时失效。旧 budget/trial/open 均拒绝。W03 仅在新 API 从暂停态开启，过期表单拒绝；TRIAL 只绑定当前已验证账号，OPEN 才清除限制。pause 可在 Redis 掉线时执行。试用范围外账号只见 PAUSED，不显示管理入口或配置；仅单一 local 尚无有效白名单时，GitHub 登录者在账号页可见首次终端配置说明，不能网页自授。启停和版本审计仅取服务器核验的操作人。生产 `/admin` 链不接受此授权。
 
 ## 登录账号服务状态
 

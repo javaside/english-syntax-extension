@@ -57,9 +57,11 @@ class ManagementApi {
                     s.getWriter().write("{\"error\":\"REQUEST_DENIED\"}");
                 }))
                 .authorizeHttpRequests(a->a
-                    .requestMatchers(HttpMethod.GET,"/manage","/manage/","/manage/models","/manage/assets/*",API+"session",API+"overview").permitAll()
+                    .requestMatchers(HttpMethod.GET,"/manage","/manage/","/manage/models","/manage/quota","/manage/assets/*",API+"session",API+"overview").permitAll()
                     .requestMatchers(HttpMethod.POST,API+"login",API+"verify",API+"lock",API+"logout").permitAll()
-                    .requestMatchers(HttpMethod.GET,API+"models").permitAll()
+                    .requestMatchers(HttpMethod.GET,API+"models",API+"quota").permitAll()
+                    .requestMatchers(HttpMethod.PUT,API+"quota").permitAll()
+                    .requestMatchers(HttpMethod.POST,API+"scope").permitAll()
                     .requestMatchers(HttpMethod.POST,API+"models",API+"models/deepseek-flash/rotate").permitAll()
                     .anyRequest().denyAll()).build();
     }
@@ -95,7 +97,7 @@ class ManagementApi {
         }
     }
 
-    @GetMapping({"/manage","/manage/","/manage/models","/manage/assets/{asset}"})
+    @GetMapping({"/manage","/manage/","/manage/models","/manage/quota","/manage/assets/{asset}"})
     ResponseEntity<?> portalFile(HttpServletRequest r,@PathVariable(name="asset",required=false) String asset) {
         if(!management.trusted(r)) return denied();
         try {
@@ -176,6 +178,75 @@ class ManagementApi {
         }
     }
 
+    private static void require(boolean ok) { if(!ok) throw new IllegalArgumentException(); }
+    private static long number(HttpServletRequest r,String name) {
+        String text=r.getParameter(name);
+        require(text.matches("0|[1-9][0-9]{0,18}"));
+        return Long.parseLong(text);
+    }
+    private String scope(Map<String,Object> row,Principal principal) {
+        return !Boolean.FALSE.equals(row.get("paused")) ? "PAUSED" : row.get("trial_account")==null ? "OPEN" :
+                management.ownTrial(row,principal) ? "TRIAL" : "TRIAL_UNAVAILABLE";
+    }
+    private record Quota(String version,String epoch,int model,String scope,String points,String chat,String site,
+                         String limits,String used,String reserved,String pressure,String minimum,long minimumPoints,
+                         boolean compatible,boolean verified,boolean tried,boolean digest,boolean redis) {}
+    @GetMapping(API+"quota")
+    @ResponseBody ResponseEntity<?> quota(HttpServletRequest r,Principal principal) {
+        if(!management.trusted(r)) return denied();
+        var session=r.getSession();
+        synchronized(session) {
+            var state=stage(session,principal);
+            if(state!=Stage.READY) return ResponseEntity.status(state.status).body(Map.of("stage",state));
+            var row=management.snapshot();
+            int model=drafts.metadata().version();
+            boolean empty=row.get("site_limit")==null;
+            return ResponseEntity.ok(new Quota(row.get("version").toString(),java.util.Objects.toString(row.get("epoch"),"0"),model,
+                    scope(row,principal),java.util.Objects.toString(row.get("account_limit"),""),java.util.Objects.toString(row.get("chat_limit"),""),
+                    yuan(row.get("site_limit")),(String)row.get("windows"),yuan(row.get("used")),yuan(row.get("reserved")),
+                    empty?"OPEN":(String)row.get("pressure"),yuan(official.floorMicros()),official.floorPoints(),empty || official.initialized(),
+                    official.verified(model),official.tried(java.util.UUID.fromString(principal.getName()),model),official.digestReady(),admission.reachable()));
+        }
+    }
+    @PutMapping(value=API+"quota",consumes=FORM)
+    ResponseEntity<?> budget(HttpServletRequest r,Principal principal) { return change(r,principal,true); }
+    @PostMapping(value=API+"scope",consumes=FORM)
+    ResponseEntity<?> access(HttpServletRequest r,Principal principal) { return change(r,principal,false); }
+    private ResponseEntity<?> change(HttpServletRequest r,Principal principal,boolean budget) {
+        if(!management.trusted(r)) return denied();
+        var session=r.getSession();
+        synchronized(session) {
+            var state=stage(session,principal);
+            if(state!=Stage.READY) return ResponseEntity.status(state.status).body(Map.of("stage",state));
+            var id=java.util.UUID.fromString(principal.getName());
+            var fields=r.getParameterMap();
+            boolean ok;
+            try {
+                require(fields.values().stream().allMatch(v->v.length==1));
+                if(budget) {
+                    require(fields.keySet().equals(java.util.Set.of("version","points","chat","site","limits")));
+                    String site=r.getParameter("site");
+                    require(site.matches("(0|[1-9][0-9]{0,8})([.][0-9]{1,6})?"));
+                    long points=number(r,"points");
+                    require(points<10_000_000_000_000_000L);
+                    ok=official.save(number(r,"version"),new BigDecimal(site).movePointRight(6).longValueExact(),points,
+                            number(r,"chat"),r.getParameter("limits"),id,management.allowed);
+                } else {
+                    require(fields.containsKey("scope"));
+                    var action=OfficialService.Access.valueOf(r.getParameter("scope"));
+                    boolean stop=action==OfficialService.Access.PAUSED;
+                    if(stop) require(fields.size()==1);
+                    else require(fields.keySet().equals(java.util.Set.of("scope","confirm","version","epoch","model"))
+                            && action.name().equals(r.getParameter("confirm")));
+                    ok=official.switchAccess(action,stop?0:number(r,"version"),stop?0:number(r,"epoch"),
+                            stop?0:Math.toIntExact(number(r,"model")),id,management.allowed);
+                }
+            } catch(IllegalArgumentException | ArithmeticException invalid) {
+                return ResponseEntity.badRequest().body(Map.of("error","INVALID_POLICY"));
+            }
+            return ok?ResponseEntity.ok(Map.of("saved",true)):ResponseEntity.status(409).body(Map.of("error","POLICY_CONFLICT"));
+        }
+    }
     private record Budget(String unit,String used,String reserved,String limit) {}
     private static String yuan(Object amount) {
         return amount==null ? null : BigDecimal.valueOf((Long)amount,6).toPlainString();
@@ -188,17 +259,15 @@ class ManagementApi {
             var state=stage(session,principal);
             if(state!=Stage.READY) return ResponseEntity.status(state.status).body(Map.of("stage",state));
             var row=management.snapshot();
-            String scope=!Boolean.FALSE.equals(row.get("paused")) ? "PAUSED" : row.get("trial_account")==null ? "OPEN" :
-                    management.ownTrial(row,principal) ? "TRIAL" : "TRIAL_UNAVAILABLE";
+            String scope=scope(row,principal);
             String policy=row.get("site_limit")==null ? "MISSING" : official.initialized() ? "CONFIGURED" : "INCOMPATIBLE";
-            var missing=official.missingSettings();
-            boolean model=missing.stream().noneMatch(k->k.startsWith("official."));
-            boolean redis=admission.reachable();
-            boolean limits=admission.configured(),digest=!missing.contains("quota.digest-key");
-            String next=!redis ? "CHECK_REDIS" : !model ? "SET_MODEL" : !digest ? "CHECK_LEDGER" :
-                    !limits || !policy.equals("CONFIGURED") ? "SET_POLICY" : "RUN_TEST";
-            var checks=Map.of("database","AVAILABLE","redis",redis?"AVAILABLE":"UNAVAILABLE","trial","NOT_RUN",
-                    "model",model?"CONFIGURED":drafts.metadata().version()>0?"DRAFT":"MISSING","policy",policy,"limits",limits?"CONFIGURED":"MISSING",
+            int model=drafts.metadata().version();
+            boolean verified=official.verified(model),redis=admission.reachable();
+            boolean limits=row.get("windows")!=null,digest=official.digestReady();
+            String next=model==0 ? "SET_MODEL" : !limits || !policy.equals("CONFIGURED") ? "SET_POLICY" :
+                    !redis ? "CHECK_REDIS" : !digest ? "CHECK_LEDGER" : verified ? "SET_SCOPE" : "RUN_TEST";
+            var checks=Map.of("database","AVAILABLE","redis",redis?"AVAILABLE":"UNAVAILABLE","trial",verified?"VERIFIED":"NOT_RUN",
+                    "model",verified?"CONFIGURED":model>0?"DRAFT":"MISSING","policy",policy,"limits",limits?"CONFIGURED":"MISSING",
                     "ledger",digest?"CONFIGURED":"MISSING");
             var budget=new Budget("CNY",yuan(row.get("used")),yuan(row.get("reserved")),yuan(row.get("site_limit")));
             return ResponseEntity.ok(Map.of("scope",scope,"checks",checks,"nextAction",next,"budget",budget));

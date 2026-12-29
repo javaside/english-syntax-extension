@@ -45,7 +45,10 @@ final class CompatibleProvider implements Provider, AutoCloseable {
     }
     public void close() { http.close(); }
 
-    private byte[] body(Job.Task task,String prompt,int max,boolean stream) {
+    static int minimumInput(Job.Task task,String prompt) {
+        return 1024+body(task,prompt,OfficialService.MAX_OUTPUT,true,true).length;
+    }
+    private static byte[] body(Job.Task task,String prompt,int max,boolean stream,boolean flash) {
         var data=JSON.createObjectNode().put("model",flash?OfficialService.MODEL:"local-fixture")
                 .put("max_tokens",max).put("stream",stream);
         if(flash) {
@@ -59,7 +62,7 @@ final class CompatibleProvider implements Provider, AutoCloseable {
 
     public Plan prepare(Job.Task task,String prompt) {
         int max=rules.limits().get(task).outputTokens();
-        byte[] streaming=body(task,prompt,max,true), buffered=body(task,prompt,max,false);
+        byte[] streaming=body(task,prompt,max,true,flash), buffered=body(task,prompt,max,false,flash);
         var bounds=rules.check(task,prompt,inputBound(Math.max(streaming.length,buffered.length)));
         return new Plan(bounds,(fallback,delta)->exchange(fallback?buffered:streaming,max,!fallback,delta));
     }

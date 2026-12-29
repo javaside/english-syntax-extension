@@ -43,16 +43,15 @@ W02：上述浏览器流程还从概览进入 `/manage/models`，新增、替换
 
 **人工启动（仅新环境，与隔离验收二选一）**：GitHub 回调为 `http://127.0.0.1:18765/login/github/callback`。
 
-在可信 Mac/Linux 从根执行 `bash deploy/real-local.sh configure`、`bash deploy/real-local.sh infra`，`./gradlew --offline -p syntax-api bootJar`。由部署者在 Java 进程环境注入 `LOCAL_CONSOLE_GITHUB_ID`（指定 GitHub 数字 ID），从根运行 `java -jar syntax-api/build/libs/syntax-api.jar --spring.profiles.active=local --spring.config.location=classpath:/` 或用共享 Syntax Server 启动项（工作目录 `syntax-api`，同样注入 ID）；不要用清环境的 up 替代。数据库启动失败先核对 19766、infra 生成配置路径、卷和密码是否配套；不要清卷。Redis 19767 不通时概览报告缺项。
+在可信 Mac 从根执行 `bash deploy/real-local.sh configure`、`bash deploy/real-local.sh infra`，`./gradlew --offline -p syntax-api bootJar`。由部署者在 Java 进程环境注入 `LOCAL_CONSOLE_GITHUB_ID`（指定 GitHub 数字 ID），从根运行 `java -jar syntax-api/build/libs/syntax-api.jar --spring.profiles.active=local --spring.config.location=classpath:/` 或用共享 Syntax Server 启动项（工作目录 `syntax-api`，同样注入 ID）；也可在上述环境用 `bash deploy/real-local.sh up`。数据库启动失败先核对 19766、infra 生成配置路径、卷和密码是否配套；不要清卷。Redis 19767 不通时概览报告缺项。
 
 另开终端 `cd syntax-portal && npm ci && npm run build -- --watch`（单次构建去掉 `-- --watch`）。Vite base `/manage/`；浏览 `http://127.0.0.1:18765/manage`，登录后从根执行 `bash deploy/real-local.sh code`。`PortalFiles` 每次只读可信 `syntax-portal/dist/index.html` 和 assets 下带八字符 hash 的 js/css/woff2/png/webp/svg，禁止链接、源码映射和子目录；不要向 dist 放私有内容或开放写权限。不启动 Vite 代理。无构建时入口 404，可直接联调 [JSON](protocol.md)。`LocalLoginTest` 覆盖权限矩阵、真实插件票据拒绝、空库、读故障与路径边界；全量门禁见上方 M0 隔离联调。口令 120 秒内一次有效，错误需重新生成；授权 300 秒不续期。
 
-### 旧控制台开通与轮换（仅个人可信电脑，禁止反代；非 W01 操作步骤）
+### W03 本机升级与首次预算（可信 Mac，禁止反代）
 
-1. 先 configure、up，浏览 `http://127.0.0.1:18765/`，点登录，从 `/account` 抄本人 GitHub 数字 ID。没有模型配置也能登录。停止前台应用后改用 IDEA 启动 `local`（`up` 不转发模型环境变量）。仅在确认 Flash 峰值价格仍为输入 2、输出 8 元/百万时配置。
-2. 参照 `application.properties` 注释，通过 Spring 本机配置或 IDEA 环境变量设置 `local-console.github-id`、整组 `official.*`、`quota.digest-key`（至少 32 字节独立随机值的 Base64）及 `quota.limits=60,120,120,4,8,8`（账号/IP/全站每分钟及同序并发）。摘要键与卷一起安全备份，丢失不要直接新建。密钥不得写入共享启动项、命令行或提交到仓库。
-3. 重启应用，再登录，从账号页进 `/console`。另开终端 `bash deploy/real-local.sh code`，仅在准确的回环站点输入两分钟口令。五分钟内显式填全站日预算（元）、每账号日积分和其中追问上限，首次保存保持暂停。确认费用后选「仅本人试用」，插件登录同一 GitHub 账号；切换范围先暂停，再单独确认向所有授权账号开放。试用不会随运营者变更自动转移。升级前暂停旧服务，旧版已开放的策略不会自动收窄；勿并行运行或回退到不识别试用范围的旧版。用配套 Chrome 本机构建授权，在 `/sample` 解析未缓存段落，再查插件结果、个人与全站用量。配置检查不会探测真实服务。
-4. 轮换先暂停，再停应用、更新 Spring 本机配置或 IDEA 环境变量中的供应商密钥、重启、重新验证。沿用摘要、预算、启停与已用量，未暂停时重启可能立刻产生费用。暂停不撤回在飞请求。HTTP Cookie 不隔离同主机其他端口，勿在不可信机器或浏览器环境使用，操作后锁定并退出网页。
+1. 旧版先暂停、停应用，分别备份数据库及私有配置。不得并行运行或将旧程序接入新库。新安装由 `infra` 在生成主密钥时同时生成独立的 `.real-local/ledger-digest`（32 随机字节，600）和 `keys-issued` 标记。旧的 `quota.digest-key`（Base64）优先，保留原注入与备份，不切换、不重发；`up` 透传 QUOTA_DIGEST_KEY、MODELS_MASTER_KEY、LOCAL_CONSOLE_GITHUB_ID。缺密钥不妨碍登录和暂停。
+2. **仅有原 PG 卷、从未发过两把密钥也从未启用模型**：先核查所有历史运行配置、IDEA、外部秘密管理器与备份。无法排除曾发放、丢失、轮换或恢复过旧快照时必须停止并恢复原件。用原 infra 和新版 local 启动一次完成 Flyway V11，关闭 Java 及其他数据库连接，保持原 PG 运行。仓库根交互执行 `bash deploy/real-local.sh bootstrap-unused`，核对后输入 `NEVER-ISSUED`。不启动或清理任何容器。仅限原本机 Docker Desktop、固定卷、空闲端口；非标准配置、现存密钥或标记拒绝。SQL 锁表检查迁移、空草稿、验证及账本，先消耗数据库一次性许可，再独占写文件。中断后禁止清除标记重试。空库无法证明历史上未发过外置密钥，人工确认必不可少。
+3. 安全备份后重启新版，从 `/account` 核对管理员数字 ID。`/manage/models` 保存草稿 → `/manage/quota` 保存日积分、追问、人民币预算和六窗，首次保持暂停。未完成 W04 不可启用。调整对新请求立即生效；暂停不撤回已派发请求。只在可信机器与浏览器使用，操作后锁定并退出。
 
 `bash -n deploy/real-local.sh && python3 -I deploy/real-local-test.py` 用隔离伪终端检查权限与一次性口令的独立生成和轮换。`./gradlew --offline -p syntax-api test --tests '*LocalLoginTest'` 用随机端口启动正式 Spring、独立 PostgreSQL 和仅测试的回环 GitHub，验证上游 S256、取消/失败/过期、网页跳转及两种客户端的授权确认、换票与 `/api/v1/me`，不访问真实 GitHub。
 

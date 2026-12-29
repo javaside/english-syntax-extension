@@ -97,10 +97,11 @@ class LocalManagement {
 
     Map<String,Object> snapshot() {
         return db.queryForMap("""
-                select coalesce(version,0) as version, paused, preload_paused, scope_epoch as epoch, trial_account, trial_github, site_limit, account_limit, chat_limit,
+                select coalesce(version,0) as version, paused, preload_paused, scope_epoch as epoch, trial_account, trial_github, site_limit, account_limit, chat_limit, windows,
                        coalesce(used,0) as used, coalesce(reserved,0) as reserved,
                        budget_level(coalesce(used,0)::numeric+coalesce(reserved,0),site_limit) as pressure
                 from (select 1) anchor left join quota_active on true left join quota_policy using(version)
+                left join quota_limits using(version)
                 left join quota_bucket on kind='SITE' and owner='00000000-0000-0000-0000-000000000000'
                     and day=(now() at time zone 'UTC')::date
                 """);

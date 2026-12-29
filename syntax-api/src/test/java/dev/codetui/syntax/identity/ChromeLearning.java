@@ -18,6 +18,8 @@ public final class ChromeLearning {
             stack.issue("0123456789abcdef01234567");
             var db = new JdbcTemplate(new org.springframework.jdbc.datasource.DriverManagerDataSource(
                     stack.db.getJdbcUrl(),stack.db.getUsername(),stack.db.getPassword()));
+            stack.app.getBean(dev.codetui.syntax.ai.ModelDrafts.class).save(false,"deepseek","deepseek-flash","0","sk-fixture-only-0123456789","github:42");
+            db.update("insert into model_verified(model_version,price_version) values (1,20261229)");
             for(int subject : List.of(42,43)) {
                 stack.subject = subject;
                 var child = new ProcessBuilder("node",args[0],args[1],String.valueOf(subject))

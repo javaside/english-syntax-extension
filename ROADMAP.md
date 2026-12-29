@@ -1,6 +1,6 @@
 # 英语句法伴读 · 产品路线图
 
-**当前唯一目标：M0 独立 Web 管理后台开通服务，Chrome 完成真实学习。尚未交付。** [W01–W02 已通过本机隔离验收，下一项 W03 积分、预算与启停](docs/product/admin-web.md) · [M0 验收记录](docs/product/m0.md)。M0 不等于 M1 双端验收，更不等于生产上线。以下能力表按 `49c0581` 和当前工作区核对，目标行为不代表已实现。
+**当前唯一目标：M0 独立 Web 管理后台开通服务，Chrome 完成真实学习。尚未交付。** [W01–W03 已通过本机隔离验收，下一项 W04 受限试解析与验证证据](docs/product/admin-web.md) · [M0 验收记录](docs/product/m0.md)。M0 不等于 M1 双端验收，更不等于生产上线。以下能力表按 `49c0581` 和当前工作区核对，目标行为不代表已实现。
 
 [产品路径与验收表](docs/product/first-learning.md) · [本机运行与构建](docs/architecture/build-test-release.md) · [架构地图](docs/architecture/README.md) · [发布记录](CHANGELOG.md)
 
