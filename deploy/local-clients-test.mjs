@@ -61,7 +61,7 @@ try {
     await page.getByText('账号与退出').click();
     await page.locator('#official-logout').click();
     await login.waitFor({timeout:5000});
-    await page.close();
+    await page.goto('about:blank');
     await sw.evaluate(() => {
       const launch = chrome.identity.launchWebAuthFlow;
       chrome.identity.launchWebAuthFlow = args => new Promise(resolve => {
@@ -80,9 +80,16 @@ try {
     const deadline = Date.now() + 5000;
     while (!await sw.evaluate(() => !!globalThis.finish)) assert.ok(Date.now()<deadline);
     await popup.close();
-    const returned = ctx.waitForEvent('page',{timeout:5000});
+    // openOptionsPage may navigate a blank tab instead of creating a page.
+    const optionsURL = `chrome-extension://${actual}/${manifest.options_ui.page}`;
+    assert.ok(!ctx.pages().some(p => p.url() === optionsURL));
     await sw.evaluate(() => globalThis.finish());
-    const options = await returned;
+    const until = Date.now() + 5000;
+    let options;
+    while (!(options = ctx.pages().find(p => p.url() === optionsURL))) {
+      assert.ok(Date.now() < until, 'SW must return to options after popup closes');
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
     await options.getByText(/已登录.*尚未开通/).waitFor({timeout:5000});
     assert.equal(options.url(), `chrome-extension://${actual}/${manifest.options_ui.page}`);
     assert.equal(await options.locator('#official-login').isVisible(),false);
