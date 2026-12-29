@@ -58,7 +58,15 @@ public final class Ledger {
         this.tx = new TransactionTemplate(manager);
         tx.setPropagationBehavior(PROPAGATION_REQUIRES_NEW);
         this.clock = clock.orElseGet(Clock::systemUTC);
-        this.secret = Base64.getDecoder().decode(key);
+        this.secret=decodeDigestKey(key,env);
+    }
+
+    public static byte[] decodeDigestKey(String key,org.springframework.core.env.Environment env) {
+        try { return Base64.getDecoder().decode(key); }
+        catch(IllegalArgumentException invalid) {
+            if(!Arrays.equals(env.getActiveProfiles(),new String[]{"local"})) throw invalid;
+            return new byte[0]; // Fail closed via digestReady(), but keep the local console available.
+        }
     }
 
     private LocalDate today() { return LocalDate.ofInstant(clock.instant(), ZoneOffset.UTC); }

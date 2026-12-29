@@ -49,7 +49,7 @@ class LocalLoginTest {
         try(var first=boot(true,"")) {
             request(begin(),null);
             var page=request("/account",null).body();
-            assertTrue(page.contains("bash deploy/real-local.sh official") && page.contains("不会自动授权"));
+            assertTrue(page.contains("Spring 本机配置或 IDEA 环境变量") && page.contains("不会自动授权"));
             assertTrue(page.contains("<h2>首次配置本机服务</h2>"));
             assertFalse(page.contains("/console"));
             assertEquals(403,request("/console",null).statusCode());

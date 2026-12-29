@@ -28,12 +28,12 @@ bash deploy/real-local.sh stop       # 仅停 syntaxreallocal，保留卷
 
 ### 本机开通与轮换（仅个人可信电脑，禁止反代）
 
-1. 先 configure、up，浏览 `http://127.0.0.1:18765/`，点登录，从 `/account` 抄本人 GitHub 数字 ID。没有模型配置也能登录。停止前台应用后，在仓库根目录另执行 `bash deploy/real-local.sh official`（Python 3.9+，仅交互终端），输入一个数字 ID 和 DeepSeek 凭据；不得录屏、记录终端或用参数传入。仅在确认 Flash 峰值价格仍为输入 2、输出 8 元/百万时配置。
-2. 脚本在 `.real-local/official.properties` 原子写入 600 私有配置，含独立随机 32 字节 Base64 摘要键及 `quota.limits=60,120,120,4,8,8`（账号/IP/全站每分钟及同序并发）。与卷一起安全备份，丢失不要直接新建。`up`、根目录运行 Server 的单一 `local` profile 和共享 Syntax Server 启动项都读取此文件；排除同名环境变量覆盖。
+1. 先 configure、up，浏览 `http://127.0.0.1:18765/`，点登录，从 `/account` 抄本人 GitHub 数字 ID。没有模型配置也能登录。停止前台应用后改用 IDEA 启动 `local`（`up` 不转发模型环境变量）。仅在确认 Flash 峰值价格仍为输入 2、输出 8 元/百万时配置。
+2. 参照 `application.properties` 注释，通过 Spring 本机配置或 IDEA 环境变量设置 `local-console.github-id`、整组 `official.*`、`quota.digest-key`（至少 32 字节独立随机值的 Base64）及 `quota.limits=60,120,120,4,8,8`（账号/IP/全站每分钟及同序并发）。摘要键与卷一起安全备份，丢失不要直接新建。密钥不得写入共享启动项、命令行或提交到仓库。
 3. 重启应用，再登录，从账号页进 `/console`。另开终端 `bash deploy/real-local.sh code`，仅在准确的回环站点输入两分钟口令。五分钟内显式填全站日预算（元）、每账号日积分和其中追问上限，首次保存保持暂停。确认费用后选「仅本人试用」，插件登录同一 GitHub 账号；切换范围先暂停，再单独确认向所有授权账号开放。试用不会随运营者变更自动转移。升级前暂停旧服务，旧版已开放的策略不会自动收窄；勿并行运行或回退到不识别试用范围的旧版。用配套 Chrome 本机构建授权，在 `/sample` 解析未缓存段落，再查插件结果、个人与全站用量。配置检查不会探测真实服务。
-4. 轮换先暂停，再停应用、重跑 official、重启、重新验证。沿用摘要、预算、启停与已用量，未暂停时重启可能立刻产生费用。暂停不撤回在飞请求。HTTP Cookie 不隔离同主机其他端口，勿在不可信机器或浏览器环境使用，操作后锁定并退出网页。
+4. 轮换先暂停，再停应用、更新 Spring 本机配置或 IDEA 环境变量中的供应商密钥、重启、重新验证。沿用摘要、预算、启停与已用量，未暂停时重启可能立刻产生费用。暂停不撤回在飞请求。HTTP Cookie 不隔离同主机其他端口，勿在不可信机器或浏览器环境使用，操作后锁定并退出网页。
 
-`bash -n deploy/real-local.sh && python3 -I deploy/real-local-test.py` 用隔离伪终端和假值检查权限、轮换、输入与一次性口令。`./gradlew --offline -p syntax-api test --tests '*LocalLoginTest'` 用随机端口启动正式 Spring、独立 PostgreSQL 和仅测试的回环 GitHub，验证上游 S256、取消/失败/过期、网页跳转及两种客户端的授权确认、换票与 `/api/v1/me`，不访问真实 GitHub。
+`bash -n deploy/real-local.sh && python3 -I deploy/real-local-test.py` 用隔离伪终端检查权限与一次性口令的独立生成和轮换。`./gradlew --offline -p syntax-api test --tests '*LocalLoginTest'` 用随机端口启动正式 Spring、独立 PostgreSQL 和仅测试的回环 GitHub，验证上游 S256、取消/失败/过期、网页跳转及两种客户端的授权确认、换票与 `/api/v1/me`，不访问真实 GitHub。
 
 ## 官方入口：仅本地演练，不是生产安装脚本
 

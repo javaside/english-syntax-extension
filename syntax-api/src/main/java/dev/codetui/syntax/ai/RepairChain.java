@@ -21,10 +21,11 @@ final class RepairChain {
     private final Clock clock;
     private final byte[] secret;
 
-    RepairChain(JdbcTemplate db, Optional<Clock> clock, @Value("${quota.digest-key:}") String key) {
+    RepairChain(JdbcTemplate db, Optional<Clock> clock, @Value("${quota.digest-key:}") String key,
+                org.springframework.core.env.Environment env) {
         this.db = db;
         this.clock = clock.orElseGet(Clock::systemUTC);
-        secret = Base64.getDecoder().decode(key);
+        secret = dev.codetui.syntax.quota.Ledger.decodeDigestKey(key,env);
     }
 
     private byte[] sign(String purpose, UUID parent, byte[] bytes) {

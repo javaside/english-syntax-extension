@@ -8,7 +8,7 @@
 <p th:if="${version != 0}" th:text="${pressure == 'ALL' ? '已到上限，停止派发' : (pressure == 'PRELOAD' or preload_paused and !paused ? '详解已暂停' : (pressure == 'WARN' ? '已达预算八成' : ''))}"></p>
 <p th:unless="${compatible}" role="alert">策略与固定价格不匹配。请检查是否使用独立本机数据库，不会覆盖现有策略。</p>
 <p th:unless="${redis}" role="alert">Redis 不可达，无法派发。检查本机数据服务和连接配置。</p>
-<p th:unless="${missing.isEmpty()}" role="alert">缺少或无效：<span th:text="${missing}"></span>。请在终端运行 bash deploy/real-local.sh official 并重启。</p>
+<p th:unless="${missing.isEmpty()}" role="alert">缺少或无效：<span th:text="${missing}"></span>。请在 Spring 本机配置或 IDEA 环境变量中补齐后重启。</p>
 <p th:if="${missing.isEmpty() and redis}">配置齐全，Redis 可达。尚不能证明供应商凭据、余额或模型可用。</p>
 <small>北京时间每天 08:00 重置。按每百万输入 2 元、输出 8 元估算，非实际账单。单次最多预留 0.32768 元、328 积分；预算太小可能无法解析。修复、降级和详解可能另计费。变价请先暂停。</small>
 <p>今日已用包含未核实费用的上界占用，不代表实付。估算按原策略计算，未扣缓存折扣，请与供应商账单核对。<a href="#recent">查看最近派发</a></p>

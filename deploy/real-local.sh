@@ -13,8 +13,8 @@ with socket.socket() as s:
     try: s.bind(("127.0.0.1", 18765))
     except OSError: sys.exit("127.0.0.1:18765 已占用或不可用（可能是 demo）。未停止或更改任何服务，请在端口空闲后重试。")'
     ;;
-  configure|infra|stop|official|code) ;;
-  *) echo 'bash deploy/real-local.sh configure | official | code | infra | up | stop' >&2; exit 2 ;;
+  configure|infra|stop|code) ;;
+  *) echo 'bash deploy/real-local.sh configure | code | infra | up | stop' >&2; exit 2 ;;
 esac
 
 private=.real-local
@@ -22,20 +22,17 @@ private=.real-local
 mkdir -p "$private"
 [[ -O $private ]] || exit 2
 chmod 700 "$private"
-if [[ $1 == official || $1 == code ]]; then
+if [[ $1 == code ]]; then
   [[ -t 0 && -t 1 && -t 2 ]] || exit 2
   exec python3 -I -c '
-import base64, fcntl, getpass, hashlib, os, re, secrets, sys, tempfile, time, warnings
+import fcntl, hashlib, os, secrets, sys, tempfile, time
 from pathlib import Path
-warnings.simplefilter("error", getpass.GetPassWarning)
 root=Path(".real-local")
 lock=os.open(root,os.O_RDONLY)
 fcntl.flock(lock,fcntl.LOCK_EX)
-config=root/"official.properties"
 challenge=root/"challenge"
-for path in (config,challenge):
-    if path.is_symlink() or path.exists() and (not path.is_file() or path.stat().st_uid!=os.getuid() or path.stat().st_nlink!=1 or path.stat().st_mode & 0o077):
-        sys.exit("请先检查私有目录内文件的权限和类型。")
+if challenge.is_symlink() or challenge.exists() and (not challenge.is_file() or challenge.stat().st_uid!=os.getuid() or challenge.stat().st_nlink!=1 or challenge.stat().st_mode & 0o077):
+    sys.exit("请先检查私有目录内文件的权限和类型。")
 def save(path,value):
     fd,name=tempfile.mkstemp(dir=root)
     try:
@@ -43,27 +40,11 @@ def save(path,value):
         os.replace(name,path)
     finally:
         if os.path.exists(name): os.unlink(name)
-if sys.argv[1]=="code":
-    if not config.exists(): sys.exit("请先执行 official 并重启应用。")
-    code=secrets.token_hex(12)
-    save(challenge,str(int(time.time()))+":"+hashlib.sha256(code.encode()).hexdigest())
-    with open("/dev/tty","w") as tty: print("两分钟内仅可尝试一次，请勿分享：",code,file=tty)
-    sys.exit(0)
-print("轮换前先暂停服务；重启沿用原预算和启停状态。仅适用于 DeepSeek Flash 峰值输入 2 / 输出 8 元每百万。",flush=True)
-user=getpass.getpass("账号页的 GitHub 数字 ID: ")
-if not re.fullmatch(r"[1-9][0-9]{0,19}",user): sys.exit("请输入有效数字 ID。")
-key=getpass.getpass("DeepSeek API Key: ")
-if not re.fullmatch(r"[A-Za-z0-9._-]{1,512}",key): sys.exit("格式错误，未更改配置。")
-if config.exists():
-    found=re.findall(rb"^quota\.digest-key=([A-Za-z0-9+/]{43}=)$",config.read_bytes(),re.M)
-    if len(found)!=1: sys.exit("无法沿用账本摘要，请从备份恢复。")
-    digest=found[0].decode()
-else: digest=base64.b64encode(secrets.token_bytes(32)).decode()
-save(config,f"local-console.github-id={user}\nquota.digest-key={digest}\nquota.limits=60,120,120,4,8,8\nofficial.enabled=true\nofficial.model=deepseek-flash\nofficial.pricing=peak-2-8\nofficial.api-key={key}\n")
-challenge.unlink(missing_ok=True)
-print("已保存。重启应用，以指定 GitHub 账号登录后进入本机控制台。")' "$1"
+code=secrets.token_hex(12)
+save(challenge,str(int(time.time()))+":"+hashlib.sha256(code.encode()).hexdigest())
+with open("/dev/tty","w") as tty: print("两分钟内仅可尝试一次，请勿分享：",code,file=tty)'
 fi
-for file in github db cache.conf idea.properties github.properties official.properties; do
+for file in github db cache.conf idea.properties github.properties; do
   path=$private/$file
   [[ ! -L $path && ( ! -e $path || ( -f $path && -O $path ) ) ]] || exit 2
   if [[ -e $path ]]; then chmod 600 "$path"; fi
