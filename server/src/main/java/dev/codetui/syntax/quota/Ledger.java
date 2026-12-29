@@ -294,6 +294,8 @@ public final class Ledger {
         if (!clock.instant().isBefore(h.deadline)) failure = paused();
         if (!fallback && (fresh || failure != null)) adjust(id,h.day,"SITE",SITE,-h.micros);
         if (failure != null) {
+            if (fallback) db.update("update quota_attempt set fallback_denied=? where request_id=? and ordinal=1",
+                    "ACCESS_REVOKED".equals(failure.getReason()) ? "ACCESS" : "POLICY",id);
             complete(h,null,"RELEASED",0);
             return new Decision(null,failure);
         }

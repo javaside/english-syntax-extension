@@ -78,6 +78,13 @@ final class CompatibleProvider implements Provider, AutoCloseable {
             try(var input=response.body(); var in=new BufferedReader(new InputStreamReader(new Limited(input),UTF_8.newDecoder()))) {
                 String type=response.headers().firstValue("Content-Type").orElse("").split(";",2)[0].trim();
                 int status=response.statusCode();
+                reader.failure=switch(status) {
+                    case 200 -> Reason.RESPONSE;
+                    case 401,403 -> Reason.AUTH;
+                    case 402 -> Reason.BALANCE;
+                    case 429 -> Reason.RATE_LIMIT;
+                    default -> status>=400 && status<500 ? Reason.REQUEST : Reason.PROVIDER;
+                };
                 if(status==200 && type.equalsIgnoreCase("text/event-stream")) reader.events(in);
                 else if(type.equalsIgnoreCase("application/json") && (status==200 || status==400)) {
                     var text=new StringWriter();
@@ -88,12 +95,14 @@ final class CompatibleProvider implements Provider, AutoCloseable {
                     if(status!=200) throw new IOException();
                     reader.consume(json,false);
                 } else throw new IOException();
-                if(reader.expired() || !reader.emitted || reader.usage==null || flash && !reader.stopped) throw new IOException();
+                if(reader.expired() || !reader.emitted || flash && !reader.stopped) throw new IOException();
+                if(reader.usage==null) return new Outcome(Kind.PLATFORM_ERROR,null,true,Reason.MISSING_USAGE);
                 return new Outcome(Kind.USED,reader.usage,true);
             }
         } catch(InterruptedException | IOException | RuntimeException failure) {
             // Never expose request headers, body, upstream error or parser exceptions.
-            return new Outcome(Kind.PLATFORM_ERROR,reader.usage,reader.emitted);
+            return new Outcome(Kind.PLATFORM_ERROR,reader.usage,reader.emitted,
+                    reader.expired() || failure instanceof HttpTimeoutException ? Reason.TIMEOUT : reader.failure);
         } finally { timer.interrupt(); }
     }
 
@@ -125,6 +134,7 @@ final class CompatibleProvider implements Provider, AutoCloseable {
         final long idle=TimeUnit.MILLISECONDS.toNanos(rules.silenceMillis());
         volatile long deadline=System.nanoTime()+idle;
         Usage usage;
+        Reason failure=Reason.TRANSPORT;
         boolean emitted,finished,stopped;
         Reader(int input,int max,Consumer<String> delta) { this.input=input; this.max=max; this.delta=delta; }
         boolean expired() { return System.nanoTime()-deadline>=0 || Thread.currentThread().isInterrupted(); }
@@ -177,7 +187,12 @@ final class CompatibleProvider implements Provider, AutoCloseable {
                     finished=true;
                     stopped="stop".equals(choice.path("finish_reason").stringValue());
                     // Failed completion: drain a possible usage-only frame, never emit the failed delta.
-                    if(!stopped) return;
+                    if(!stopped) {
+                        var finish=choice.path("finish_reason").stringValue();
+                        if("length".equals(finish)) failure=Reason.LENGTH;
+                        if("content_filter".equals(finish)) failure=Reason.FILTER;
+                        return;
+                    }
                 }
             }
             var message=choice.path(stream?"delta":"message");

@@ -148,13 +148,14 @@ public final class Gateway {
             } catch(InterruptedException closed) { disconnected=true; }
             Usage usage = result==null?null:result.usage();
             boolean emitted = !text.isEmpty() || result!=null && result.emitted();
-            if(timedOut || overflow) return new Outcome(Kind.PLATFORM_ERROR,usage,emitted);
+            if(timedOut || overflow) return new Outcome(Kind.PLATFORM_ERROR,usage,emitted,
+                    timedOut ? Reason.TIMEOUT : Reason.OVERFLOW);
             if(disconnected) return new Outcome(Kind.CANCELLED,usage,emitted);
             if(result==null) return new Outcome(Kind.UNKNOWN,null,emitted);
             if(result.kind()==Kind.CAPABILITY_REJECTED && (fallback || emitted || usage!=null && usage.output()!=0)
                     || result.kind()==Kind.USED && text.isEmpty()
                     || result.kind()==Kind.NOT_SENT && emitted) return new Outcome(Kind.PLATFORM_ERROR,usage,emitted);
-            return new Outcome(result.kind(),usage,emitted);
+            return new Outcome(result.kind(),usage,emitted,result.reason());
         }
 
         void enqueue(String delta) {

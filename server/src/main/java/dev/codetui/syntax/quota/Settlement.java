@@ -17,8 +17,21 @@ public class Settlement {
         }
     }
     /** Only provider-verified units. Null means unknown, never assume zero except NOT_SENT. */
-    public record Outcome(Kind kind, Usage usage, boolean emitted) {
+    public enum Reason { SUCCESS, STREAM_REJECTED, CANCELLED, NOT_SENT, AUTH, BALANCE, RATE_LIMIT,
+        REQUEST, PROVIDER, TIMEOUT, TRANSPORT, RESPONSE, MISSING_USAGE, LENGTH, FILTER, OVERFLOW, UNKNOWN }
+    public record Outcome(Kind kind, Usage usage, boolean emitted, Reason reason) {
+        public Outcome(Kind kind, Usage usage, boolean emitted) {
+            this(kind,usage,emitted,switch(kind) {
+                case USED -> Reason.SUCCESS;
+                case CAPABILITY_REJECTED -> Reason.STREAM_REJECTED;
+                case CANCELLED -> Reason.CANCELLED;
+                case NOT_SENT -> Reason.NOT_SENT;
+                case PLATFORM_ERROR -> Reason.RESPONSE;
+                case UNKNOWN -> Reason.UNKNOWN;
+            });
+        }
         public Outcome {
+            Objects.requireNonNull(reason);
             Objects.requireNonNull(kind);
             if (kind == Kind.NOT_SENT && (emitted || usage != null)) throw new IllegalArgumentException();
         }
@@ -81,6 +94,9 @@ public class Settlement {
                 "select exists(select from quota_attempt where request_id=? and ordinal=2)",Boolean.class,h.id()));
         var policy = db.queryForObject("select * from quota_policy where version=?",Ledger::price,h.version());
         boolean billable = o.kind == Kind.USED || o.kind == Kind.CANCELLED;
+        // A later billing lookup must not replace the original delivery evidence.
+        if (!lookup && !pending && (!awaiting || open))
+            db.update("update quota_attempt set reason=? where id=?",o.reason.name(),id);
         if (awaiting) {
             // Site already settled; only the gateway can establish user liability.
             if (!open) return;
@@ -105,6 +121,9 @@ public class Settlement {
             if (open && expired) ledger.complete(h,id,"RELEASED",0);
             return;
         }
+        if (!uncertain && u != null)
+            db.update("update quota_attempt set input_tokens=?,output_tokens=?,hidden_tokens=? where id=?",
+                    u.input,u.output,u.hidden,id);
         long charge = uncertain ? h.micros() : cost.micros();
         ledger.post(h.id(),id,a.day,"SITE",SITE,pending ? 0 : -h.micros(),pending ? charge-h.micros() : charge);
         if (lookup && !pending && open && !expired && !uncertain) {

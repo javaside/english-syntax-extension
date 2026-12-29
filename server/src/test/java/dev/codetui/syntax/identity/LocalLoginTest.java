@@ -165,6 +165,27 @@ class LocalLoginTest {
         assertEquals(0,ledger.quota(owner).reserved());
         assertEquals(1,sql.queryForObject("select count(*) from quota_attempt",Integer.class));
         sql.update("update identities set account_id=(select id from accounts where public_id=?) where subject='42'",owner.accountId());
+        var trace=ledger.reserve(owner,UUID.randomUUID(),job);
+        var first=ledger.claim(trace);
+        settlement.finish(first,new Settlement.Outcome(Settlement.Kind.CAPABILITY_REJECTED,null,false));
+        settlement.finish(ledger.claimFallback(trace),new Settlement.Outcome(Settlement.Kind.CANCELLED,
+                new Settlement.Usage(31,2,0),true));
+        var history=request("/console",null).body();
+        String shortId=trace.toString().substring(0,8);
+        assertEquals(2,history.split(shortId,-1).length-1);
+        assertTrue(history.contains("流式被拒") && history.contains("降级") && history.contains("取消"));
+        assertTrue(history.contains("CHROME") && history.contains("CORE") && history.contains("31 / 2 / 0"));
+        assertTrue(history.contains("费用未知") && history.contains("估算 0.000078"));
+        assertFalse(history.contains(trace.toString()) || history.contains(first.toString()) || history.contains(owner.accountId().toString()));
+        assertFalse(history.contains(pending.toString().substring(0,8)) || request("/account",null).body().contains(shortId));
+        settlement.verifyUsage(first,new Settlement.Usage(5,0,0));
+        var verified=request("/console",null).body();
+        assertTrue(verified.contains("流式被拒") && verified.contains("5 / 0 / 0") && verified.contains("估算 0.00001"));
+        sql.update("update quota_attempt set reason=null,input_tokens=null,output_tokens=null,hidden_tokens=null where id=?",first);
+        var legacy=request("/console",null).body();
+        assertTrue(legacy.contains("无明细") && legacy.contains("估算 0.00001"));
+        sql.update("update quota_attempt set dispatched_at=now()-interval '49 hours' where request_id=?",trace);
+        assertFalse(request("/console",null).body().contains(shortId));
         var stale=ledger.reserve(owner,UUID.randomUUID(),job);
         var oldRetry=ledger.reserve(owner,UUID.randomUUID(),job);
         settlement.finish(ledger.claim(oldRetry),new Settlement.Outcome(Settlement.Kind.CAPABILITY_REJECTED,
@@ -186,6 +207,7 @@ class LocalLoginTest {
         assertEquals(7,sql.queryForObject("select count(*) from admin_audit where operator='github:42'",Integer.class));
         assertEquals(0,sql.queryForObject("select count(*) from quota_attempt a join quota_request r on r.id=a.request_id where r.account_id=?",Integer.class,other.accountId()));
         now=now.plusSeconds(301);
+        assertFalse(request("/console",null).body().contains(oldRetry.toString().substring(0,8)));
         assertEquals(403,request("/console",token+setup).statusCode());
         assertEquals(403,request("/console",csrf(request("/console",null).body())+"&action=verify&code="+code).statusCode());
     }

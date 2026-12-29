@@ -167,6 +167,7 @@ class AdminTest extends SharedQuotaTest {
         db.update("update quota_request set settled_at=now()-interval '49 hours' where id=?",id);
         retention.purge(Instant.now());
         assertEquals(0,count("quota_request where id='"+id+"'"));
+        assertEquals(0,count("quota_attempt where id='"+attempt+"'"));
         assertTrue(count("usage_archive")>0);
         db.update("insert into admin_audit(operator,action,created_at) values ('old','ALL',now()-interval '91 days')");
         retention.purge(Instant.now());

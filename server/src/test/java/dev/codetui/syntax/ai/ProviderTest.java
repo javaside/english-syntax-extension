@@ -42,6 +42,7 @@ class ProviderTest {
                     x.sendResponseHeaders(401,-1); return;
                 }
                 String data=Objects.requireNonNullElse(scripts.poll(),ok);
+                if(data.equals("balance")) { x.sendResponseHeaders(402,-1); return; }
                 if(data.equals("redirect")) {
                     x.getResponseHeaders().set("Location","/leak"); x.sendResponseHeaders(307,-1); return;
                 }
@@ -112,6 +113,18 @@ class ProviderTest {
                 java.time.LocalDate.now(java.time.ZoneOffset.UTC),stack.account);
         return post("chat",request("chat")).statusCode();
     }
+    @Test void failureEvidenceIsInternalOnly() throws Exception {
+        scripts.add("balance");
+        var req=stack.request("chat",request("chat").toString(),UUID.randomUUID(),false);
+        var body=stack.send(req).body();
+        assertTrue(body.contains("UPSTREAM_ERROR") && !body.contains("BALANCE"));
+        assertEquals(200,stack.send(req).statusCode());
+        assertEquals(1,calls.size());
+        var attempts=stack.db.queryForList("select a.* from quota_attempt a join quota_request r on r.id=a.request_id where account_id=?",stack.account);
+        assertEquals(1,attempts.size());
+        assertEquals("BALANCE",attempts.getFirst().get("reason"));
+        assertNull(attempts.getFirst().get("reconciled_at"));
+    }
     @Test void truncatedAfterVerifiedUsageChargesOnlySite() throws Exception {
         scripts.add("data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}],"+usage+"}\n\n");
         var r=post("chat",request("chat"));
@@ -163,7 +176,21 @@ class ProviderTest {
     }
     @Test void fallbackOnlyOnce() throws Exception {
         scripts.add(reject);
+        scripts.add(ok.replace("\"choices\"","\"id\":\"private-provider-id\",\"choices\""));
         var response=post("detail",request("detail"));
+        var attempts=stack.db.queryForList("""
+                select a.* from quota_attempt a join quota_request r on r.id=a.request_id
+                where account_id=? order by ordinal
+                """,stack.account);
+        assertEquals(2,attempts.size());
+        assertEquals("STREAM_REJECTED",attempts.getFirst().get("reason"));
+        assertNull(attempts.getFirst().get("reconciled_at"));
+        assertNull(attempts.getFirst().get("input_tokens"));
+        assertEquals("SUCCESS",attempts.getLast().get("reason"));
+        assertEquals(4L,attempts.getLast().get("input_tokens"));
+        assertEquals(2L,attempts.getLast().get("output_tokens"));
+        assertEquals(1L,attempts.getLast().get("hidden_tokens"));
+        assertFalse(attempts.toString().contains("private-"));
         assertEquals(2,calls.size());
         assertFalse(JSON.readTree(calls.getLast()).get("stream").asBoolean());
         assertEquals("{}",JSON.readTree(response.body()).get("text").asString());

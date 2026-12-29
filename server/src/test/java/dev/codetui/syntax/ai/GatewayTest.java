@@ -276,6 +276,7 @@ class GatewayTest {
                 assertEquals(revoke?"ACCESS_REVOKED":"QUOTA_PAUSED",error.get("code").asString());
                 assertTrue(error.get("dispatched").asBoolean());
                 assertEquals(1,fake.calls.size());
+                assertEquals(revoke?"ACCESS":"POLICY",db.queryForList("select * from quota_attempt where request_id=(select id from quota_request where idem_key=?)",key).getFirst().get("fallback_denied"));
                 assertTrue(db.queryForObject("select status='RELEASED' and usage=0 from quota_request where idem_key=?",Boolean.class,key));
             }
         } finally {

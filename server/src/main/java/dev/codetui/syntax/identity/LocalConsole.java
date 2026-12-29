@@ -134,8 +134,72 @@ class LocalConsole {
             model.addAttribute("missing",service.missingSettings());
             model.addAttribute("compatible",version==0 || service.initialized());
             model.addAttribute("redis",admission.reachable());
+            model.addAttribute("attempts",recentAttempts());
             return "console";
         }
+    }
+
+    record Dispatch(String time,String source,String number,String result,String units,String cost) {}
+
+    private List<Dispatch> recentAttempts() {
+        return db.query("""
+                select a.dispatched_at,r.task,r.client,left(r.id::text,8) as request_no,
+                       left(a.id::text,8) as attempt_no,a.ordinal,a.reason,a.fallback_denied,
+                       a.outcome,a.input_tokens,a.output_tokens,a.hidden_tokens,a.micros,a.charged,a.reconciled_at
+                from quota_attempt a join quota_request r on r.id=a.request_id
+                where a.dispatched_at>?
+                order by a.dispatched_at desc,a.request_id,a.ordinal desc limit 30
+                """,(r,i)-> {
+            String source=label(dev.codetui.syntax.ai.Job.Client.values(),r.getString("client"))+" · "
+                    +label(dev.codetui.syntax.ai.Job.Task.values(),r.getString("task"));
+            String number=r.getString("request_no")+"… / "+(r.getInt("ordinal")==1?"首派 ":"降级 ")+r.getString("attempt_no")+"…";
+            String result=diagnosis(r.getString("reason"),r.getString("outcome"));
+            result+=switch(r.getString("fallback_denied")) {
+                case "ACCESS" -> "；降级未派发，请重新授权设备";
+                case "POLICY" -> "；降级未派发，请检查预算、暂停状态及试用范围";
+                case null, default -> "";
+            };
+            String units=r.getObject("input_tokens")==null ? "无明细" :
+                    r.getLong("input_tokens")+" / "+r.getLong("output_tokens")+" / "+r.getLong("hidden_tokens");
+            String cost=r.getTimestamp("reconciled_at")==null || r.getObject("charged")==null
+                    ? "费用未知，预留上界 "+yuan(r.getLong("micros")) : "估算 "+yuan(r.getLong("charged"));
+            return new Dispatch(r.getTimestamp("dispatched_at").toInstant().toString(),source,number,result,units,cost);
+        },java.sql.Timestamp.from(clock.instant().minus(Duration.ofHours(48))));
+    }
+
+    private static String label(Enum<?>[] values,String raw) {
+        for(var value:values) if(value.name().equals(raw)) return value.name();
+        return "未知";
+    }
+
+    private static String diagnosis(String reason,String outcome) {
+        if(reason==null) return switch(outcome) {
+            case null -> "派发中，请刷新";
+            case "AWAITING_CALLBACK" -> "等待回调，请刷新";
+            case "USED", "UNVERIFIED_USED" -> "供应商已返回";
+            case "CANCELLED", "UNVERIFIED_CANCELLED" -> "已取消，请检查客户端连接";
+            case "CAPABILITY_REJECTED" -> "流式被拒，请核对降级记录";
+            case "NOT_SENT" -> "未发送，请检查服务状态";
+            default -> "原因未知，请核对供应商记录";
+        };
+        return switch(dev.codetui.syntax.quota.Settlement.Reason.valueOf(reason)) {
+            case SUCCESS -> "供应商已返回";
+            case STREAM_REJECTED -> "流式被拒，请核对降级记录";
+            case CANCELLED -> "已取消，请检查客户端连接";
+            case NOT_SENT -> "未发送，请检查服务状态";
+            case AUTH -> "供应商拒绝授权，请在终端核对密钥和权限";
+            case BALANCE -> "余额不足，请核对供应商账户";
+            case RATE_LIMIT -> "供应商限流，请稍后重试";
+            case REQUEST -> "请求被拒，请核对模型配置和参数";
+            case PROVIDER -> "供应商异常，请检查服务状态";
+            case TIMEOUT -> "超时，请检查网络或缩短输入";
+            case TRANSPORT -> "连接失败，请检查网络";
+            case RESPONSE -> "响应异常或中断，请核对供应商记录";
+            case MISSING_USAGE -> "缺少用量，请核对供应商账单";
+            case LENGTH, OVERFLOW -> "输出超限或编码异常，请缩短输入";
+            case FILTER -> "内容被过滤，请检查输入";
+            case UNKNOWN -> "结果未知，请核对供应商记录";
+        };
     }
 
     private static String field(HttpServletRequest r,String name) {
