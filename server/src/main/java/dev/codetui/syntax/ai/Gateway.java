@@ -24,10 +24,10 @@ public final class Gateway {
     private final Ledger ledger;
     private final RepairChain chain;
     private final Settlement settlement;
-    private final Optional<Provider> provider;
+    private final OfficialService provider;
     private final TemplateCatalog catalog = new TemplateCatalog();
 
-    Gateway(Admission admission,Ledger ledger,RepairChain chain,Settlement settlement,Optional<Provider> provider) {
+    Gateway(Admission admission,Ledger ledger,RepairChain chain,Settlement settlement,OfficialService provider) {
         this.admission = admission;
         this.ledger = ledger;
         this.chain = chain;
@@ -36,7 +36,7 @@ public final class Gateway {
     }
 
     public void execute(Principal actor,UUID key,Job job,Consumer<Event> sink) {
-        var upstream = provider.orElseThrow(()->new ResponseStatusException(SERVICE_UNAVAILABLE,"AI_PAUSED"));
+        var upstream = provider.upstream();
         try(var lease = admission.check(actor,job)) {
             var plan = upstream.prepare(job.task(),catalog.render(job));
             if(plan==null || plan.bounds()==null || plan.attempt()==null)

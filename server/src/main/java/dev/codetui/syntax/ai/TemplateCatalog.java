@@ -54,6 +54,10 @@ public final class TemplateCatalog {
                 "core", compact(p.core()), "feedback", p.feedback()));
     }
 
+    String coreFloor() {
+        return fill(layouts.get(Task.CORE),Map.of("sentences","[]"));
+    }
+
     public String render(Job job) {
         var layout = layouts.get(job.task());
         return switch (job.payload()) {

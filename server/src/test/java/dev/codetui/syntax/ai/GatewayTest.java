@@ -34,16 +34,21 @@ class GatewayTest {
         return JSON.writeValueAsString(Map.of("contract",1,"templateVersion",21,"payload",payload));
     }
     @BeforeAll void start() { start(fake); }
-    void start(Provider fake) {
+    void start(Provider fake) { start(fake,Map.of()); }
+    void start(Provider fake,Map<String,Object> properties) {
         pg.start(); redis.start();
         var spring = new SpringApplication(Server.class);
-        spring.addInitializers(ctx -> ctx.getBeanFactory().registerSingleton("fake",fake));
+        spring.addInitializers(ctx -> {
+            if(fake!=null) ctx.getBeanFactory().registerSingleton("fake",fake);
+            ctx.getEnvironment().getPropertySources().addFirst(new org.springframework.core.env.MapPropertySource("fixture",properties));
+        });
         app = spring.run("--server.port=0","--server.address=127.0.0.1","--spring.datasource.url="+pg.getJdbcUrl(),
                 "--spring.datasource.username="+pg.getUsername(),"--spring.datasource.password="+pg.getPassword(),
                 "--spring.data.redis.host="+redis.getHost(),"--spring.data.redis.port="+redis.getMappedPort(6379),
                 "--quota.limits=500,500,500,20,20,20","--quota.digest-key="+Base64.getEncoder().encodeToString(new byte[32]));
         base = "http://127.0.0.1:"+app.getEnvironment().getRequiredProperty("local.server.port")+"/api/v1/ai/";
         db = app.getBean(JdbcTemplate.class);
+        if(!properties.isEmpty()) return;
         db.update("insert into quota_policy values (1,100000000,10000000,100,1000000,1000000,1000000,5000,10,1)");
         db.update("insert into quota_active(version) values (1)");
     }
@@ -58,7 +63,7 @@ class GatewayTest {
         String access = randomUUID().toString();
         var now = Instant.now();
         app.getBean(DeviceSessionService.class).issue(account,"chrome",new OAuth2AccessToken(
-                OAuth2AccessToken.TokenType.BEARER,access,now,now.plusSeconds(600),Set.of("learning")),
+                OAuth2AccessToken.TokenType.BEARER,access,now,now.plusSeconds(600),Set.of("learning","quota.read")),
                 new OAuth2RefreshToken(randomUUID().toString(),now));
         return access;
     }

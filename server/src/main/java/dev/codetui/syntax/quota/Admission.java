@@ -55,9 +55,18 @@ public final class Admission {
         return check(actor,job,attrs.getRequest().getRemoteAddr());
     }
 
+    public boolean configured() {
+        return limits.size()==6 && limits.stream().allMatch(v -> v.matches("[1-9][0-9]{0,8}"));
+    }
+
+    public boolean reachable() {
+        try {
+            return "PONG".equals(redis.execute((org.springframework.data.redis.core.RedisCallback<String>) c -> c.ping()));
+        } catch (RuntimeException unavailable) { return false; }
+    }
+
     Lease check(Principal actor, Job job, String source) {
-        if (source == null || source.isBlank() || job == null || limits.size()!=6
-                || limits.stream().anyMatch(v -> !v.matches("[1-9][0-9]{0,8}"))) throw paused();
+        if (source == null || source.isBlank() || job == null || !configured()) throw paused();
         var keys = new ArrayList<String>();
         for (String prefix : List.of("{ai}:rate:","{ai}:live:")) {
             keys.add(prefix+"account:"+actor.accountId());

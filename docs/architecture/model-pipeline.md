@@ -24,11 +24,13 @@ V6 按 UTC 全站已用加预留分级，达到 80% WARN、90% PRELOAD（两类�
 
 `Settlement.finish` 只接服务端 Outcome，按预留版本计算输入/输出/隐藏单位，usage 为实扣积分。NOT_SENT 全退，USED（含校验不合格）及主动 CANCELLED 仅收核实量；平台错误只记全站。仅首次输出前明确 CAPABILITY_REJECTED 转 FALLBACK，`claimFallback` 保留原积分，另占当日同上界全站预算。未知费用记满并告警，UNVERIFIED 可由后续核实回调追加差额；1 小时内三次取消或未知中断暂停账号 1 小时。Recovery 每秒扫描，按预留时刻起 900 秒到期，未认领释放，已派发不重派；到期后只对账全站，不追扣。已决且所有尝试均已对账的请求幂等记录自 settled_at 起保留 48 小时后清理；未决或费用未核实的记录继续保留。
 
-## 官方六任务网关（仅本地假上游）
+## 官方六任务网关（默认关闭）
 
-`Provider.prepare` 在认领前只生成计划，不访问网络。`CompatibleProvider` 不注册生产 Bean，不接受 URL；仅测试注入 127.0.0.1 端口，固定 `/v1/chat/completions`、local-fixture、单条模板 user 消息、reasoning_effort=none，禁代理与重定向。`TaskRules` 绑定审核过的策略版本、上下文、隐藏上限、静默毫秒数和每任务输入字节、输出 token、单次微货币上限。假上游约定每个请求体字节至多一个输入单位；流式和缓冲两种序列化体取较大值，含 JSON 转义与消息封装。账本在原模板字节上加封装差值，仍以策略输出/隐藏上限预留；版本或覆盖不足 503，输入、上下文或单次费用越界 413。真实模型未核实封装、隐藏计费及供应商限额，禁止启用。
+本机正式服务由 `OfficialService` 选择，必须显式设置 `official.enabled=true`、`official.model=deepseek-flash`、`official.pricing=peak-2-8`、私有 `official.api-key` 以及上述 `quota.digest-key` 和 `quota.limits`。启动不建策略、不试调。受保护控制台调用 `initialize(siteMicros,accountPoints,chatPoints,operator)`，需 Redis 可达；三个 UTC 日上限为正，追问不超过账号。事务锁定活动表，首次建策略 20261229、暂停并审计；已有活动策略或同版本冲突返回 false，不覆盖、不重置。管理员另行 POST `/admin/pause` 选 OPEN 或 ALL。派发前核对不可变费率与上限，仍走原 Gateway 和双重预算门。
 
-HTTP 上游响应限 2 MiB；仅规范化非空 content 重置静默截止，注释不续期。JSON 取 message，SSE 取 delta 且须 [DONE]。成功须有界整数 usage：prompt_tokens、completion_tokens（含 completion_tokens_details.reasoning_tokens，计价时拆出隐藏部分）。只有输出前 400 JSON 独立 error 明确 unsupported_parameter/stream 时，先结算再 claimFallback，在同一租约内改缓冲一次，仍禁思考；不重放断流或其他错误。
+`Provider.prepare` 不外发。正式出口仅 `https://api.deepseek.com/chat/completions`，禁代理与重定向；测试才注入回环端口。单条模板 user 消息、thinking.type=disabled，非追问指定 json_object。[峰时价格](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)按每百万输入未命中 2 元、输出 8 元，所有输入按未命中估算，1000 微元/积分。保守预留取流式与缓冲完整 JSON 的较大 UTF-8 字节数（含转义）再加 1024 个供应商封装单位，输入上限 131072，输出含思考最多 8192，单次至多 327680 微元，越界 413；静默 45 秒。**估算不是实际账单或分词保证**，变价须停服重审。按[官方协议](https://api-docs.deepseek.com/api/create-chat-completion/)仅交付字符串 content，忽略 reasoning_content，须 finish_reason=stop；可选 reasoning_tokens 已含于 completion_tokens，不重复收费；未知用量仍按上界占全站预算。
+
+HTTP 上游响应限 2 MiB；仅规范化非空 content 重置静默截止，注释不续期。JSON 取 message，SSE 取 delta 且须 [DONE]。成功须有界整数 usage：prompt_tokens、completion_tokens（含 completion_tokens_details.reasoning_tokens，仅旧测试夹具计价时拆出隐藏部分）。只有输出前 400 JSON 独立 error 明确 unsupported_parameter/stream 时，先结算再 claimFallback，在同一租约内改缓冲一次，仍禁思考；不重放断流或其他错误。
 
 从 Redis 准入前起算 840 秒绝对截止，`Lease.guard` 在启动独立传输线程之前绑定中断，分片与探活不延期。按单调时钟每 250ms 探活，缓冲模式持续收片也写 JSON 前导空格。断连中断传输，最多等 250ms 收取用量，按 CANCELLED 结算；绝对截止唤醒读循环，不等上游退出，按平台错误结算并释放租约。仅请求线程结算，迟到分片与结果丢弃，未知失败不重派。响应只转规范化文本，累计最多 131072 UTF-16 单元。确认结算后才开放下一轮，未完成的父请求无输出凭证。
 

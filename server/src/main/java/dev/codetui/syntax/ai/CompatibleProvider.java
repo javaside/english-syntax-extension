@@ -12,26 +12,46 @@ import java.util.function.Consumer;
 import static dev.codetui.syntax.ai.Job.JSON;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
-/** Deliberately not a Spring bean. Only the local fixture has a verified billing contract. */
+/** Only OfficialService selects the HTTPS destination. No URL comes from configuration or a job. */
 final class CompatibleProvider implements Provider, AutoCloseable {
     private final HttpClient http;
     private final URI endpoint;
     private final String key;
     private final TaskRules rules;
 
+    private final boolean flash;
+    private static URI loopback(int port,String path) {
+        if(port<1 || port>65535) throw new IllegalArgumentException();
+        return URI.create("http://127.0.0.1:"+port+path);
+    }
     CompatibleProvider(int port,String key,TaskRules rules) {
-        if(port<1 || port>65535 || key==null || key.isBlank()) throw new IllegalArgumentException();
+        this(loopback(port,"/v1/chat/completions"),key,rules,false);
+    }
+    static CompatibleProvider flash(int port,String key) {
+        return new CompatibleProvider(loopback(port,"/chat/completions"),key,OfficialService.rules(),true);
+    }
+    static CompatibleProvider flash(String key) {
+        return new CompatibleProvider(URI.create("https://api.deepseek.com/chat/completions"),key,OfficialService.rules(),true);
+    }
+    boolean isFlash() { return flash; }
+    private CompatibleProvider(URI endpoint,String key,TaskRules rules,boolean flash) {
+        if(key==null || key.isBlank()) throw new IllegalArgumentException();
         this.rules=Objects.requireNonNull(rules);
         this.key=key;
-        endpoint=URI.create("http://127.0.0.1:"+port+"/v1/chat/completions");
+        this.endpoint=endpoint;
+        this.flash=flash;
         http=HttpClient.newBuilder().proxy(HttpClient.Builder.NO_PROXY).version(HttpClient.Version.HTTP_1_1)
                 .followRedirects(HttpClient.Redirect.NEVER).connectTimeout(Duration.ofMillis(rules.silenceMillis())).build();
     }
     public void close() { http.close(); }
 
-    private byte[] body(String prompt,int max,boolean stream) {
-        var data=JSON.createObjectNode().put("model","local-fixture").put("reasoning_effort","none")
+    private byte[] body(Job.Task task,String prompt,int max,boolean stream) {
+        var data=JSON.createObjectNode().put("model",flash?OfficialService.MODEL:"local-fixture")
                 .put("max_tokens",max).put("stream",stream);
+        if(flash) {
+            data.putObject("thinking").put("type","disabled");
+            if(task!=Job.Task.CHAT) data.putObject("response_format").put("type","json_object");
+        } else data.put("reasoning_effort","none");
         if(stream) data.putObject("stream_options").put("include_usage",true);
         data.putArray("messages").addObject().put("role","user").put("content",prompt);
         return JSON.writeValueAsBytes(data);
@@ -39,15 +59,18 @@ final class CompatibleProvider implements Provider, AutoCloseable {
 
     public Plan prepare(Job.Task task,String prompt) {
         int max=rules.limits().get(task).outputTokens();
-        byte[] streaming=body(prompt,max,true), buffered=body(prompt,max,false);
-        var bounds=rules.check(task,prompt,Math.max(streaming.length,buffered.length));
+        byte[] streaming=body(task,prompt,max,true), buffered=body(task,prompt,max,false);
+        var bounds=rules.check(task,prompt,inputBound(Math.max(streaming.length,buffered.length)));
         return new Plan(bounds,(fallback,delta)->exchange(fallback?buffered:streaming,max,!fallback,delta));
     }
+
+    // Conservative estimate, not a tokenizer guarantee. Include provider-side chat framing.
+    private int inputBound(int bytes) { return flash ? Math.addExact(bytes,1024) : bytes; }
 
     private Outcome exchange(byte[] bytes,int max,boolean stream,Consumer<String> delta) {
         var request=HttpRequest.newBuilder(endpoint).header("Authorization","Bearer "+key)
                 .header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofByteArray(bytes)).build();
-        var reader=new Reader(bytes.length,max,delta);
+        var reader=new Reader(inputBound(bytes.length),max,delta);
         Thread worker=Thread.currentThread();
         Thread timer=Thread.startVirtualThread(()->reader.watch(worker));
         try {
@@ -65,7 +88,7 @@ final class CompatibleProvider implements Provider, AutoCloseable {
                     if(status!=200) throw new IOException();
                     reader.consume(json,false);
                 } else throw new IOException();
-                if(reader.expired() || !reader.emitted || reader.usage==null) throw new IOException();
+                if(reader.expired() || !reader.emitted || reader.usage==null || flash && !reader.stopped) throw new IOException();
                 return new Outcome(Kind.USED,reader.usage,true);
             }
         } catch(InterruptedException | IOException | RuntimeException failure) {
@@ -102,7 +125,7 @@ final class CompatibleProvider implements Provider, AutoCloseable {
         final long idle=TimeUnit.MILLISECONDS.toNanos(rules.silenceMillis());
         volatile long deadline=System.nanoTime()+idle;
         Usage usage;
-        boolean emitted;
+        boolean emitted,stopped;
         Reader(int input,int max,Consumer<String> delta) { this.input=input; this.max=max; this.delta=delta; }
         boolean expired() { return System.nanoTime()-deadline>=0 || Thread.currentThread().isInterrupted(); }
         void watch(Thread worker) {
@@ -131,14 +154,31 @@ final class CompatibleProvider implements Provider, AutoCloseable {
                 var u=json.get("usage");
                 int prompt=count(u.path("prompt_tokens"),input);
                 int completion=count(u.path("completion_tokens"),max);
-                int reasoning=count(u.at("/completion_tokens_details/reasoning_tokens"),Math.min(completion,rules.hidden()));
-                usage=new Usage(prompt,completion-reasoning,reasoning);
+                var reasoning=u.at("/completion_tokens_details/reasoning_tokens");
+                if(flash) {
+                    if(prompt==0 || completion==0 || u.has("total_tokens") && count(u.get("total_tokens"),input+max)!=prompt+completion)
+                        throw new IOException();
+                    if(!reasoning.isMissingNode()) count(reasoning,completion);
+                    // DeepSeek includes reasoning in completion_tokens at the same output rate.
+                    usage=new Usage(prompt,completion,0);
+                } else {
+                    int hidden=count(reasoning,Math.min(completion,rules.hidden()));
+                    usage=new Usage(prompt,completion-hidden,hidden);
+                }
             }
             if(choices.isEmpty()) {
                 if(usage==null) throw new IOException();
                 return;
             }
-            var message=choices.get(0).path(stream?"delta":"message");
+            var choice=choices.get(0);
+            if(flash) {
+                if(stopped) throw new IOException();
+                if(choice.hasNonNull("finish_reason")) {
+                    if(!"stop".equals(choice.path("finish_reason").stringValue())) throw new IOException();
+                    stopped=true;
+                }
+            }
+            var message=choice.path(stream?"delta":"message");
             if(!message.isObject()) throw new IOException();
             var content=message.path("content");
             if(content.isMissingNode() || content.isNull()) return;

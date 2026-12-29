@@ -24,7 +24,9 @@ import static org.springframework.transaction.TransactionDefinition.PROPAGATION_
 
 @Service
 public final class Ledger {
-    public record Quota(long remaining, long reserved, Instant resetAt, long policyVersion) {}
+    public enum ServiceStatus { AVAILABLE, NOT_CONFIGURED, PAUSED, EXHAUSTED }
+    public record Quota(long remaining, long reserved, Instant resetAt, long policyVersion, ServiceStatus serviceStatus) {}
+    public boolean digestReady() { return secret.length>=32; }
     public static final class AlreadySubmitted extends RuntimeException {
         private final UUID requestId;
         private final String status;
@@ -90,15 +92,36 @@ public final class Ledger {
     }
 
     public Quota quota(Principal actor) {
+        return quota(actor,false,false,0,0);
+    }
+
+    public Quota quota(Principal actor,boolean configured,boolean reachable,long expectedVersion,int minimumInput) {
         return tx.execute(s -> {
-            var p = policy().orElseThrow(Ledger::paused);
-            var day = today();
-            var balance = db.query("select used,reserved from quota_bucket where day=? and kind='ACCOUNT' and owner=?",
-                    (r,i) -> new Balance(r.getLong(1), r.getLong(2)), day, actor.accountId())
-                    .stream().findFirst().orElse(new Balance(0,0));
-            return new Quota(balance.remaining(p.accountLimit()), balance.reserved,
-                    day.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant(), p.version());
+            var p=policy().orElse(null);
+            var day=today();
+            var reset=day.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant();
+            if(p==null) return new Quota(0,0,reset,0,ServiceStatus.NOT_CONFIGURED);
+            var account=balance(day,"ACCOUNT",actor.accountId());
+            long remaining=account.remaining(p.accountLimit());
+            ServiceStatus status;
+            if(!configured || expectedVersion!=0 && expectedVersion!=p.version()) status=ServiceStatus.NOT_CONFIGURED;
+            else if(!reachable || db.queryForObject("""
+                    select paused or exists(select from quota_pause where account_id=? and until_at>?) from quota_active
+                    """,Boolean.class,actor.accountId(),Timestamp.from(clock.instant()))) status=ServiceStatus.PAUSED;
+            else {
+                // Even an empty prompt needs the output reservation. Exact input is checked at reserve time.
+                var floor=p.price(minimumInput,p.outputMax(),p.hiddenMax());
+                status=remaining<floor.points() || balance(day,"SITE",SITE).remaining(p.siteLimit())<floor.micros()
+                        ?ServiceStatus.EXHAUSTED:ServiceStatus.AVAILABLE;
+            }
+            return new Quota(remaining,account.reserved,reset,p.version(),status);
         });
+    }
+
+    private Balance balance(LocalDate day,String kind,UUID owner) {
+        return db.query("select used,reserved from quota_bucket where day=? and kind=? and owner=?",
+                (r,i)->new Balance(r.getLong(1),r.getLong(2)),day,kind,owner)
+                .stream().findFirst().orElse(new Balance(0,0));
     }
 
     private byte[] digest(Job job) {

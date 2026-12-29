@@ -38,7 +38,7 @@ class ProviderTest {
         server.createContext("/",x->{
             try(x) {
                 calls.add(new String(x.getRequestBody().readAllBytes(),UTF_8));
-                if(!"Bearer private-key".equals(x.getRequestHeaders().getFirst("Authorization")) || !"/v1/chat/completions".equals(x.getRequestURI().toString())) {
+                if(!"Bearer private-key".equals(x.getRequestHeaders().getFirst("Authorization")) || !Set.of("/v1/chat/completions","/chat/completions").contains(x.getRequestURI().toString())) {
                     x.sendResponseHeaders(401,-1); return;
                 }
                 String data=Objects.requireNonNullElse(scripts.poll(),ok);
@@ -190,6 +190,21 @@ class ProviderTest {
         assertEquals(6,calls.size());
         assertFalse(logs.list.isEmpty());
         for(var event:logs.list) assertFalse(event.getFormattedMessage().contains("private-"));
+    }
+    @Test void flashRejectsIncompleteOrInconsistentEvidence() {
+        try(var flash=CompatibleProvider.flash(server.getAddress().getPort(),"private-key")) {
+            var plan=flash.prepare(Job.Task.CHAT,"question");
+            String complete=ok.replace("\"message\"","\"finish_reason\":\"stop\",\"message\"").replace("\"prompt_tokens\":4","\"total_tokens\":7,\"prompt_tokens\":4");
+            for(String invalid:List.of(ok,complete.replace("stop","length"),complete.replace("tokens\":7","tokens\":9"),
+                    complete.replace("reasoning_tokens\":1","reasoning_tokens\":9"),complete.replace("\"{}\"","[]"))) {
+                scripts.add(invalid);
+                assertEquals(dev.codetui.syntax.quota.Settlement.Kind.PLATFORM_ERROR,plan.attempt().invoke(true,t->{}).kind());
+            }
+            scripts.add(complete);
+            assertEquals(dev.codetui.syntax.quota.Settlement.Kind.USED,plan.attempt().invoke(true,t->{}).kind());
+            var wire=JSON.readTree(calls.getLast());
+            assertFalse(wire.has("response_format") || wire.has("stream_options") || wire.get("stream").asBoolean());
+        }
     }
     @Test void missingOrWrongPolicy() throws Exception {
         assertThrows(IllegalArgumentException.class,()->new TaskRules(1,100,10,10,Map.of()));
