@@ -1,0 +1,70 @@
+// @vitest-environment jsdom
+import { createApp, type App } from 'vue'
+import { afterEach, expect, test, vi } from 'vitest'
+import Portal from './App.vue'
+
+const ready = [200, {stage:'READY', nextAction:'OVERVIEW', csrfToken:'fresh'}] as const
+const verify = [403, {stage:'VERIFY_REQUIRED', nextAction:'VERIFY', csrfToken:'old'}] as const
+const snapshot = {
+  scope:'TRIAL', nextAction:'CHECK_REDIS',
+  checks:{model:'CONFIGURED',redis:'UNAVAILABLE',database:'AVAILABLE',ledger:'MISSING',limits:'MISSING',policy:'INCOMPATIBLE',trial:'NOT_RUN'},
+  budget:{used:'1.000001',reserved:'0.020000',limit:'4.000000',unit:'CNY'}
+}
+let app: App
+const text = () => document.body.textContent!
+function mount(...responses: (readonly [number, unknown])[]) {
+  const request = vi.fn(async () => {
+    const next = responses.shift()
+    if (!next) throw Error('offline')
+    const [status, body] = next
+    return new Response(JSON.stringify(body), {status,headers:{'Content-Type':'application/json'}})
+  })
+  vi.stubGlobal('fetch', request)
+  app = createApp(Portal)
+  app.mount(document.body)
+  return request
+}
+afterEach(() => { app.unmount(); vi.unstubAllGlobals() })
+
+test.each([
+  [401,'SIGN_IN_REQUIRED','LOGIN','使用 GitHub 登录'],
+  [401,'SIGN_IN_REQUIRED','CONFIGURE_LOGIN','尚未配置'],
+  [403,'FORBIDDEN','LOGOUT','无管理权限'],
+  [403,'VERIFY_REQUIRED','VERIFY','二次验证'],
+] as const)('%s %s %s 不读概览',async (status, stage, nextAction, label) => {
+  const request = mount([status,{stage,nextAction,csrfToken:'test'}])
+  await vi.waitFor(() => expect(text()).toContain(label))
+  expect(request).toHaveBeenCalledTimes(1)
+  expect(!!document.querySelector('form[method=post] input[name=_csrf]')).toBe(nextAction==='LOGIN')
+})
+
+test('拒绝后不重放，重新读取会话', async () => {
+  const request = mount(verify,[403,{error:'INVALID_CODE'}],verify)
+  await vi.waitFor(() => expect(document.querySelector('input')).toBeTruthy())
+  document.querySelector('form')!.dispatchEvent(new Event('submit'))
+  await vi.waitFor(() => expect(text()).toContain('重新生成'))
+  expect(request).toHaveBeenCalledTimes(3)
+  expect(request).toHaveBeenNthCalledWith(2,'/api/admin/v1/verify',expect.objectContaining({method:'POST',headers:expect.objectContaining({'X-CSRF-TOKEN':'old'})}))
+})
+
+test('精确金额与依赖故障；断网立即撤掉概览', async () => {
+  mount(ready,[200,snapshot])
+  await vi.waitFor(() => expect(text()).toContain('1.000001'))
+  expect(text()).toContain('仅本人')
+  expect(text()).toContain('恢复 Redis')
+  expect(text()).not.toMatch(/TRIAL|UNAVAILABLE|INCOMPATIBLE/)
+  document.querySelector<HTMLButtonElement>('[aria-label="刷新"]')!.click()
+  await vi.waitFor(() => expect(text()).toContain('连接'))
+  expect(text()).not.toContain('1.000001')
+})
+
+test('概览读到过期则重查身份',async () => {
+  mount(ready,[403,{stage:'VERIFY_REQUIRED'}],verify)
+  await vi.waitFor(() => expect(text()).toContain('二次验证'))
+})
+
+test('数据库错误不冒充登录失效', async () => {
+  mount([503,{error:'DATABASE_UNAVAILABLE'}])
+  await vi.waitFor(() => expect(text()).toContain('数据库'))
+  expect(text()).not.toMatch(/GitHub|今日/)
+})

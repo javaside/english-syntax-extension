@@ -1,0 +1,40 @@
+* { box-sizing:border-box }
+body { margin:0; font:16px/1.65 system-ui,'PingFang SC','Microsoft YaHei',sans-serif; color:#172f37; background:#f5f7f8 }
+header { background:white; border-bottom:1px solid #dde4e7 }
+.bar,main { width:min(960px,92%); margin:auto }
+.bar,strong,.actions,dl div { display:flex; align-items:center; gap:10px }
+.bar,dl div { justify-content:space-between }
+.bar { padding:14px 0; flex-wrap:wrap }
+main { margin:clamp(24px,5vh,60px) auto }
+.gate,section { background:white; border:1px solid #dde4e7; border-radius:14px; padding:clamp(20px,3vw,32px) }
+.gate { margin-top:12vh; max-width:440px; padding:clamp(24px,4vw,40px) }
+h1,h2 { font-size:26px; line-height:1.4; margin:0 0 10px }
+h2 { font-size:19px }
+p,small { color:#536575; margin:0 0 24px }
+small { font-size:14px }
+button,input { border:1px solid #c5d1d5; border-radius:8px; font:inherit; color:inherit; padding:8px 16px; background:white }
+button { cursor:pointer; font-size:15px }
+button:hover { background:#eef4f3 }
+button:disabled { opacity:.6; cursor:wait }
+:focus-visible { outline:3px solid #448ae0; outline-offset:3px }
+input,.primary { width:100%; min-height:46px }
+input { margin:6px 0 20px; letter-spacing:2px }
+.primary { color:white; background:#10675c; border:0; font-weight:600 }
+.primary:hover { background:#0c5048 }
+form + small { display:block; margin:20px 0 0 }
+[role=alert] { color:#923b14 }
+.step { background:#e5f3ef; border-color:#c7e6db; color:#144f47; margin-bottom:20px }
+.columns { display:grid; grid-template-columns:1fr 1fr; gap:20px; align-items:start }
+dl { margin:16px 0 0 }
+dl div { padding:10px 0; border-top:1px solid #e5eaec }
+dd { margin:0; color:#805020; font-weight:500; overflow-wrap:anywhere }
+.ok { color:#10675c }
+.money { margin-bottom:14px }
+.money dd { font-size:19px; color:inherit; font-variant-numeric:tabular-nums }
+@media(max-width:700px) {
+  .columns { grid-template-columns:100% }
+  .gate { margin-top:6vh }
+  .actions { gap:4px }
+  .actions button { padding:9px; min-height:44px }
+  strong { font-size:14px; gap:6px }
+}

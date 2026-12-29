@@ -2,11 +2,11 @@
 
 [路线图](../../ROADMAP.md) · [Chrome 验收与历史基线](m0.md) · [已有工程架构](../architecture/README.md)
 
-**状态：待开发。下文的 `/manage` 和 `/api/admin/v1` 是目标接口，不是现有访问地址。** 本文替代旧计划中“模型密钥由终端配置、日额度由属性文件初始化、管理员借插件代替网页试解析、后台延至 M3”的安排。保留原有 Java 网关、认证、缓存、账本和成本保护。若与旧施工文档冲突，产品范围按本文与 ROADMAP，安全规则从严。
+**状态：W01 已通过本机隔离验收，`/manage` 和 `/api/admin/v1` 仅在本机 local 环境可用。后续功能待开发。** 本文替代旧计划中“模型密钥由终端配置、日额度由属性文件初始化、管理员借插件代替网页试解析、后台延至 M3”的安排。保留原有 Java 网关、认证、缓存、账本和成本保护。若与旧施工文档冲突，产品范围按本文与 ROADMAP，安全规则从严。
 
-## 下一步为什么是 W01
+## 为什么先做 W01
 
-现在有 `syntax-api/src/main/resources/templates/{admin,console}.html` 两套表单，但没有 `syntax-portal/` 工程。`LocalConsole` 已能调整积分与预算、限制本人试用、查看最近派发；`AdminController` 提供部分管理操作。`OfficialService` 在启动时按属性创建供应商。继续增加属性、后台模板或插件开关都无法让管理员在网页中完成首次开通。
+除独立的 `syntax-portal/` 外，仍保留 `syntax-api/src/main/resources/templates/{admin,console}.html` 两套表单。`LocalConsole` 已能调整积分与预算、限制本人试用、查看最近派发；`AdminController` 提供部分管理操作。`OfficialService` 在启动时按属性创建供应商。继续增加属性、后台模板或插件开关都无法让管理员在网页中完成首次开通。
 
 先交一条最小的真实路径：**管理员打开 Web → 登录并二次验证 → 看到“尚未设置模型”或实际缺项 → 下一步明确指向模型管理**。第一步必须接真实 Java 权限和状态；如果只有静态菜单、前端假数据或 curl 演示，W01 不通过。W01 本身不是整个 MVP。
 
@@ -46,7 +46,7 @@
 
 ### W01
 
-**管理员身份与真实概览，下一项。** 对应 M0.1。先写身份矩阵测试，再建 `syntax-portal/` 和管理只读 API。本项不动账本公式、不发模型请求、不做供应商编辑。
+**管理员身份与真实概览（本机已验证）。** 对应 M0.1。见[启动、隔离命令与浏览器证据](../architecture/build-test-release.md#w01-同源管理端联调)和[接口契约](../architecture/protocol.md)。本项不动账本公式、不发模型请求、不做供应商编辑。
 
 1. 盘点 `security/{SecurityConfig,OAuthConfig}`、`identity/{AccountController,LocalConsole}`、`admin/AdminSecurity`、`ai/OfficialService` 与 `quota/{Ledger,Admission}`。明确已有 GitHub 登录、管理员白名单、二次验证和会话过期时的返回位置。首次管理员只能由部署者指定，不允许首个登录用户自动提升权限。
 2. 约定 `GET /session` 返回授权阶段 `SIGN_IN_REQUIRED / FORBIDDEN / VERIFY_REQUIRED / READY` 与适用的下一步，未登录 401、非管理员或未完成第二验证 403，禁止返回密钥、管理员名单、个人身份原文。二次验证复用安全校验，不把一次性口令放在 URL。认证成功回到 `/manage`，不跳到读者的设备授权页。
@@ -80,4 +80,4 @@
 
 ## 交接纪律
 
-下一次从 W01 开始。每次提交更新任务 ID、证据和首个阻塞，保持 `ROADMAP.md`、本文件、`m0.md` 一致。历史 `docs/superpowers` 文档用于追溯，不作现行产品承诺。交付前检查：是否还要求运营者改属性文件、是否还有无效按钮、是否把自动化当作付费实测、是否在前端返回了不必要的敏感字段。任何一项为是，返回对应任务处理。
+下一次从 W02 开始。每次提交更新任务 ID、证据和首个阻塞，保持 `ROADMAP.md`、本文件、`m0.md` 一致。历史 `docs/superpowers` 文档用于追溯，不作现行产品承诺。交付前检查：是否还要求运营者改属性文件、是否还有无效按钮、是否把自动化当作付费实测、是否在前端返回了不必要的敏感字段。任何一项为是，返回对应任务处理。

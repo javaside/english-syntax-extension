@@ -15,7 +15,7 @@
 
 **[产品路线图 ROADMAP](ROADMAP.md) · [首段学习与验收](docs/product/first-learning.md) · [开发环境](docs/architecture/build-test-release.md)**
 
-仓库包含两个学习客户端和可选的纯 Java 后端 `syntax-api/`。独立 Web 工程 `syntax-portal/` 尚未创建。官方服务处于开发验收阶段，不代表已在公开下载包中开放。以下自配用法仍可独立使用：
+仓库包含两个学习客户端和可选的纯 Java 后端 `syntax-api/`。独立 Web 工程 `syntax-portal/` 已支持本机管理登录与只读概览，见 [启动与浏览器验收](docs/product/admin-web.md#w01)。官方服务处于开发验收阶段，不代表已在公开下载包中开放。以下自配用法仍可独立使用：
 
 - **`chrome-plugin/`** —— Manifest V3 Chrome 扩展：把网页中的英文段落替换为**逐句句法拆解卡片**（成分角色 / 英文原文 / 成分中文释义三行对照），点击任意成分再懒加载该成分的详细语法解析。分析由你自己配置的 OpenAI 兼容模型完成（DeepSeek、本地 Ollama、任何兼容 `/chat/completions` 的服务）。**[↓ 直接往下读]**
 - **`intellij-plugin/`** —— IntelliJ IDEA Markdown 预览插件：在 IDEA 自带的 Markdown 预览里做同样的句法拆解，SQLite 缓存与 Chrome 扩展互通（可导入导出），API Key 存 PasswordSafe。使用说明见下方[「IntelliJ 插件」](#intellij-插件)一节。

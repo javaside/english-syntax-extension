@@ -26,11 +26,22 @@ bash deploy/real-local.sh stop       # 仅停 syntaxreallocal，保留卷
 
 也可由秘密管理器同时注入 `LOGIN_GITHUB_ID`、`LOGIN_GITHUB_SECRET`，优先于 `.real-local/github.properties`（旧版 `.real-local/github` 仅供脚本 up 兼容，IDEA 请重新 configure）。不要在命令行写值、启用跟踪或上传 `.real-local/`（目录 700，文件 600；数据库密码需与卷一同保留）。OAuth 配置不交给 Gradle 或 Compose。无配置时页面提示不可用，不启动邮件或模型模拟。仅绑定 127.0.0.1，Postgres 19766、Redis 19767；18765 与 demo 互斥，冲突时不会自动停服。切换栈后客户端须退出旧账号再登录，旧令牌不可通用。Chrome ID `gncenmibgbfjkolajppdkpehhomdlcna`；IDEA 使用动态回环端口。
 
-### W01 同源管理端联调（Java 端，前端另交付）
+### W01 同源管理端联调
+
+独立前端与隔离验收（仓库根，Node 22.20+、JDK 21、Docker、空闲 18765；首次下载依赖去掉 `--offline`）：
+
+```bash
+(cd syntax-portal && npm ci && npm test && npm run build && npx playwright install chromium)
+env -i PATH="$PATH" HOME="$HOME" JAVA_HOME="${JAVA_HOME:-}" ./gradlew --offline -p syntax-api -PisolatedTests test --tests '*LocalLoginTest*' portalBrowser
+```
+
+`portal.yml` 单独安装、测试、类型检查并构建，再运行浏览器验收。`PortalBrowser` 先检查端口，再在新目录用独立 PostgreSQL、Redis 和回环 GitHub 测试上游启动 Spring；只有绑定成功才执行 `syntax-portal/browser.mjs`，不要单独启动该脚本。Chromium 核对匿名 401、普通账号及未验证管理员 403、验证后 200、锁定和模拟时钟推进 300 秒后 403、重新验证、断网恢复及退出 401。不使用真实凭据、不发起模型请求。端口占用请中止，不操作现有服务。
+
+**人工启动（仅新环境，与隔离验收二选一）**：GitHub 回调为 `http://127.0.0.1:18765/login/github/callback`。
 
 在可信 Mac/Linux 从根执行 `bash deploy/real-local.sh configure`、`bash deploy/real-local.sh infra`，`./gradlew --offline -p syntax-api bootJar`。由部署者在 Java 进程环境注入 `LOCAL_CONSOLE_GITHUB_ID`（指定 GitHub 数字 ID），从根运行 `java -jar syntax-api/build/libs/syntax-api.jar --spring.profiles.active=local --spring.config.location=classpath:/` 或用共享 Syntax Server 启动项（工作目录 `syntax-api`，同样注入 ID）；不要用清环境的 up 替代。数据库启动失败先核对 19766、infra 生成配置路径、卷和密码是否配套；不要清卷。Redis 19767 不通时概览报告缺项。
 
-前端交付后另开终端 `cd syntax-portal && npm ci && npm run build -- --watch`（单次构建去掉 `-- --watch`）。Vite base `/manage/`；浏览 `http://127.0.0.1:18765/manage`，登录后从根执行 `bash deploy/real-local.sh code`。`PortalFiles` 每次只读可信 `syntax-portal/dist/index.html` 和 assets 下带八字符 hash 的 js/css/woff2/png/webp/svg，禁止链接、源码映射和子目录；不要向 dist 放私有内容或开放写权限。不启动 Vite 代理。无构建时入口 404，可直接联调 [JSON](protocol.md)。`LocalLoginTest` 覆盖权限矩阵、真实插件票据拒绝、空库、读故障与路径边界；全量门禁见上方 M0 隔离联调。尚无真实浏览器前端验收。
+另开终端 `cd syntax-portal && npm ci && npm run build -- --watch`（单次构建去掉 `-- --watch`）。Vite base `/manage/`；浏览 `http://127.0.0.1:18765/manage`，登录后从根执行 `bash deploy/real-local.sh code`。`PortalFiles` 每次只读可信 `syntax-portal/dist/index.html` 和 assets 下带八字符 hash 的 js/css/woff2/png/webp/svg，禁止链接、源码映射和子目录；不要向 dist 放私有内容或开放写权限。不启动 Vite 代理。无构建时入口 404，可直接联调 [JSON](protocol.md)。`LocalLoginTest` 覆盖权限矩阵、真实插件票据拒绝、空库、读故障与路径边界；全量门禁见上方 M0 隔离联调。口令 120 秒内一次有效，错误需重新生成；授权 300 秒不续期。
 
 ### 旧控制台开通与轮换（仅个人可信电脑，禁止反代；非 W01 操作步骤）
 

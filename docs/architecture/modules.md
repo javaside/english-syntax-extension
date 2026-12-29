@@ -1,5 +1,7 @@
 # 模块地图
 
+W01 独立工程 `syntax-portal/`：`src/main.ts` 挂载 `App.vue`（会话、授权轮询和失效清屏），`api.ts` 负责同源读写与响应校验，`Dashboard.vue` 与 `style.css` 呈现只读状态、下一步和人民币预算。`App.test.ts` 测状态分支；`browser.mjs` 由 Java 测试夹具 `PortalBrowser.java` 拉起，验证生产构建与真实 Spring 会话。
+
 W01 `syntax-api` 的 `identity/LocalManagement.java` 统一旧 `LocalConsole` 与 `ManagementApi.java` 的信任边界、二次授权及账本快照；`ManagementApi` 只提供本机 JSON、登录跳转和 `PortalFiles.java` 受限读取的独立构建，不打包前端。`LoginController` 在 pending 中区分管理与读者回跳。
 
 `syntax-api/Dockerfile` 仅打包 Java 21 bootJar。`deploy/compose.yaml` 编排一次性假数据环境；`proxy.conf.example` 是 Nginx 示例而非现网配置；`check.sh` 负责栈生命周期与入口探针，临时编译 `deploy/DispatchDrill.java`（不进 bootJar），在一次性容器内用真实 core HTTP 请求对比缺策略与有预算时回环假上游的收包数（0/1），另验账本结算与预留归零；`restore-check.sh` 复用该生命周期，在离线副本上验证删除重放。

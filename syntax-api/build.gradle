@@ -61,6 +61,22 @@ tasks.register('m0', JavaExec) {
     }
 }
 
+// Browser sees only an isolated copy of the production portal build.
+tasks.register('portalBrowser', JavaExec) {
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'dev.codetui.syntax.identity.PortalBrowser'
+    doFirst {
+        def root = new File(project.layout.buildDirectory.get().asFile, 'portal-' + UUID.randomUUID())
+        if (!root.mkdir()) throw new GradleException('无法创建隔离目录')
+        workingDir root
+        systemProperty 'user.home', root.absolutePath
+        systemProperty 'spring.config.location', 'classpath:/'
+        environment 'DOCKER_CONFIG', root.absolutePath
+        copy { from '../syntax-portal/dist'; into new File(root, 'syntax-portal/dist') }
+        args file('../syntax-portal/browser.mjs')
+    }
+}
+
 // Exploded local classpath, never part of bootJar or the production Docker context.
 tasks.register('localRuntime', Sync) {
     dependsOn testClasses

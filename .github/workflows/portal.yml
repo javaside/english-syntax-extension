@@ -1,0 +1,27 @@
+name: syntax-portal
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  portal:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: syntax-portal
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: syntax-portal/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - run: npx playwright install --with-deps chromium
+      - run: env -i PATH="$PATH" HOME="$HOME" JAVA_HOME="$JAVA_HOME" ./gradlew -p syntax-api -PisolatedTests portalBrowser
+        working-directory: .
