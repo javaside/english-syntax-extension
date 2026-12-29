@@ -185,7 +185,11 @@ node .superpowers/acceptance/run-core-gold-evaluation.mjs \
 
 `LoginTest` 使用 PostgreSQL 17、进程内假邮件和 127.0.0.1 假 GitHub，通过真实 HTTP 校验会话轮换、CSRF、state、绑定与发码成本保护。测试客户端在回环 HTTP 上手动回送并检查 Secure Cookie，不降低服务器 Cookie 安全配置；禁止接入真实邮件或身份方。
 
-**仅限可信单用户 Mac 联调**：仓库根 `deploy/local.sh up <实际扩展id>`（32 位 a–p），`deploy/local.sh status`、`deploy/local.sh stop`。仅接受本机 Docker Desktop desktop-linux，无 Docker 覆盖变量。需预缓存 Gradle 及依赖、local.yaml 所列镜像，不拉取。`localRuntime` 使用独立目录，不打进 bootJar。固定项目 syntaxofficiallocal，重建容器沿用 pg、kv、keys 专属卷；不要并行操作多个工作树，运行中勿 clean。Java、数据库、Redis 仅在内部网络，只有固定反代映射回环。切勿用真实身份或敏感文本：本机进程可读收件箱，HTTP 测试 Cookie 改名且无 Secure，Cookie 不隔离端口，收件箱反代不转发 Cookie。停止后保留账号、设备、积分和限流；会话与收件箱不持久化。
+**本机专用客户端（不可发布）**：仓库根运行 `deploy/local-clients.sh`，需 Node 22、按锁文件安装好的 chrome-plugin 依赖和 Playwright Chromium、Python 3、JDK 21、已缓存的 Gradle wrapper 与离线依赖。仅在 `build/` 下的 HEAD 归档副本注入固定入口，不采纳未提交客户端改动或 `.env`，不启动栈，不安装插件。默认构建仍关闭官方入口，生产 HTTPS 门不变。脚本以无头 Chromium 加载真实产物，检查运行 ID、选项页登录、PKCE 和额度（模拟身份窗口和 HTTP）；IDEA 重放动态回调测试（模拟换票），核验 zip 内插件 ID 和入口。默认 Chrome 构建后可跑 `node deploy/local-clients-test.mjs chrome-plugin/dist default` 验证无 key 和登录按钮。
+
+在独立 Chrome 配置加载已解压的 `build/local-clients/chrome/`，固定测试公钥对应 `gncenmibgbfjkolajppdkpehhomdlcna`，不可注册到生产；Chrome 主机权限覆盖 127.0.0.1 所有端口，官方请求代码只认 18765。`build/local-clients/idea-local.zip` 与正式版同 ID `dev.codetui.english-syntax-idea`，只能从磁盘安装到独立沙箱，勿覆盖日常版；注意授权会打开系统浏览器。分别在扩展选项、IDEA 设置「学习服务」点「登录免费使用」。
+
+**仅限可信单用户 Mac 联调**：仓库根 `deploy/local.sh up gncenmibgbfjkolajppdkpehhomdlcna`（32 位 a–p），`deploy/local.sh status`、`deploy/local.sh stop`。仅接受本机 Docker Desktop desktop-linux，无 Docker 覆盖变量。需预缓存 Gradle 及依赖、local.yaml 所列镜像，不拉取。`localRuntime` 使用独立目录，不打进 bootJar。固定项目 syntaxofficiallocal，重建容器沿用 pg、kv、keys 专属卷；不要并行操作多个工作树，运行中勿 clean。Java、数据库、Redis 仅在内部网络，只有固定反代映射回环。切勿用真实身份或敏感文本：本机进程可读收件箱，HTTP 测试 Cookie 改名且无 Secure，Cookie 不隔离端口，收件箱反代不转发 Cookie。停止后保留账号、设备、积分和限流；会话与收件箱不持久化。
 
 双端测试构建指向 `http://127.0.0.1:18765`，从插件发起授权（IDEA 动态回环不变），用 `reader@example.test` 发码，另开 `http://127.0.0.1:18766/` 刷新，在原授权窗口重新填写同一邮箱和验证码、允许授权。仅模拟邮件和模型，沿用真实 CSRF、PKCE、限流及结算；每日每账号 10000 分，追问子限额 2000。示例复制 **The young engineer fixed the broken printer this morning.**（黄金集 basic-svo-1），点击详解、追问主语；其他输入仅片段占位，不保证通过校验。Node 22 `node deploy/local-test.mjs <同一id>` 走两套 HTTP 授权、计费及模拟回答，截获回调不跟随，消耗两次发码。
 
