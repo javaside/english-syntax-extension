@@ -77,6 +77,7 @@ export class OfficialAuth {
         accountId: g.accountId,
         refresh: g.refresh,
         expired: "expired" in g && g.expired === true,
+        supplierChanged: "supplierChanged" in g && g.supplierChanged === true,
       };
     return undefined;
   }
@@ -227,6 +228,7 @@ export class OfficialAuth {
     // Consume before dispatch. A lost rotation (including SW termination) requires login, never replay.
     const grant = await this.commit(gen, async () => {
       const grant = await this.grant();
+      if (grant?.supplierChanged) throw new ExpiredGrant();
       check(grant?.refresh);
       await this.repo.writeGrant({
         origin: this.build.origin,
@@ -301,6 +303,8 @@ export class OfficialAuth {
       customSelected,
     };
     if (mode === "official") {
+      if (grant.supplierChanged)
+        return { ...summary, serviceStatus: "PAUSED", limitReason: "SUPPLIER_CHANGED" };
       try {
         const access = await this.access();
         const { remaining, resetAt, serviceStatus, limitReason } = await this.get(
@@ -324,9 +328,26 @@ export class OfficialAuth {
           limitReason === "SITE" ||
           limitReason === "PERSONAL" ||
           limitReason === "SCOPE" ||
+          limitReason === "SUPPLIER_CHANGED" ||
           limitReason === "COOLDOWN"
         )
           summary.limitReason = limitReason;
+        if (serviceStatus === "PAUSED" && limitReason === "SUPPLIER_CHANGED") {
+          // Keep the current refresh token for explicit revocation only, never replay a rotation.
+          await this.commit(gen, async () => {
+            const current = await this.grant();
+            check(
+              current?.refresh && current.accountId === grant.accountId && gen === this.generation,
+            );
+            this.cached = undefined;
+            await this.repo.writeGrant({
+              origin: this.build.origin,
+              accountId: current.accountId,
+              refresh: current.refresh,
+              supplierChanged: true,
+            });
+          });
+        }
         if (
           typeof remaining === "number" &&
           Number.isSafeInteger(remaining) &&

@@ -14,7 +14,7 @@ class FirstLearningTest {
     final GatewayTest stack=new GatewayTest();
     @AfterEach void stop() { stack.stop(); }
 
-    void status(String expected,long remaining) throws Exception {
+    String status(String expected,long remaining) throws Exception {
         var response=stack.send(HttpRequest.newBuilder(URI.create(stack.base+"../quota").normalize())
                 .header("Authorization","Bearer "+stack.token).build());
         assertEquals(200,response.statusCode());
@@ -24,6 +24,7 @@ class FirstLearningTest {
         assertEquals(remaining,data.get("remaining").asLong());
         assertEquals(0,data.get("reserved").asLong());
         assertTrue(data.has("resetAt") && data.has("policyVersion"));
+        return data.path("limitReason").stringValue();
     }
     Job.Repair repair(String response) {
         var result=JSON.readTree(response);
@@ -43,8 +44,9 @@ class FirstLearningTest {
             var profiles=stack.app.getBean(ManagedProfiles.class);
             var body=(tools.jackson.databind.node.ObjectNode)JSON.valueToTree(ManagedProfiles.LEGACY);
             body.put("action","save").put("id",0).put("version",0).put("stream",false).put("maxOutput",512).put("cachePrice","1");
+            body.putObject("headers").put("X-Tenant","tenant-secret-01");
             for(String name:List.of("one","two")) {
-                body.put("baseUrl","https://"+name+".example.org").put("model",name).put("apiKey","test-secret-"+name);
+                body.put("baseUrl","https://"+name+".example.org").put("model",name).put("apiKey","test-secret-key-"+name);
                 if(name.equals("two")) body.put("inputPrice","3");
                 profiles.change(JSON.writeValueAsBytes(body),"github:42");
             }
@@ -60,7 +62,9 @@ class FirstLearningTest {
             var routes=new OfficialService.Routes(1,0,2,2,2);
             assertTrue(service.route(routes,20261229,1,stack.account,"42"));
             assertFalse(service.route(routes,20261229,1,stack.account,"42"));
-            status("PAUSED",9997);
+            assertEquals("SUPPLIER_CHANGED",status("PAUSED",9997));
+            assertEquals("SCOPE",stack.app.getBean(dev.codetui.syntax.quota.Ledger.class)
+                    .summary(UUID.randomUUID(),null,true,true,0,0,0).quota().limitReason());
             assertEquals(403,stack.post(core()).statusCode());
             assertEquals(0,stack.db.queryForObject("select count(*) from quota_request where client='CHROME'",Integer.class));
             assertEquals(1,first.keys.size());
@@ -108,8 +112,8 @@ class FirstLearningTest {
                     assertEquals(200,stack.post(new Job.CorrectionRepair(id,id,correction,result.get("text").asString(),List.of(new Job.Issue("components[0]","bad")))).statusCode());
                 }
             }
-            assertEquals(Collections.nCopies(2,"Bearer test-secret-one"),first.keys);
-            assertEquals(Collections.nCopies(8,"Bearer test-secret-two"),second.keys);
+            assertEquals(Collections.nCopies(2,"Bearer test-secret-key-one"),first.keys);
+            assertEquals(Collections.nCopies(8,"Bearer test-secret-key-two"),second.keys);
             assertTrue(second.bodies.stream().allMatch(w->JSON.readTree(w).get("model").asString().equals("two")));
             assertEquals(8,stack.db.queryForObject("select count(*) from quota_attempt a join quota_request r on a.request_id=r.id where r.model_version=2 and r.price_version=4000000002 and a.cached_tokens=200 and charged=1260",Integer.class));
             second.omitUsage();
@@ -122,6 +126,12 @@ class FirstLearningTest {
             stack.app.getBean(ManagedProfiles.class).change(JSON.writeValueAsBytes(Map.of("action","delete","id",3,"version",3)),"github:42");
             stack.app.getBean(dev.codetui.syntax.quota.Settlement.class).verifyUsage(unresolved,new dev.codetui.syntax.quota.Settlement.Usage(500,20,0,200));
             assertEquals(1260,stack.db.queryForObject("select charged from quota_attempt where id=?",Long.class,unresolved));
+            stack.token=stack.issue();
+            first.mode="echo-header";
+            var blocked=stack.post(core());
+            assertEquals(3,first.keys.size());
+            assertTrue(blocked.statusCode()>=500);
+            assertFalse(blocked.body().contains("tenant-secret"));
             assertThrows(org.springframework.dao.DataAccessException.class,()->stack.db.update(
                     "update quota_request set model_version=1,price_version=4000000001 where id=(select request_id from quota_attempt where id=?)",unresolved));
         }

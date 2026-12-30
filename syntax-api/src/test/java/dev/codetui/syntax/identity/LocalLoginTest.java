@@ -99,16 +99,22 @@ class LocalLoginTest {
     void managedProfiles(String[] headers) throws Exception {
         String data="""
             {"action":"save","id":0,"version":0,"name":"Second","provider":"custom","model":"abc",
-             "baseUrl":"https://example.org/v1","apiKey":"private-key","headers":{"X-Tenant":"private-value"},
+             "baseUrl":"https://example.org/v1","apiKey":"private-key-1234","headers":{"X-Tenant":"private-value-12"},
              "timeoutMs":5000,"stream":true,"thinking":"DEFAULT","maxOutput":512,"concurrency":2,
              "currency":"USD","exchangeRate":"7.1","inputPrice":"1","cachePrice":"0.5","outputPrice":"2"}
             """;
+        for(String invalid:List.of(data.replace("private-key-1234","a"),data.replace("private-value-12","translation"),
+                data.replace("/v1\"","/private-value-12\""),data.replace("/v1\"","/private-key-1234\""))) {
+            var rejected=profile(invalid,headers);
+            assertEquals(400,rejected.statusCode());
+            assertFalse(rejected.body().contains("private"));
+        }
         var save=profile(data,headers);
         assertEquals(200,save.statusCode());
         assertFalse(save.body().contains("private"));
         assertEquals(3,json.readTree(save.body()).get("version").asInt());
         assertEquals(4,json.readTree(save.body()).get("id").asInt());
-        String edit=data.replace("\"id\":0,\"version\":0","\"id\":4,\"version\":3").replace("\"apiKey\":\"private-key\",\"headers\":{\"X-Tenant\":\"private-value\"},","");
+        String edit=data.replace("\"id\":0,\"version\":0","\"id\":4,\"version\":3").replace("\"apiKey\":\"private-key-1234\",\"headers\":{\"X-Tenant\":\"private-value-12\"},","");
         assertEquals(400,profile(edit.replace("example.org","other.org"),headers).statusCode());
         assertEquals(400,profile(data.replace("X-Tenant","X-Forwarded-For"),headers).statusCode());
         assertEquals(400,profile(data.replace("example.org","127.0.0.1"),headers).statusCode());

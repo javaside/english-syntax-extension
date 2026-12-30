@@ -2,10 +2,40 @@ import "fake-indexeddb/auto";
 import { AnalysisCache } from "./analysis-cache";
 import { expect, it, vi } from "vitest";
 import { OfficialAuth } from "./official-auth";
+import { OfficialClient } from "./official-client";
 import { ConfigRepository } from "./config-repository";
 import { registerServiceWorker, type ServiceWorkerDependencies } from "./service-worker";
 import { isRequestMessage } from "../shared/protocol";
 import { MESSAGE_VERSION } from "../shared/versions";
+
+it("does not post learning text under stale supplier consent even after restart", async () => {
+  const f = fake();
+  const owner = await f.auth.login();
+  f.http.mockResolvedValueOnce(
+    Response.json({
+      serviceStatus: "PAUSED",
+      limitReason: "SUPPLIER_CHANGED",
+      remaining: 9,
+      resetAt: new Date().toISOString(),
+    }),
+  );
+  await f.auth.status();
+  const send = vi.fn(() => Promise.reject(Error("unexpected dispatch")));
+  for (const auth of [f.auth, f.restart()]) {
+    expect(await auth.accountId()).toBe(owner);
+    const client = new OfficialClient(origin, auth, send);
+    await expect(
+      client.execute(
+        { task: "core", payload: { sentences: [] } },
+        new AbortController().signal,
+        vi.fn(),
+      ),
+    ).rejects.toThrow();
+    expect(send).not.toHaveBeenCalled();
+  }
+  await f.auth.login();
+  expect(await f.auth.access()).toBe("access0");
+});
 
 it("offline quota refresh preserves only the cache locator until explicit logout", async () => {
   const f = fake();
@@ -276,6 +306,19 @@ it.each(["NOT_CONFIGURED", "PAUSED", "EXHAUSTED", "AVAILABLE"])(
     expect(await f.auth.status()).toMatchObject({ serviceStatus, state: "signedIn" });
   },
 );
+it.each(["SCOPE", "SUPPLIER_CHANGED"])("preserves paused %s", async (limitReason) => {
+  const f = fake();
+  await f.auth.login();
+  f.http.mockResolvedValueOnce(
+    Response.json({
+      serviceStatus: "PAUSED",
+      limitReason,
+      remaining: 8,
+      resetAt: new Date().toISOString(),
+    }),
+  );
+  expect(await f.auth.status()).toMatchObject({ state: "signedIn", limitReason });
+});
 it("keeps the site budget reason without treating it as a login error", async () => {
   const f = fake();
   await f.auth.login();

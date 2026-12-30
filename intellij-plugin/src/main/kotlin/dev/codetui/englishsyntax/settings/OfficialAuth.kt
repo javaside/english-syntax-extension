@@ -24,7 +24,7 @@ internal class GrantRejected : Exception("授权已失效")
 internal enum class Availability(val reason: String) {
   AVAILABLE("官方服务可用"), NOT_CONFIGURED("官方服务尚未开通"), PAUSED("官方服务已暂停"), EXHAUSTED("今日额度不足")
 }
-internal data class OfficialQuota(val remaining: Long, val resetAt: Instant, val status: Availability)
+internal data class OfficialQuota(val remaining: Long, val resetAt: Instant, val status: Availability, val supplierChanged: Boolean = false)
 internal enum class ServiceAction(val label: String) {
   LOGIN("登录免费使用"), REAUTHORIZE("重新授权"), SAMPLE("打开英文示例（可选）"), RECHECK("重新检查"),
   OFFICIAL("切换到官方服务"), CUSTOM("切换到自配模型")
@@ -280,7 +280,9 @@ internal class OfficialAuth(
     }
     val remaining = reply.number("remaining")
     check(remaining >= 0 && gen == generation)
-    OfficialQuota(remaining, Instant.parse(reply.text("resetAt")), Availability.valueOf(reply.text("serviceStatus")))
+    val status = Availability.valueOf(reply.text("serviceStatus"))
+    return@safe OfficialQuota(remaining, Instant.parse(reply.text("resetAt")), status,
+      status == Availability.PAUSED && reply["limitReason"] == JsonPrimitive("SUPPLIER_CHANGED"))
   }
 
   // Gate only cache misses, never switch a document to another service. Recheck from Settings.
@@ -307,7 +309,8 @@ internal class OfficialAuth(
       val quota = quota(gen)
       val reset = java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm")
         .withZone(java.time.ZoneId.systemDefault()).format(quota.resetAt)
-      ServiceView(if (quota.status == Availability.AVAILABLE) ServiceAction.SAMPLE else ServiceAction.RECHECK,
+      if (quota.supplierChanged) expired.copy(message = "官方模型供应商或接收地址已变更，请核对后重新授权。")
+      else ServiceView(if (quota.status == Availability.AVAILABLE) ServiceAction.SAMPLE else ServiceAction.RECHECK,
         "已登录 · ${quota.status.reason} · 剩余 ${quota.remaining} 积分 · $reset 本地时间重置", true,
         cacheReason = quota.status.takeUnless { it == Availability.AVAILABLE }?.reason)
     } catch (e: CancellationException) { throw e }

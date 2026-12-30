@@ -21,7 +21,7 @@ class ManagedTest {
                     "models.master-key","ab".repeat(32),"quota.digest-key","cd".repeat(32))));
             var drafts=new ModelDrafts(env,db,Optional.empty());
             byte[] nonce=new byte[12];
-            byte[] cipher=drafts.crypt(javax.crypto.Cipher.ENCRYPT_MODE,"syntax:model:v1:deepseek:deepseek-flash:20261229:1".getBytes(UTF_8),nonce,"old-secret".getBytes(UTF_8));
+            byte[] cipher=drafts.crypt(javax.crypto.Cipher.ENCRYPT_MODE,"syntax:model:v1:deepseek:deepseek-flash:20261229:1".getBytes(UTF_8),nonce,"old-secret-12345".getBytes(UTF_8));
             db.update("insert into model_draft(version,model,price_version,master_id,nonce,ciphertext,operator) values(1,'deepseek-flash',20261229,?,?,?,'test')",drafts.masterId(),nonce,cipher);
             org.flywaydb.core.Flyway.configure().dataSource(data).load().migrate();
             assertTrue(drafts.readable(1,20261229));
@@ -30,20 +30,43 @@ class ManagedTest {
             var edit=Job.JSON.readTree(Job.JSON.writeValueAsBytes(LEGACY)).deepCopy();
             var body=(tools.jackson.databind.node.ObjectNode)edit;
             body.put("action","save").put("id",1).put("version",1).put("inputPrice","3");
-            body.putObject("headers").put("X-Tenant","tenant-secret").put("X-Project-Id","project-secret");
+            for(String value:List.of("a","translation","x".repeat(15))) {
+                body.putObject("headers").put("X-Tenant",value);
+                assertThrows(IllegalArgumentException.class,()->profiles.change(Job.JSON.writeValueAsBytes(body),"test"));
+                body.remove("headers");
+                body.put("apiKey",value);
+                assertThrows(IllegalArgumentException.class,()->profiles.change(Job.JSON.writeValueAsBytes(body),"test"));
+                body.remove("apiKey");
+            }
+            body.putObject("headers").put("X-Tenant","tenant-secret-01").put("X-Project-Id","project-secret-1");
             profiles.change(Job.JSON.writeValueAsBytes(body),"test");
             try(var p=profiles.pinned(1,2)) {
-                assertTrue(p.containsCredential("old-secret"));
-                assertTrue(p.containsCredential("project-secret"));
+                assertTrue(p.containsCredential("old-secret-12345"));
+                assertTrue(p.containsCredential("project-secret-1"));
             }
             body.remove("headers");
-            body.put("version",2).put("baseUrl","https://example.org/v1").put("apiKey","new-secret");
+            body.put("version",2).put("baseUrl","https://example.org/v1").put("apiKey","new-secret-12345");
             profiles.change(Job.JSON.writeValueAsBytes(body),"test");
             assertThrows(org.springframework.web.server.ResponseStatusException.class,()->profiles.pinned(1,2));
             try(var p=profiles.pinned(1,3)) {
-                assertFalse(p.containsCredential("old-secret tenant-secret project-secret"));
-                assertTrue(p.containsCredential("new-secret"));
+                assertFalse(p.containsCredential("old-secret-12345 tenant-secret project-secret-1"));
+                assertTrue(p.containsCredential("new-secret-12345"));
             }
+            // A V14 short header must remain editable, never usable even when omitted on write.
+            String saved=db.queryForObject("select settings from model_draft where version=3",String.class);
+            byte[] aad=("syntax:model:v2:1:4:4000000004:ENABLED:"+saved).getBytes(UTF_8);
+            byte[] iv=new byte[12];
+            new java.security.SecureRandom().nextBytes(iv);
+            var legacy=new Credentials("new-secret-12345",Map.of("X-Tenant","a"));
+            byte[] sealed=drafts.crypt(javax.crypto.Cipher.ENCRYPT_MODE,aad,iv,Job.JSON.writeValueAsBytes(legacy));
+            db.update("insert into model_draft(version,model,price_version,master_id,nonce,ciphertext,operator,profile_id,settings,state) values(4,?,4000000004,?,?,?,'test',1,?,'ENABLED')",LEGACY.model(),drafts.masterId(),iv,sealed,saved);
+            assertThrows(org.springframework.web.server.ResponseStatusException.class,()->profiles.pinned(1,4));
+            body.put("version",4);
+            body.remove("apiKey");
+            assertThrows(IllegalArgumentException.class,()->profiles.change(Job.JSON.writeValueAsBytes(body),"test"));
+            body.putObject("headers");
+            profiles.change(Job.JSON.writeValueAsBytes(body),"test");
+            try(var p=profiles.pinned(1,5)) { assertTrue(p.containsCredential("new-secret-12345")); }
             assertEquals(2000000,profiles.price(1).inputRate());
             assertEquals(3000000,profiles.price(2).inputRate());
             assertEquals(0,db.queryForObject("select count(*) from model_draft where position('secret'::bytea in ciphertext)>0 or settings like '%secret%'",Integer.class));

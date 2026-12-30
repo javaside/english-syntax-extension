@@ -172,6 +172,33 @@ describe("Options page", () => {
       }
     },
   );
+  it.each(["SCOPE", "SUPPLIER_CHANGED"] as const)("handles paused %s", async (limitReason) => {
+    const node = root();
+    const account = vi.fn(() =>
+      Promise.resolve({
+        state: "signedIn" as const,
+        mode: "official" as const,
+        generation: "g",
+        accountId: "a",
+        serviceStatus: "PAUSED" as const,
+        limitReason,
+      }),
+    );
+    await createOptionsPage(
+      node,
+      dependencies({
+        official: { origin: "https://fake.invalid", account },
+        requestPermission: () => Promise.resolve(true),
+      }),
+    );
+    const login = node.querySelector<HTMLButtonElement>("#official-login")!;
+    expect(login.hidden).toBe(limitReason === "SCOPE");
+    if (limitReason === "SCOPE") return expect(node.textContent).toContain("核对试用账号");
+    expect(node.textContent).toContain("供应商");
+    expect(login.textContent).toBe("重新授权");
+    login.click();
+    await vi.waitFor(() => expect(account).toHaveBeenCalledWith("login", "g"));
+  });
   it.each(["picker", "read"])(
     "rejects an import across account change during %s",
     async (phase) => {

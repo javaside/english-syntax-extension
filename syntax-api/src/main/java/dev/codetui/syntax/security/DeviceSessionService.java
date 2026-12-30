@@ -22,7 +22,9 @@ public class DeviceSessionService {
     private final Clock clock;
     Clock clock() { return clock; }
 
-    DeviceSessionService(JdbcTemplate db, Optional<Clock> clock) {
+    private final dev.codetui.syntax.ai.ManagedProfiles profiles;
+    DeviceSessionService(JdbcTemplate db, Optional<Clock> clock,dev.codetui.syntax.ai.ManagedProfiles profiles) {
+        this.profiles=profiles;
         this.db = db;
         this.clock = clock.orElseGet(Clock::systemUTC);
     }
@@ -73,7 +75,7 @@ public class DeviceSessionService {
         issue(account,client,access,refresh,supplierScope());
     }
 
-    String supplierScope() { return db.queryForObject("select value from supplier_scope",String.class); }
+    String supplierScope() { return profiles.consentScope(); }
 
     @Transactional
     public void issue(UUID account,String client,OAuth2AccessToken access,OAuth2RefreshToken refresh,String scope) {

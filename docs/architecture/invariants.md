@@ -1,5 +1,8 @@
 # 不变量与陷阱
 
+- V15 设备授权绑定供应商与完整基址，不能只显示主机或把换源报成试用账号错误。`DeviceGrantTest` 核对冻结路径及转义，`FirstLearningTest.managedRouting` 核对旧设备拒绝、重新授权后的派发，双端 OfficialAuth 测试守住缓存分区。
+- 受管 API Key 和头值至少 16 字符。单字母会命中正常 JSON 的 `translation` 等字段，不能靠跳过回显检查解决。`ManagedTest` 覆盖短值、继承、替换及跨帧回显；`FirstLearningTest` 覆盖真实网关拒绝回显，试调和普通派发均保留原值子串拦截。
+
 - `Ledger` 在同日首次认领时，仅压力分级扣除当前请求已锁定的预留，否则刚好用满预算会误拒 503 SITE_BUDGET。全桶硬上限仍含本次；新预留、跨日与降级不得扣除。`LedgerTest.sameDayExactHoldCanDispatchOnlyOnce`、`AdminTest.thresholds` 覆盖等额、其他请求触发九成与越限。
 
 - Chrome 空 refresh 不能证明授权失效：断网或 SW 被终止可能丢失轮换响应。保留账号定位但绝不回填旧令牌，`official-auth.test.ts` 覆盖重启、缓存和请求次数。

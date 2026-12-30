@@ -62,7 +62,37 @@ public final class ManagedProfiles {
     }
     static final Settings LEGACY=new Settings("DeepSeek Flash","deepseek",OfficialService.MODEL,"https://api.deepseek.com",
             45000,true,"DEEPSEEK_OFF",8192,1,"CNY","1","2","2","8");
+    // Check pre-upgrade routes before exposing their paths. Freeze scope and versions in one snapshot.
+    public String consentScope() {
+        var versions=new ArrayList<Integer>();
+        String scope=db.query("select value,version from supplier_scope left join routed_models on true",rs->{
+            String value=null;
+            while(rs.next()) {
+                value=rs.getString(1);
+                if(rs.getInt(2)>0) versions.add(rs.getInt(2));
+            }
+            return value;
+        });
+        for(int version:versions) {
+            var row=selected(version);
+            if(row.settings==null) continue;
+            var auth=open(row);
+            for(var pair:JSON.readTree(scope)) {
+                if(!auth.safeFor(pair.get(1).asString()) || auth.contains(pair.get(0).asString())) throw unavailable();
+            }
+        }
+        return scope;
+    }
+    public static String publicBase(String value) {
+        try { return PublicHttps.base(value); }
+        catch(IllegalArgumentException invalid) { throw unavailable(); }
+    }
+    private static final int MIN_SECRET=16;
     record Credentials(String apiKey,Map<String,String> headers) {
+        boolean safeFor(String url) {
+            return apiKey.length()>=MIN_SECRET && headers.values().stream().allMatch(v->v.length()>=MIN_SECRET)
+                    && !contains(url);
+        }
         @Override public String toString() { return "[redacted]"; }
         boolean contains(String text) { return text.contains(apiKey) || headers.values().stream().anyMatch(text::contains); }
     }
@@ -133,8 +163,7 @@ public final class ManagedProfiles {
         try {
             var row=selected(version);
             if(latest) current(row.id,version);
-            open(row);
-            return drafts.available();
+            return open(row).safeFor(row.config().baseUrl) && drafts.available();
         } catch(ResponseStatusException unavailable) { return false; }
     }
     private CompatibleProvider provider(Row row) {
@@ -143,7 +172,9 @@ public final class ManagedProfiles {
         if(!drafts.available()) throw unavailable();
         if(row.settings==null) return drafts.pinned(version,row.price);
         var s=row.config();
-        return new CompatibleProvider(s,s.price(row.price),open(row),net);
+        var auth=open(row);
+        if(!auth.safeFor(s.baseUrl)) throw new ResponseStatusException(CONFLICT,"INVALID_MODEL");
+        return new CompatibleProvider(s,s.price(row.price),auth,net);
     }
     private static void check(boolean ok) { if(!ok) throw new IllegalArgumentException(); }
     private static String text(JsonNode n,String key) {
@@ -206,7 +237,9 @@ public final class ManagedProfiles {
                 check(n.size()==(save?17:4)+extra);
                 String url=PublicHttps.base(text(n,"baseUrl"));
                 boolean same=s!=null && s.baseUrl.equals(url) && (!save || s.provider.equals(text(n,"provider")));
+                if(auth!=null && !same && auth.safeFor(s.baseUrl)) check(!auth.contains(url));
                 auth=credentials(n,same?auth:null);
+                check(auth.safeFor(url));
                 if(!save) {
                     try {
                         var ids=net.models(url,auth,s==null?10000:s.timeoutMs);
@@ -214,6 +247,7 @@ public final class ManagedProfiles {
                     } catch(IOException | RuntimeException failed) { throw new ResponseStatusException(BAD_GATEWAY,"UPSTREAM_UNAVAILABLE"); }
                 }
                 s=settings(n,url);
+                check(!auth.contains(s.provider) && !auth.contains(s.name) && !auth.contains(s.model));
             }
             case "enable","disable","delete" -> {
                 check(old!=null && n.size()==3);

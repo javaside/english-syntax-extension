@@ -55,8 +55,8 @@ class AccountController {
         var recipients=new java.util.ArrayList<String>();
         for(var pair:JSON.readTree(suppliers)) {
             String provider=pair.get(0).asString();
-            String host=java.net.URI.create(pair.get(1).asString()).getHost();
-            recipients.add(host+" · "+("deepseek".equals(provider)?"DeepSeek":provider));
+            String base=dev.codetui.syntax.ai.ManagedProfiles.publicBase(pair.get(1).asString());
+            recipients.add(base+" · "+("deepseek".equals(provider)?"DeepSeek":provider));
         }
         model.addAttribute("suppliers",recipients);
         return "consent";

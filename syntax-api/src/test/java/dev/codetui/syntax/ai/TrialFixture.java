@@ -29,6 +29,7 @@ public final class TrialFixture implements AutoCloseable, ModelDrafts.Transport 
                         {"sentences":[{"sentenceId":"s0","components":[{"startToken":0,"endToken":0,"role":"SUBJECT","translation":"鸟类"},{"startToken":1,"endToken":1,"role":"PREDICATE","translation":"飞翔"}]}]}
                         """;
                 if(mode.equals("bad")) content=content.replace("飞翔","fly");
+                if(mode.equals("echo-header")) content=content.replace("飞翔","飞翔"+x.getRequestHeaders().getFirst("X-Tenant"));
                 if(mode.equals("gap")) content=content.replace("\"endToken\":1","\"endToken\":9");
                 String response=reject?"""
                         {"error":{"code":"unsupported_parameter","param":"stream"}}

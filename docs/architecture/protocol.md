@@ -4,15 +4,17 @@
 
 同一 READY 权限和 CSRF 表单：暂停后 POST `/api/admin/v1/profiles/check` 传 id、version，返回 `{key,id,model,price,policy,epoch,maxMicros}`，model 是全局模型版本，price 是价格版本；明确同意后 POST `/api/admin/v1/profiles/trial`，参数及结果同 W04，usage 新增 cached。GET `/api/admin/v1/routes` 返回 `{version,epoch,routes:{model,core,detail,chat,correction},selected}`，version 是预算版本，与 epoch 均为字符串；selected 含路由上的去重 Profile（含已被草稿覆盖的版本）。POST 同路径传 version、epoch、confirm=ROUTE 和五个平铺版本号，默认 model 必填正整数，四个覆盖项传 0 表示继承。成功 `{saved:true}`，冲突 409 只刷新，不自动重试。仍被引用的配置停用/删除返回 409 PROFILE_IN_USE。管理请求摘要增加可空 modelVersion、priceVersion 和每次尝试的 cached（字符串或 null）。
 
-设备授权页展示本次授权的供应商及主机；授权状态在发出 consent 前冻结，换码和刷新不扩权。学习入口及每次派发都校验完整供应商与地址集合，不匹配 403 ACCESS_REVOKED，须从插件重新授权。
+设备授权页用转义文本展示本次授权的供应商及完整 HTTPS 基址（含路径，禁止凭据、查询、片段）；授权状态在发出 consent 前冻结，换码和刷新不扩权。学习入口及每次派发都校验完整供应商与地址集合，不匹配 403 ACCESS_REVOKED，须从插件重新授权。
 
 `GET /api/admin/v1/profiles` 返回 `{profiles,writable}`；同路径 POST JSON（CSRF、可信来源、管理员二验，最多 16 KiB）含 `action,id,version`，新建或未保存探测用 `0,0`。`save` 另传 `name,provider,model,baseUrl,timeoutMs,stream,thinking,maxOutput,concurrency,currency,exchangeRate,inputPrice,cachePrice,outputPrice`，价格与汇率是十进制字符串。`enable/disable/delete` 只有公共三项。写成功返回 `{id,version,state,settings,priceVersion,verified,headerCount}`，每次新版本须重新验证；冲突 409。`models/probe` 另传 `baseUrl`，只 GET 上游 `/models`，返回 `{models}` 或 `{connected:true}`，502 不妨碍手填模型。保存或探测可带只写 `apiKey,headers`（对象，整组替换），同地址可省略沿用，保存换供应商或更换地址必须提交密钥，缺省头清空。仅允许公网 HTTPS 域名默认端口，禁止重定向与任意请求头。旧 `/models` 仍只管理未升级的 DeepSeek 配置。
+
+受管密钥和每个头值均限 16–1024 个可打印 ASCII 字符（密钥无空格，头值无首尾空格），禁止放入公开字段。旧短值可读配置但保存、探测、试调和派发均拒绝沿用；先暂停，重填密钥、替换或清空旧头，再试调并重新发布。不得用填充伪造供应商要求的短值；不支持这种请求头。
 
 ## W01–W05 本机管理（仅单一 local profile）
 
 W05 `/manage/requests`：仅 READY 的 GET `/api/admin/v1/requests`。沿用无查询串规则，单值请求头 X-Limit（1–50，默认 20）、X-Cursor（上页 next，首次省略），非法 400 INVALID_PAGE。返回 `{items,next}`，末页 next=null。按请求创建时间微秒与请求随机 UUID 的 SHA-256 倒序，滚动 48 小时，先分页请求再展开 attempts。仅显示请求号前八位、UTC 时间、客户端、任务、积分状态、试解析校验结论和尝试摘要。points 是请求 usage，held 是未结算预留；site 是各尝试当前占用总和（未认领仅计未释放预留），人民币六位小数；HELD 在途、UNKNOWN 未核对上界、ESTIMATE 已核对估算，均非供应商账单。无用量为 null，不推断为零。trialValid 仅表示服务端校验，不是启用凭证。缓存命中及预留前拒绝无记录，旧记录随既有留存清理，不另存正文或凭据。
 
-`/api/v1/quota` 保留四种 serviceStatus，附加可空 limitReason（PERSONAL/SITE/SCOPE/COOLDOWN），管理概览 availability 取本人原因或状态。Chrome 兼容无原因旧包；请求时 503 SITE_BUDGET 为全站预留不足或预算保护，429 QUOTA_EXHAUSTED 为个人或追问额度不足，RATE_LIMITED 降低并发。流式错误按已校验的请求号前八位与时间核对，非流式错误不保证有编号。
+`/api/v1/quota` 保留四种 serviceStatus，附加可空 limitReason（PERSONAL/SITE/SCOPE/SUPPLIER_CHANGED/COOLDOWN）。PAUSED 下 SCOPE 仅表示试用账号不匹配；SUPPLIER_CHANGED 只对设备表示供应商或基址变更，Chrome 和 IDEA 提供重新授权，不自动发送学习内容。管理概览 availability 取本人原因或状态。Chrome 兼容无原因旧包；请求时 503 SITE_BUDGET 为全站预留不足或预算保护，429 QUOTA_EXHAUSTED 为个人或追问额度不足，RATE_LIMITED 降低并发。流式错误按已校验的请求号前八位与时间核对，非流式错误不保证有编号。
 
 W04 `/manage/test`：READY 同源 CSRF 表单 POST `/api/admin/v1/models/deepseek-flash/check` 空表单，只查本地与 Redis；返回 key（会话单次 UUID，重查覆盖）、maxMicros（含降级）。同前缀 `/trial` 仅收 key、confirmMicros（等于报价）、text（≤800 UTF-16 单元、1–6 句，每句 ASCII 英文字母占字母至少 60%）。200 返回 key、result、ms、usage、micros；400 输入、401/403 授权、409 冲突、429 限额、502 上游或校验失败、503 配置或预算不可用，均不自动重放。`/scope` 增加 scope=EMERGENCY 紧急全停，解除传 scope=RESET、confirm=RESET 和 epoch，仅恢复为 PAUSED。
 

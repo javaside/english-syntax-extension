@@ -28,6 +28,10 @@ async function act(action:'save'|'models'|'probe'|'enable'|'disable'|'delete'){
     Object.assign(body,probe?{baseUrl:draft.value.baseUrl}:draft.value)
     if(key.value.value) body.apiKey=key.value.value
     const values=Array.from(form.value.querySelectorAll<HTMLInputElement>('[data-header]'),el=>el.value)
+    const secrets=key.value.value?[key.value.value,...values]:values
+    if(secrets.some(v=>v.length<16 || v.length>1024 || draft.value.baseUrl.includes(v))){
+      error.value='密钥和头值须为 16–1024 个字符，不得出现在公开基址中。';return
+    }
     if(new Set(keys.value).size!==keys.value.length || values.some(v=>!v)) {error.value='请求头不能重复或留空。';return}
     if(keys.value.length || clearHeaders.value || changed.value) body.headers=Object.fromEntries(keys.value.map((k,i)=>[k,values[i]]))
     if(probe && !confirm(`将凭据发给 ${draft.value.provider} · ${draft.value.baseUrl}/models，确认信任此地址？`)) return
@@ -67,11 +71,11 @@ async function act(action:'save'|'models'|'probe'|'enable'|'disable'|'delete'){
       </div>
       <label>兼容 API 基址<input v-model="draft.baseUrl" type="url" required placeholder="https://api.example.org/v1"></label>
       <small>仅信任的公网 HTTPS 域名，可含路径，不带端口或参数。自动追加 /chat/completions；探测会携凭据访问 /models。</small>
-      <label>API Key<input ref="key" type="password" :disabled="locked || pending" :required="changed" maxlength="1024" autocomplete="new-password"></label>
-      <small>密钥和头值只写。{{changed?'新增或换源须重填。':`留空保留；输入新值替换密钥。原请求头 ${profile!.headerCount<0?'未知':profile!.headerCount+' 项'}，添加即整组替换。`}}</small>
+      <label>API Key<input ref="key" type="password" :disabled="locked || pending" :required="changed" minlength="16" maxlength="1024" autocomplete="new-password"></label>
+      <small>密钥和头值只写，限 16–1024 个可打印 ASCII 字符，旧短值须替换或清除。基址会公开显示，禁止包含凭据。{{changed?'新增或换源须重填。':`留空保留；输入新值替换密钥。原请求头 ${profile!.headerCount<0?'未知':profile!.headerCount+' 项'}，添加即整组替换。`}}</small>
       <div v-for="(_,i) in keys" :key="i" class="columns">
         <label>头名称<select v-model="keys[i]"><option v-for="name in headerNames" :key="name">{{name}}</option></select></label>
-        <label>头值<input data-header type="password" autocomplete="new-password" required maxlength="1024"></label>
+        <label>头值<input data-header type="password" autocomplete="new-password" required minlength="16" maxlength="1024"></label>
       </div>
       <div class="actions">
         <button type="button" :disabled="keys.length>=8" @click="keys.push(headerNames.find(n=>!keys.includes(n))!)">添加请求头</button>

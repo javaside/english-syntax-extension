@@ -154,10 +154,13 @@ public final class Ledger {
             long remaining=account.remaining(p.accountLimit());
             ServiceStatus status;
             String reason=null;
-            if(!permits(active,accountId) || device!=null && !db.queryForObject("""
-                    select exists(select from devices where id=? and account_id=? and not revoked
-                        and supplier_scope=(select value from supplier_scope))
-                    """,Boolean.class,device,accountId)) { status=ServiceStatus.PAUSED; reason="SCOPE"; }
+            Boolean consent=device==null ? Boolean.TRUE : db.queryForObject("""
+                    select (select supplier_scope=(select value from supplier_scope)
+                            from devices where id=? and account_id=? and not revoked)
+                    """,Boolean.class,device,accountId);
+            if(!permits(active,accountId)) { status=ServiceStatus.PAUSED; reason="SCOPE"; }
+            else if(consent==null) status=ServiceStatus.PAUSED;
+            else if(!consent) { status=ServiceStatus.PAUSED; reason="SUPPLIER_CHANGED"; }
             else if(!configured || expectedVersion!=0 && (expectedVersion!=p.version() || epoch!=active.epoch)) status=ServiceStatus.NOT_CONFIGURED;
             else if(!reachable || db.queryForObject("select paused from quota_active",Boolean.class)) status=ServiceStatus.PAUSED;
             else if(db.queryForObject("select exists(select from quota_pause where account_id=? and until_at>?)",

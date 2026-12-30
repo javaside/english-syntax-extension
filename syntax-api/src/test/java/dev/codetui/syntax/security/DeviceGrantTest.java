@@ -238,6 +238,21 @@ class DeviceGrantTest {
             assertEquals(302, result.getStatus());
             assertTrue(result.getRedirectedUrl().startsWith(CALLBACK + "?code="));
         }
+        @Test void frozenRecipientsIncludePathsAndEscapeLabels() throws Exception {
+            String original=jdbc.queryForObject("select pg_get_viewdef('supplier_scope'::regclass)",String.class);
+            MockHttpServletResponse response;
+            try {
+                jdbc.execute("""
+                    create or replace view supplier_scope as select
+                    '[["<b>vendor</b>","https://example.org/a"],["vendor","https://example.org/b"]]'::text as value
+                    """);
+                response=authorize("idea",CALLBACK,UUID.randomUUID().toString(),"S256");
+            } finally { jdbc.execute("create or replace view supplier_scope as "+original); }
+            var page=mvc.perform(get(java.net.URI.create(response.getRedirectedUrl())).with(user(account)))
+                    .andReturn().getResponse().getContentAsString();
+            assertTrue(page.contains("https://example.org/a") && page.contains("https://example.org/b"));
+            assertTrue(page.contains("&lt;b&gt;vendor&lt;/b&gt;"));
+        }
         @Test void consentCannotMisrepresentClientOrScope() throws Exception {
             var response = authorize("idea", CALLBACK, UUID.randomUUID().toString(), "S256");
             var uri = java.net.URI.create(response.getRedirectedUrl().replace("idea", "chrome"));

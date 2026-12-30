@@ -105,6 +105,19 @@ class OfficialAuthTest {
     assertEquals("access0", auth.learningAccess(null, auth.generation))
   }
 
+  private var limitReason = ""
+  @Test fun supplierChangeKeepsPartitionButRequiresNewConsent() = runBlocking {
+    login()
+    status = "PAUSED"
+    for (reason in listOf("SCOPE", "UNKNOWN", "SUPPLIER_CHANGED")) {
+      limitReason = ",\"limitReason\":\"$reason\""
+      val view = auth.serviceView(false)
+      assertEquals(if (reason == "SUPPLIER_CHANGED") ServiceAction.REAUTHORIZE else ServiceAction.RECHECK, view.primary)
+      assertEquals(id, auth.partition(auth.generation))
+      assertFails { auth.learningAccess(null, auth.generation) }
+    }
+  }
+
   @Test fun firstLearningUsesOneActionWithoutRevealingIdentity() = runBlocking {
     val first = auth.serviceView(false)
     assertEquals(ServiceAction.LOGIN, first.primary)
@@ -143,7 +156,7 @@ class OfficialAuthTest {
         check(bearer == "access$refreshCalls")
         if (offline) throw java.io.IOException("access0")
         if (denied) throw GrantRejected()
-        """{"remaining":12,"resetAt":"2030-01-01T00:00:00Z","serviceStatus":"$status"}"""
+        """{"remaining":12,"resetAt":"2030-01-01T00:00:00Z","serviceStatus":"$status"$limitReason}"""
       }
       "/oauth2/revoke" -> {
         check(form["client_id"] == "idea")

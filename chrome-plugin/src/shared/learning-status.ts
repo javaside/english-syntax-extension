@@ -17,6 +17,11 @@ export function learningStatus(s: OfficialStatus) {
     return { message: "暂时无法连接官方服务。请检查网络后重试，本机缓存仍可用。" };
   if (s.serviceStatus === "NOT_CONFIGURED")
     return { message: "已登录 · 官方服务尚未开通。请联系管理员，本机缓存仍可用。" };
+  if (s.serviceStatus === "PAUSED" && s.limitReason === "SUPPLIER_CHANGED")
+    return {
+      login: "重新授权",
+      message: "官方模型供应商或接收地址已变更。请核对后重新授权，本机缓存仍可用。",
+    };
   if (s.serviceStatus === "PAUSED" && s.limitReason === "SCOPE")
     return { message: "已登录 · 此账号尚未开通，请核对试用账号或联系管理员。本机缓存仍可用。" };
   if (s.serviceStatus === "PAUSED" && s.limitReason === "COOLDOWN")

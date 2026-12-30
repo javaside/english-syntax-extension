@@ -2,6 +2,8 @@
 
 Chrome `official.spec.ts` 用回环假服务切换 EXHAUSTED → AVAILABLE，多窗口换号通过导出分区核对而非在界面暴露 ID。`deploy/local-clients-test.mjs` 另在固定 ID 的本机构建中替换 SW 的 identity 和 fetch，主动关闭发起授权的弹窗页，检查中途切换标签后焦点不变，再主动打开设置验证 NOT_CONFIGURED 与请求清单，不接真实栈。`bash deploy/local-clients.sh --chrome-only` 仅从 HEAD 构建并验证固定 ID 的 `build/local-clients/chrome/`，不执行 Gradle、不替换 IDEA 产物。
 
+供应商变更回归：IDEA `OfficialAuthTest.supplierChangeKeepsPartitionButRequiresNewConsent` 检查旧包、未知原因及重新授权动作；Chrome `official-auth.test.ts` 验证重启后不派发，`options.test.ts` 验证实际点击。`portalBrowser` 在探测前验证短头值拒绝，`FirstLearningTest.managedRouting` 通过回环供应商验证普通派发及回显拒绝。升级 V15 前检查受管凭据长度和公开基址，旧短值需轮换并重新试调、发布。
+
 ## M0 隔离联调（可选，不发布）
 
 根目录 `env -i PATH="$PATH" HOME="$HOME" JAVA_HOME="${JAVA_HOME:-}" bash deploy/local-clients.sh --m0`。要求本地 Node 22、Chrome npm 依赖和 Playwright Chromium、JDK 21、Gradle 离线依赖、本机 Docker socket 和 Testcontainers 镜像。复用 `git archive HEAD` 的 Chrome 本机构建（未提交客户端改动不生效），后端和脚本用当前目录。`--m0` 排除工作树私有配置，默认取 HEAD 的基线，也可通过 `M0_INIT` 传入绝对路径的受信隔离 Gradle init 脚本。Spring 必须先绑定测试端口 127.0.0.1:28765，冲突即失败，不停止已有服务。测试在临时构建目录启动，不读仓库 `.real-local`；PG、Redis、模拟 GitHub、模拟 Flash SSE、英文页均独立动态端口。结束删除临时构建，不覆盖 `build/local-clients`。全量后端可用同一净环境执行 `./gradlew --offline -p syntax-api -PisolatedTests test bootJar`。

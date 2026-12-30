@@ -104,6 +104,11 @@ try {
         await page.getByLabel(field,{exact:true}).fill(value)
       await page.getByLabel('流式响应').uncheck()
       await click('添加请求头')
+      if(index===0){
+        await input.fill('sk-browser-fixture-0123456789')
+        await page.getByLabel('头值').fill('a')
+        await click('检查连接');await show('密钥和头值须为 16–1024 个字符，不得出现在公开基址中。')
+      }
       await page.getByLabel('头值').fill('private-browser-fixture')
     }
     await input.fill('sk-browser-fixture-0123456789'+index)
