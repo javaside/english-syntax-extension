@@ -44,10 +44,20 @@ class LocalLoginTest {
         java.nio.file.Files.writeString(privateDir.resolve("challenge"),
                 now.getEpochSecond()+":"+HexFormat.of().formatHex(digest(code)));
     }
+    private void assertReaderHome(String link) throws Exception {
+        var page = request("/",null);
+        assertEquals(200,page.statusCode());
+        assertTrue(page.body().contains("href=\"" + link + "\""));
+        assertFalse(page.body().contains("/manage"));
+        assertFalse(page.body().contains("管理后台"));
+    }
+
     @Test void bootstrapIsNotSelfEnrollment() throws Exception {
         URI saved=base;
         try(var first=boot(true,"")) {
+            assertReaderHome("/login/page");
             request(begin(),null);
+            assertReaderHome("/account");
             var page=request("/account",null).body();
             assertTrue(page.contains("Spring 本机配置或 IDEA 环境变量") && page.contains("不会自动授权"));
             assertTrue(page.contains("<h2>首次配置本机服务</h2>"));

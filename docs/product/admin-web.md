@@ -4,6 +4,35 @@
 
 **状态：W01–W05 已通过本机隔离验收（模拟上游），`/manage` 和 `/api/admin/v1` 仅在本机 local 环境可用。W06 真人验收待授权。** 本文替代旧计划中“模型密钥由终端配置、日额度由属性文件初始化、管理员借插件代替网页试解析、后台延至 M3”的安排。保留原有 Java 网关、认证、缓存、账本和成本保护。若与旧施工文档冲突，产品范围按本文与 ROADMAP，安全规则从严。
 
+## 本机管理员登录与二次验证
+
+**已经看到「二次验证」页面？** 保持 Java 服务运行，打开 IDEA 底部的 Terminal，在仓库根目录（能看到 `deploy/` 和 `gradlew` 的目录）执行：
+
+```bash
+bash deploy/real-local.sh code
+```
+
+复制终端最后显示的 **24 位口令**（数字和小写字母 `a` 到 `f`），粘贴回 [管理后台](http://127.0.0.1:18765/manage)，点击「验证并查看概览」。不需要重启 Java。口令不是 GitHub 验证码，不发到邮箱，也不用在 Spring 配置里填写。
+
+### 第一次进入后台
+
+1. 在 IDEA 运行 `Server.java`，只启用 `local`。打开 [账号中心](http://127.0.0.1:18765/account)，用 GitHub 登录，记下自己的 **GitHub 数字 ID**，不是用户名或 OAuth Client ID。
+2. 在 IDEA 的 **Run → Edit Configurations → 当前后端启动项 → Environment variables** 中设置 `LOCAL_CONSOLE_GITHUB_ID=你的数字ID`，保留已有 GitHub 登录参数，重启后端。已经能看到二次验证页面就不用再配。
+3. 打开 `http://127.0.0.1:18765/manage`，使用同一 GitHub 账号登录，再按上面的命令生成口令。验证成功后进入服务概览。离开时可点「锁定」。普通插件用户不需要这一步；此命令不用于生产管理后台。
+
+### 常见问题
+
+| 现象 | 处理办法 |
+|---|---|
+| 提示口令错误、已用或过期 | 每个口令只有 **2 分钟、一次尝试**，输错也会失效。重新执行命令，只使用最新一次生成的口令。 |
+| 过几分钟又要求验证 | 管理权限解锁 **5 分钟**，到期或主动锁定后重新生成口令。无需重新配置管理员 ID。 |
+| 提示当前账号无管理权限 | 核对登录账号的数字 ID 和当前 Java 进程的环境变量，换对账号或修正后重启。生成口令不能替代管理员身份。 |
+| 找不到脚本或没有输出 | 在项目根目录的交互式终端中直接运行，不要在 Java 控制台输入，也不要用管道或重定向。 |
+| 刚生成就提示无效 | 确认脚本和 Java 使用同一个仓库的 `.real-local/`。从根目录启动或使用共享 `Syntax Server` 启动项。`challenge` 文件仅含时间与摘要，不能从中找回口令。 |
+| `/manage` 返回 404 | 在仓库根执行 `(cd syntax-portal && npm ci && npm run build)`，确认后端启用 `local`，使用 `127.0.0.1` 而不是 `localhost`。详见[启动手册](../architecture/build-test-release.md)。 |
+
+口令只填入本机管理页，不要分享、截图或写进日志。
+
 ## 为什么先做 W01
 
 除独立的 `syntax-portal/` 外，仍保留 `syntax-api/src/main/resources/templates/{admin,console}.html` 两套表单。W03 后 `LocalConsole` 仅保留验证、锁定、暂停和最近派发；`AdminController` 在 local 不能切策略或解除暂停。`OfficialService` 不再从启动属性创建供应商。继续增加属性、后台模板或插件开关都无法让管理员在网页中完成首次开通。
