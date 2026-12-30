@@ -2,10 +2,12 @@
 import {computed,onBeforeUnmount,ref,watch} from 'vue'
 import {z} from 'zod'
 import {request,profileSchema,type Profile} from './api'
-const props=defineProps<{profile?:Profile,csrf:string,locked:boolean,pending:boolean}>()
+const props=defineProps<{resume?:Profile['settings'],profile?:Profile,csrf:string,locked:boolean,pending:boolean}>()
 const emit=defineEmits<{saved:[Profile],busy:[boolean],block:[],expired:[]}>()
 const original=props.profile?.settings
 const draft=ref<Profile['settings']>(original?{...original}:{name:'',provider:'',baseUrl:'',model:'',timeoutMs:45000,stream:true,thinking:'DEFAULT',maxOutput:8192,concurrency:2,currency:'CNY',exchangeRate:'1',inputPrice:'',cachePrice:'',outputPrice:''})
+if(!original && props.resume) Object.assign(draft.value,props.resume)
+defineExpose({draft})
 const changed=computed(()=>!original || draft.value.baseUrl!==original.baseUrl || draft.value.provider!==original.provider)
 const headerNames=['OpenAI-Organization','OpenAI-Project','X-Tenant','X-Tenant-Id','X-Project-Id','X-Organization-Id','X-Title','X-Client-Id','X-Region']
 const keys=ref<string[]>([]),clearHeaders=ref(false),options=ref<string[]>([])
@@ -15,7 +17,7 @@ function clear(){
   keys.value=[];clearHeaders.value=false;options.value=[];message.value=''
 }
 onBeforeUnmount(clear)
-watch(()=>[draft.value.provider,draft.value.baseUrl],clear,{flush:'sync'})
+watch(()=>[draft.value.provider,draft.value.baseUrl,props.locked],clear,{flush:'sync'})
 async function act(action:'save'|'models'|'probe'|'enable'|'disable'|'delete'){
   if(props.locked || props.pending || !key.value || !form.value) return
   error.value=message.value=''
@@ -62,7 +64,7 @@ async function act(action:'save'|'models'|'probe'|'enable'|'disable'|'delete'){
 </script>
 <template>
 <form ref="form" class="policy" autocomplete="off" @submit.prevent="act('save')">
-  <fieldset :disabled="locked || pending">
+  <fieldset :disabled="pending && !locked">
     <section>
       <h2>{{profile?`编辑 v${profile.version}`:'新增模型'}}</h2>
       <div class="columns">
@@ -73,6 +75,7 @@ async function act(action:'save'|'models'|'probe'|'enable'|'disable'|'delete'){
       <small>仅信任的公网 HTTPS 域名，可含路径，不带端口或参数。自动追加 /chat/completions；探测会携凭据访问 /models。</small>
       <label>API Key<input ref="key" type="password" :disabled="locked || pending" :required="changed" minlength="16" maxlength="1024" autocomplete="new-password"></label>
       <small>密钥和头值只写，限 16–1024 个可打印 ASCII 字符，旧短值须替换或清除。基址会公开显示，禁止包含凭据。{{changed?'新增或换源须重填。':`留空保留；输入新值替换密钥。原请求头 ${profile!.headerCount<0?'未知':profile!.headerCount+' 项'}，添加即整组替换。`}}</small>
+      <fieldset :disabled="locked || pending">
       <div v-for="(_,i) in keys" :key="i" class="columns">
         <label>头名称<select v-model="keys[i]"><option v-for="name in headerNames" :key="name">{{name}}</option></select></label>
         <label>头值<input data-header type="password" autocomplete="new-password" required minlength="16" maxlength="1024"></label>
@@ -83,6 +86,7 @@ async function act(action:'save'|'models'|'probe'|'enable'|'disable'|'delete'){
         <label v-if="!changed && !keys.length"><input type="checkbox" v-model="clearHeaders">清空原请求头</label>
       </div>
       <div class="actions policy"><button type="button" @click="act('probe')">检查连接</button><button type="button" @click="act('models')">获取模型列表</button></div>
+      </fieldset>
       <small role="status">{{message}}</small>
       <label v-if="options.length">可用模型<select @change="draft.model=($event.target as HTMLSelectElement).value"><option value="">请选择</option><option v-for="name in options" :key="name">{{name}}</option></select></label>
       <label>模型名<input required maxlength="160" v-model="draft.model" placeholder="可直接手填"></label>
@@ -107,7 +111,7 @@ async function act(action:'save'|'models'|'probe'|'enable'|'disable'|'delete'){
       </section>
     </div>
     <button class="primary policy" :disabled="locked || pending">{{pending?'处理中…':profile?'保存新版本':'保存草稿'}}</button>
-    <div v-if="profile" class="actions policy">
+    <div v-if="profile && !locked" class="actions policy">
       <button type="button" @click="act(profile.state==='ENABLED'?'disable':'enable')">{{profile.state==='ENABLED'?'停用':'启用'}}</button>
       <button type="button" class="stop" @click="act('delete')">删除</button>
     </div>

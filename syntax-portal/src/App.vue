@@ -11,6 +11,8 @@ const trialPage=location.pathname==='/manage/test'
 const quotaPage = location.pathname==='/manage/quota' || trialPage || requestsPage
 const modelPage = location.pathname==='/manage/models'
 const catalog = ref<api.Catalog>()
+// Only public settings survive an in-page restart check, never credential inputs.
+const restartDraft = ref<api.Profile['settings']>()
 
 const state = ref<api.Session>()
 const snapshot = ref<api.Overview>()
@@ -32,6 +34,7 @@ function clear() {
 
 async function refresh(action?:api.Action, background=false) {
   if (busy.value) return
+  if(action==='lock' || action==='logout') restartDraft.value=undefined
   const current = state.value
   const code = input.value?.value.trim() ?? ''
   if (input.value) input.value.value = ''
@@ -60,6 +63,7 @@ async function refresh(action?:api.Action, background=false) {
       else snapshot.value=data
     }
     state.value = next
+    if(next.stage==='SIGN_IN_REQUIRED' || next.stage==='FORBIDDEN') restartDraft.value=undefined
     if (next.stage==='READY') {
       timer = window.setTimeout(() => refresh(undefined,true),15000)
     } else {
@@ -78,7 +82,7 @@ async function refresh(action?:api.Action, background=false) {
   }
 }
 function resume() { if (!document.hidden) void refresh() }
-function suspend() { clear(); notice.value = failure.value = '' }
+function suspend() { restartDraft.value=undefined; clear(); notice.value = failure.value = '' }
 onMounted(() => {
   const expired = location.hash==='#login-expired'
   if (expired) history.replaceState(null,'',location.pathname)
@@ -136,7 +140,7 @@ onUnmounted(() => {
     <Requests v-else-if="requestsPage && state?.stage==='READY'" @expired="refresh()" />
     <Trial v-else-if="trialPage && state?.stage==='READY'" :csrf="state.csrfToken" @expired="refresh()" />
     <Quota v-else-if="quotaPage && state?.stage==='READY'" :csrf="state.csrfToken" @expired="refresh()" />
-    <Models v-else-if="catalog && state?.stage==='READY'" :initial="catalog" :csrf="state.csrfToken" @expired="refresh()" />
+    <Models v-else-if="catalog && state?.stage==='READY'" :initial="catalog" :resume="restartDraft" @restart-draft="restartDraft=$event" @recheck="refresh()" :csrf="state.csrfToken" @expired="refresh()" />
     <Dashboard v-else-if="snapshot" :data="snapshot" />
   </main>
 </template>

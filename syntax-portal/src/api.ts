@@ -74,6 +74,7 @@ export async function change(path:'scope'|'quota'|'routes',csrf:string,fields:Re
 export type Overview = z.infer<typeof overviewSchema>
 export type Action = 'verify' | 'lock' | 'logout'
 export class DatabaseUnavailable extends Error {}
+export class MissingProfiles extends Error {}
 
 const attempt=z.strictObject({
   ordinal:z.union([z.literal(1),z.literal(2)]),at:z.iso.datetime(),result:z.string().max(100),
@@ -104,7 +105,12 @@ export async function request(path: string, csrf?: string, body?:URLSearchParams
     method:body?(path==='quota'?'PUT':'POST'):'GET', credentials:'same-origin', mode:'same-origin', redirect:'error',
     cache:'no-store', signal:AbortSignal.timeout(path.endsWith('/trial')?255000:path==='profiles' && body?135000:12000), headers, body
   })
-  if (!response.headers.get('content-type')?.includes('application/json')) throw Error()
+  const type=response.headers.get('content-type')??''
+  if(path==='profiles' || path==='models'){
+    if(response.status===401 || response.status===403) return {status:response.status,data:null}
+    if(path==='profiles' && (response.status===404 || response.status===405 || (response.ok && type.includes('text/html')))) throw new MissingProfiles()
+  }
+  if (!type.includes('application/json')) throw Error()
   const data = await response.json()
   if (response.status===503 && data?.error==='DATABASE_UNAVAILABLE') throw new DatabaseUnavailable()
   return {status:response.status,data}

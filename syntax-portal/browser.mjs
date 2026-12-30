@@ -91,8 +91,63 @@ try {
   await click('重新连接')
   await show('尚未设置模型')
   await page.goto(new URL('/',page.url()).href)
+  await page.getByRole('link',{name:'账号与设备'}).click()
   await page.getByRole('link',{name:'管理后台'}).click()
   await page.getByRole('link',{name:'模型管理'}).click()
+  const endpoint=base+'/api/admin/v1/models'
+  for(const legacy of [true,false]){
+    await page.route(endpoint,async route=>{
+      const data=await (await route.fetch()).json()
+      data.writable=false
+      if(legacy) delete data.canInitialize
+      else data.canInitialize=true
+      await route.fulfill({json:data})
+    })
+    if(!legacy) await page.route(base+'/api/admin/v1/profiles',route=>route.fulfill({json:{writable:false,profiles:[]}}))
+    await page.reload()
+    await show('新增模型')
+    if(!legacy) await page.locator('section.step input[type=checkbox]:enabled').waitFor()
+    const requests=[]
+    const record=r=>{if(!r.url().endsWith('/session') || r.method()!=='GET') requests.push(r.method())}
+    page.on('request',record)
+    const fields={'配置名称':'Profile a','供应商':'a','兼容 API 基址':'https://a.example.org','模型名':'fixture-a','超时（毫秒）':'45000','输出上限（Token）':'8192','并发上限':'2','每单位折合人民币（元）':'7','输入单价':'2','缓存命中单价':'1','输出单价':'8'}
+    await page.getByLabel('币种').selectOption('USD')
+    await page.getByLabel('思考策略').selectOption('LOW')
+    await page.getByLabel('流式响应').uncheck()
+    for(const [name,value] of Object.entries(fields)) await page.getByLabel(name,{exact:true}).fill(value)
+    await page.getByText(legacy?'请在 IDEA 重启新版后端，再刷新':'先生成本机主密钥').waitFor()
+    await page.getByText(/未保存.*API Key.*探测.*保存/).waitFor()
+    async function locked(){
+      assert.ok(await page.getByLabel('API Key').isDisabled())
+      for(const name of ['添加请求头','检查连接','获取模型列表','保存草稿']){
+        const button=page.getByRole('button',{name,exact:true})
+        assert.ok(await button.isDisabled())
+        await button.dispatchEvent('click')
+      }
+      await page.locator('form').dispatchEvent('submit')
+      assert.deepEqual(requests,[])
+    }
+    await locked()
+    page.off('request',record)
+    await page.unroute(endpoint)
+    if(!legacy){
+      await page.route(endpoint+'/initialize',route=>route.fulfill({json:{restart:true}}))
+      await page.getByLabel(/我已备份/).check();await click('确认初始化')
+      await page.getByText(/初始化完成/).waitFor()
+      page.on('request',record)
+      await locked()
+      page.off('request',record)
+      await page.unroute(endpoint+'/initialize')
+      await page.unroute(base+'/api/admin/v1/profiles')
+      await click('重新检查')
+      await page.locator('input[type=password]:enabled').waitFor()
+      for(const [name,value] of Object.entries(fields)) assert.equal(await page.getByLabel(name,{exact:true}).inputValue(),value)
+      assert.equal(await page.getByLabel('API Key').inputValue(),'')
+      await page.getByLabel('币种').selectOption('CNY')
+      await page.getByLabel('思考策略').selectOption('DEFAULT')
+    }
+  }
+  console.error('Chromium '+base+' V13 and initialization drafts, zero sends, rechecked')
   const accept=()=>page.once('dialog',d=>d.accept())
   await page.setViewportSize({width:375,height:812})
   for (const [index,button] of ['保存草稿','保存新版本','保存草稿'].entries()) {

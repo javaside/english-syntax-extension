@@ -47,6 +47,22 @@ test('最近调用按请求扣分，翻页失权清空',async()=>{
 })
 const catalog = {provider:'deepseek',model:'deepseek-flash',version:0,updatedAt:null,writable:true,
   priceVersion:20261229,inputRate:2,outputRate:8,maxInput:131072,maxOutput:8192}
+test.each([404,405,503,403])('配置接口 %i 区分版本、网络与授权',async status=>{
+  history.replaceState(null,'','/manage/models')
+  mount(ready,[200,{...catalog,canInitialize:false}],[status,{}],verify)
+  const upgrade='请在 IDEA 重启新版后端，再刷新'
+  await vi.waitFor(()=>expect(text()).toContain(status===403?'二次验证':status===503?'网络':upgrade))
+  if(status===403 || status===503) expect(text()).not.toContain(upgrade)
+  expect(document.querySelector('input[type=password]:enabled[autocomplete=new-password]')).toBeNull()
+})
+test('旧版即便声明可写也不接收凭据',async()=>{
+  history.replaceState(null,'','/manage/models')
+  const fetch=mount(ready,[200,catalog],[200,inventory])
+  await vi.waitFor(()=>expect(text()).toContain('请在 IDEA 重启新版后端，再刷新'))
+  expect(document.querySelector('input[name=provider]:enabled')).not.toBeNull()
+  expect(document.querySelector('input[type=password]:disabled')).not.toBeNull()
+  expect(fetch).toHaveBeenCalledTimes(2)
+})
 test('模型管理缺主密钥时不收集凭据',async()=>{
   history.replaceState(null,'','/manage/models')
   mount(ready,[200,{...catalog,writable:false}])
@@ -57,7 +73,7 @@ test('模型管理缺主密钥时不收集凭据',async()=>{
 })
 test('空库显式确认，重启前不接收密钥',async()=>{
   history.replaceState(null,'','/manage/models')
-  const request=mount(ready,[200,{...catalog,writable:false,canInitialize:true}],[200,{restart:true}])
+  const request=mount(ready,[200,{...catalog,writable:false,canInitialize:true}],[200,{writable:false,profiles:[]}],[200,{restart:true}])
   await vi.waitFor(()=>expect(text()).toContain('确认初始化'))
   const button=document.querySelector<HTMLButtonElement>('button.initialize')!
   expect(button.disabled).toBe(true)
@@ -67,12 +83,33 @@ test('空库显式确认，重启前不接收密钥',async()=>{
   await vi.waitFor(()=>expect(text()).toContain('IDEA'))
   expect(request).toHaveBeenLastCalledWith('/api/admin/v1/models/initialize',expect.objectContaining({method:'POST',headers:expect.objectContaining({'X-CSRF-TOKEN':'fresh'})}))
   document.querySelector('form')!.dispatchEvent(new Event('submit'))
-  expect(request).toHaveBeenCalledTimes(3)
+  expect(request).toHaveBeenNthCalledWith(3,'/api/admin/v1/profiles',expect.objectContaining({method:'GET'}))
+  expect(request).toHaveBeenCalledTimes(4)
   expect(document.querySelector<HTMLInputElement>('input[type=password]')?.disabled).toBe(true)
+})
+test('初始化后切回页面、重新验证和检查只保留普通草稿',async()=>{
+  history.replaceState(null,'','/manage/models')
+  const empty={...catalog,writable:false,canInitialize:true}
+  const active={...catalog,canInitialize:false}
+  mount(ready,[200,empty],[200,{writable:false,profiles:[]}],[200,{restart:true}],verify,[200,{stage:'READY'}],ready,[200,active],[200,inventory])
+  await vi.waitFor(()=>expect(text()).toContain('确认初始化'))
+  const provider=()=>document.querySelector<HTMLInputElement>('input[name=provider]')!
+  provider().value='draft';provider().dispatchEvent(new Event('input'))
+  document.querySelector<HTMLInputElement>('input[type=checkbox]')!.click()
+  const init=document.querySelector<HTMLButtonElement>('button.initialize')!
+  await vi.waitFor(()=>expect(init.disabled).toBe(false));init.click()
+  await vi.waitFor(()=>expect(text()).toContain('重新检查'))
+  document.dispatchEvent(new Event('visibilitychange'))
+  await vi.waitFor(()=>expect(text()).toContain('二次验证'))
+  expect(provider()).toBeNull()
+  document.querySelector('form')!.dispatchEvent(new Event('submit'))
+  await vi.waitFor(()=>expect(text()).toContain('Alpha'))
+  expect(provider().value).toBe('draft')
+  expect(document.querySelector<HTMLInputElement>('input[type=password]')!.value).toBe('')
 })
 test('轮换冲突清空密钥且不重放',async()=>{
   history.replaceState(null,'','/manage/models')
-  const request=mount(ready,[200,{...catalog,version:1,updatedAt:'2026-12-29T12:00:00Z'}],[200,inventory],[409,{}])
+  const request=mount(ready,[200,{...catalog,canInitialize:false,version:1,updatedAt:'2026-12-29T12:00:00Z'}],[200,inventory],[409,{}])
   await vi.waitFor(()=>expect(text()).toContain('替换密钥'))
   const field=document.querySelector<HTMLInputElement>('input[type=password]')!
   field.value='sk-fake-only-0123456789'
@@ -87,7 +124,7 @@ const profile={id:3,version:8,priceVersion:4000000008,state:'ENABLED',verified:f
 const inventory={writable:true,profiles:[profile]}
 test('换源立即清除秘密且探测不能复用旧配置',async()=>{
   history.replaceState(null,'','/manage/models')
-  const fetch=mount(ready,[200,catalog],[200,inventory])
+  const fetch=mount(ready,[200,{...catalog,canInitialize:false}],[200,inventory])
   await vi.waitFor(()=>expect(text()).toContain('Alpha'))
   const key=document.querySelector<HTMLInputElement>('input[type=password]')!
   key.value='fixture'
