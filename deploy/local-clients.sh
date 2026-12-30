@@ -16,6 +16,7 @@ git archive HEAD "${inputs[@]}" | tar -x -C "$work"
 ln -s "$PWD/chrome-plugin/node_modules" "$work/chrome-plugin/node_modules"
 export SYNTAX_OFFLINE_E2E=1 npm_config_offline=true
 export VITE_OFFICIAL_ORIGIN=http://127.0.0.1:18765 VITE_OFFICIAL_ID=gncenmibgbfjkolajppdkpehhomdlcna
+if [[ ${1:-} == --m0 ]]; then export VITE_OFFICIAL_ORIGIN=http://127.0.0.1:28765; fi
 unset VITE_DEV_OFFICIAL_ID VITE_DEV_OFFICIAL_ORIGIN NODE_ENV
 (
   cd "$work"
@@ -58,7 +59,13 @@ JS
   ./gradlew --offline --no-configuration-cache -x buildSearchableOptions :intellij-plugin:buildPlugin :intellij-plugin:test --tests '*OfficialAuthTest.oneCallbackPerGrant'
 )
 if [[ ${1:-} == --m0 ]]; then
-  "${isolated[@]}" ./gradlew --offline -p syntax-api m0 -Pextension="$work/chrome-plugin/dist"
+  # Never package the working tree's private local settings in the fixture.
+  init=${M0_INIT:-$work/m0.gradle}
+  if [[ -z ${M0_INIT:-} ]]; then
+    git archive HEAD syntax-api/src/main/resources/application-local.properties | tar -x -C "$work"
+    printf '%s\n' "allprojects { afterEvaluate { p -> p.sourceSets.main.resources.exclude 'application-local.properties'; p.processResources.from(new File(p.file(p.property('extension')).parentFile.parentFile,'syntax-api/src/main/resources')) } }" > "$init"
+  fi
+  "${isolated[@]}" ./gradlew --offline -p syntax-api -I "$init" -PisolatedTests m0 -Pextension="$work/chrome-plugin/dist"
   exit 0
 fi
 node deploy/local-clients-test.mjs "$work/chrome-plugin/dist"

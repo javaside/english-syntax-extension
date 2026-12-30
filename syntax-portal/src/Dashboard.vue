@@ -4,11 +4,11 @@ defineProps<{ data: Overview }>()
 const scopes = { EMERGENCY:'紧急全停', PAUSED:'已暂停', TRIAL:'仅本人试用', TRIAL_UNAVAILABLE:'原试用范围不可用（试用身份已变化）', OPEN:'所有授权账号' }
 const steps = {
   CHECK_REDIS:['限流服务不可用','请部署者恢复 Redis 连接，然后刷新检查。'],
-  SET_MODEL:['尚未设置模型','请在模型管理中保存 DeepSeek Flash 密钥。保存不会产生费用。'],
+  SET_MODEL:['尚未设置模型','请在模型管理中新增兼容模型并保存凭据。保存不会产生费用。'],
   DRAFT:['模型草稿待验证','密钥已保存。试解析并确认启用前，草稿不会用于学习请求。'],
   CHECK_LEDGER:['账本配置不完整','请部署者检查账本摘要密钥，然后刷新检查。'],
   SET_POLICY:['需要核对积分与预算','请设置每人积分、全站预算和请求限流。首次保存保持暂停。'],
-  SET_SCOPE:['已验证模型','请核对服务范围。启用付费请求需要单独确认。'],
+  SET_SCOPE:['已验证模型','请在积分与预算发布默认模型和任务分配，再核对服务范围。启用付费请求需要单独确认。'],
   RUN_TEST:['尚未试解析','下一步是试解析，确认模型能正常响应。请先暂停普通请求。']
 }
 const labels = {database:'数据库',redis:'限流服务（Redis）',model:'模型',ledger:'账本密钥',limits:'请求限流',policy:'积分与预算策略',trial:'试解析'}

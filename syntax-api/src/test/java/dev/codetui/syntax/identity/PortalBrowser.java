@@ -10,8 +10,8 @@ public final class PortalBrowser {
     public static void main(String[] args) throws Exception {
         var stack = new LocalLoginTest();
         LocalLoginTest.privateDir = Files.createDirectory(Path.of("console"));
-        try(var upstream=new dev.codetui.syntax.ai.TrialFixture()) {
-            stack.transport=upstream;
+        try(var upstream=new dev.codetui.syntax.ai.TrialFixture();var second=new dev.codetui.syntax.ai.TrialFixture()) {
+            stack.transport=upstream.network(second);
             stack.browserCallback=true;
             stack.startDependencies();
             stack.subject = 43;
@@ -49,6 +49,7 @@ public final class PortalBrowser {
                 }
                 assertEquals(0,child.waitFor());
                 assertEquals(true,upstream.browserPassed());
+                assertEquals(true,second.secondPassed());
             } finally { child.destroyForcibly(); }
         } finally { stack.stop(); }
     }

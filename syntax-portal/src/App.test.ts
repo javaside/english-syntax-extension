@@ -33,8 +33,8 @@ test('概览区分全站预算和个人积分',async()=>{
 test('最近调用按请求扣分，翻页失权清空',async()=>{
   history.replaceState(null,'','/manage/requests')
   const at='2026-12-29T12:00:00Z', next='1234567890123456:'+ 'b'.repeat(64)
-  const attempt={at,result:'流式被拒',denied:null,tokens:null,meter:'UNKNOWN',yuan:'0.100000'}
-  const request=mount(ready,[200,{next,items:[{number:'1234abcd',at,client:'CHROME',task:'CHAT',status:'USED',points:'3',held:'0',site:'0.200000',attempts:[{...attempt,ordinal:1},{...attempt,ordinal:2,result:'供应商已返回',meter:'ESTIMATE'}]}]}],[403,{}],verify)
+  const attempt={at,result:'流式被拒',denied:null,tokens:null,cached:null,meter:'UNKNOWN',yuan:'0.100000'}
+  const request=mount(ready,[200,{next,items:[{modelVersion:2,priceVersion:4000000002,number:'1234abcd',at,client:'CHROME',task:'CHAT',status:'USED',points:'3',held:'0',site:'0.200000',attempts:[{...attempt,ordinal:1},{...attempt,ordinal:2,result:'供应商已返回',meter:'ESTIMATE'}]}]}],[403,{}],verify)
   await vi.waitFor(()=>expect(text()).toContain('已扣 3 积分'))
   document.querySelector<HTMLButtonElement>('section button')!.click()
   await vi.waitFor(()=>expect(text()).toContain('降级 · 供应商已返回'))
@@ -72,15 +72,38 @@ test('空库显式确认，重启前不接收密钥',async()=>{
 })
 test('轮换冲突清空密钥且不重放',async()=>{
   history.replaceState(null,'','/manage/models')
-  const request=mount(ready,[200,{...catalog,version:1,updatedAt:'2026-12-29T12:00:00Z'}],[409,{}])
+  const request=mount(ready,[200,{...catalog,version:1,updatedAt:'2026-12-29T12:00:00Z'}],[200,inventory],[409,{}])
   await vi.waitFor(()=>expect(text()).toContain('替换密钥'))
-  const field=document.querySelector('input')!
+  const field=document.querySelector<HTMLInputElement>('input[type=password]')!
   field.value='sk-fake-only-0123456789'
   document.querySelector('form')!.dispatchEvent(new Event('submit'))
   expect(field.value).toBe('')
   await vi.waitFor(()=>expect(text()).toContain('其他'))
-  expect(request).toHaveBeenCalledTimes(3)
-  expect(request).toHaveBeenLastCalledWith('/api/admin/v1/models/deepseek-flash/rotate',expect.objectContaining({headers:expect.objectContaining({'X-CSRF-TOKEN':'fresh'})}))
+  document.querySelector('form')!.dispatchEvent(new Event('submit'))
+  expect(request).toHaveBeenCalledTimes(4)
+  expect(request).toHaveBeenLastCalledWith('/api/admin/v1/profiles',expect.objectContaining({headers:expect.objectContaining({'X-CSRF-TOKEN':'fresh','Content-Type':'application/json'})}))
+})
+const profile={id:3,version:8,priceVersion:4000000008,state:'ENABLED',verified:false,headerCount:2,settings:{name:'Alpha',provider:'example',model:'a',baseUrl:'https://example.org',timeoutMs:45000,stream:true,thinking:'DEFAULT',maxOutput:512,concurrency:2,currency:'CNY',exchangeRate:'1',inputPrice:'2',cachePrice:'1',outputPrice:'8'}}
+const inventory={writable:true,profiles:[profile]}
+test('换源立即清除秘密且探测不能复用旧配置',async()=>{
+  history.replaceState(null,'','/manage/models')
+  const fetch=mount(ready,[200,catalog],[200,inventory])
+  await vi.waitFor(()=>expect(text()).toContain('Alpha'))
+  const key=document.querySelector<HTMLInputElement>('input[type=password]')!
+  key.value='fixture'
+  const provider=document.querySelector<HTMLInputElement>('input[name=provider]')!
+  provider.value='another'; provider.dispatchEvent(new Event('input'))
+  expect(key.value).toBe('')
+  Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='检查连接')!.click()
+  expect(fetch).toHaveBeenCalledTimes(3)
+})
+test('拒绝其他版本报价',async()=>{
+  history.replaceState(null,'','/manage/test')
+  mount(ready,[200,inventory],[200,{key:crypto.randomUUID(),id:3,model:7,price:profile.priceVersion,maxMicros:100}])
+  await vi.waitFor(()=>expect(text()).toContain('Alpha'))
+  Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='检查配置')!.click()
+  await vi.waitFor(()=>expect(text()).toContain('无法检查配置'))
+  expect(text()).not.toContain('配置检查通过')
 })
 
 test.each([
@@ -144,7 +167,8 @@ test('剩余金额及积分恰好等于预留下界时不误报不足',async()=>
   history.replaceState(null,'','/manage/quota')
   mount(ready,[200,{scope:'PAUSED',points:'75',chat:'70',version:'20261229',epoch:'5',model:2,
     site:'0.100000',used:'0.020000',reserved:'0.005000',pressure:'OPEN',limits:'1,2,3,4,5,6',minimum:'0.075000',minimumPoints:75,
-    verified:false,tried:false,digest:true,redis:true,compatible:true}])
+    verified:false,tried:false,digest:true,redis:true,compatible:true}],
+    [200,{version:'20261229',epoch:'5',routes:{model:0,core:0,detail:0,chat:0,correction:0},selected:[]}],[200,inventory])
   await vi.waitFor(()=>expect(text()).toContain('保存预算与限流'))
   expect(text()).not.toContain('不足一次基础解析')
 })

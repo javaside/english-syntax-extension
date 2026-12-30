@@ -42,6 +42,10 @@ dd { margin:0; color:#805020; font-weight:500; overflow-wrap:anywhere }
 .ok { color:#10675c }
 .money { margin-bottom:14px }
 .money dd { font-size:19px; color:inherit; font-variant-numeric:tabular-nums }
+main,button { overflow-wrap:anywhere }
+.columns > * { min-width:0 }
+select { display:block; width:100%; min-height:46px; margin:6px 0 20px; padding:8px; font:inherit; border:1px solid #c5d1d5; border-radius:8px; background:white; color:inherit }
+input[type=checkbox] { width:20px; min-height:20px; margin:10px 8px 10px 0; vertical-align:middle; accent-color:#10675c }
 @media(max-width:700px) {
   .columns { grid-template-columns:100% }
   .gate { margin-top:6vh }

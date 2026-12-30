@@ -1,6 +1,18 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { change, policy, type Policy } from './api'
+import { change, policy, routes, profiles, describe, type Routing, type Profile, type Policy } from './api'
+const routing=ref<Routing>(),available=ref<Profile[]>([]),writable=ref(false)
+const labels={model:'默认模型',core:'基础解析',detail:'详解（含整句）',chat:'追问',correction:'纠正'}
+const choice=ref({model:0,core:0,detail:0,chat:0,correction:0})
+const changed=computed(()=>Object.entries(choice.value).some(([k,v])=>routing.value?.routes[k as keyof typeof labels]!==v))
+function candidates(k:keyof typeof labels){
+  const previous=routing.value?.selected.find(p=>p.version===routing.value?.routes[k])
+  return previous && !available.value.some(p=>p.version===previous.version)?[previous,...available.value]:available.value
+}
+const destinations=computed(()=>[...new Set(Object.values(choice.value))].filter(Boolean).map(v=>{
+  const p=[...available.value,...routing.value?.selected??[]].find(p=>p.version===v)!
+  return `${describe(p)} · ${p.settings.provider} · ${p.settings.baseUrl}`
+}))
 const props=defineProps<{csrf:string}>()
 const emit=defineEmits<{expired:[]}>()
 const scopes={EMERGENCY:'紧急全停',PAUSED:'已暂停',TRIAL:'仅本人试用',OPEN:'所有授权账号',TRIAL_UNAVAILABLE:'本人身份已变化，请暂停'}
@@ -18,7 +30,10 @@ const warning=computed(()=>{
   if(d.site!==site.value && remaining*10n<=cap) return '保存后达到九成预算，将暂停详解。'
   if(d.site!==site.value && remaining*5n<=cap) return '保存后达到八成预算，请核对。'
   if(remaining<micros(d.minimum) || Number(points.value)<d.minimumPoints) return '剩余预算或积分不足一次基础解析预留。'
-  if(Number(chat.value)<66) return '追问积分不足以预留 8192 个输出 Token。'
+  const chatVersion=routing.value?.routes.chat || routing.value?.routes.model
+  const settings=routing.value?.selected.find(p=>p.version===chatVersion)?.settings
+  if(settings && Number(chat.value)<Math.ceil(settings.maxOutput*Number(settings.outputPrice)*Number(settings.exchangeRate)/1000))
+    return `追问积分不足以预留 ${settings.maxOutput} 个输出 Token。`
   return ''
 })
 const dirty=computed(()=>{
@@ -27,33 +42,47 @@ const dirty=computed(()=>{
 })
 const ready=computed(()=>{
   const d=data.value
-  return d && d.scope==='PAUSED' && d.compatible && d.digest && d.redis && d.verified && !dirty.value && !pending.value && !blocked.value && d.pressure!=='ALL'
+  return d && writable.value && routing.value?.routes.model && !changed.value && d.scope==='PAUSED' && d.compatible && d.digest && d.redis && routing.value.selected.every(p=>p.verified) && !dirty.value && !pending.value && !blocked.value && d.pressure!=='ALL'
 })
 let sequence=0
-async function run(action:'load'|'save'|'PAUSED'|'OPEN'|'TRIAL'|'EMERGENCY'|'RESET') {
+async function run(action:'load'|'save'|'routes'|'PAUSED'|'OPEN'|'TRIAL'|'EMERGENCY'|'RESET') {
   const current=data.value
+  if(action==='routes' && !confirm(`确认立即发布以下模型？不改变开放范围，供应商或基址变化需重新授权。\n${destinations.value.join('\n')}`)) return
   if(action==='RESET' && !confirm('确认解除紧急全停？普通请求仍暂停，允许单次付费试解析。')) return
   const enabling=action==='OPEN'||action==='TRIAL'
-  if(enabling && (!ready.value || !window.confirm(`确认向${action==='OPEN'?'所有授权账号':'本人授权设备'}开放 DeepSeek 付费请求并承担费用？`))) return
+  if(enabling && (!ready.value || !window.confirm(`确认向${action==='OPEN'?'所有授权账号':'本人授权设备'}开放付费请求并承担费用？\n${destinations.value.join('\n')}`))) return
   const id=++sequence
   pending.value=true
   notice.value=error.value=''
   try {
     if(action!=='load') {
-      const result=await change(action==='save'?'quota':'scope',props.csrf,action==='PAUSED'||action==='EMERGENCY'?{scope:action}:
+      const result=action==='routes'?await change('routes',props.csrf,{
+        ...Object.fromEntries(Object.entries(choice.value).map(([k,v])=>[k,String(v)])),version:current!.version,epoch:current!.epoch,confirm:'ROUTE'
+      }):await change(action==='save'?'quota':'scope',props.csrf,action==='PAUSED'||action==='EMERGENCY'?{scope:action}:
         action==='RESET'?{scope:action,confirm:action,epoch:current!.epoch}:
         action==='save'?{version:current!.version,points:points.value,chat:chat.value,site:site.value,limits:limits.value.join(',')}:
-        {scope:action,confirm:action,version:current!.version,epoch:current!.epoch,model:String(current!.model)})
+        {scope:action,confirm:action,version:current!.version,epoch:current!.epoch,model:String(routing.value!.routes.model)})
       if(id!==sequence) return
       if(result==='expired') return emit('expired')
-      if(result==='invalid') { error.value='请填正数。追问不得超过总积分；金额最多 9 位整数、6 位小数。'; return }
+      if(result==='invalid') { error.value=action!=='save'?'请刷新并核对已验证版本与开放范围。':'请填正数。追问不得超过总积分；金额最多 9 位整数、6 位小数。'; return }
       if(result==='conflict') { blocked.value=true; error.value='版本冲突或启用条件未满足，请刷新核对后再操作。'; return }
-      notice.value=action==='PAUSED'?'已暂停新请求。':action==='save'?'已保存，服务范围未变。':'已更新服务范围。'
+      notice.value=action==='routes'?'已发布，服务范围未变。':action==='PAUSED'?'已暂停新请求。':action==='save'?'已保存，服务范围未变。':'已更新服务范围。'
       data.value=undefined
     }
     const d=await policy()
     if(id!==sequence) return
     if(!d) return emit('expired')
+    routing.value=undefined
+    if(d.site && d.digest){
+      const [r,list]=await Promise.all([routes(),profiles()])
+      if(id!==sequence) return
+      if(!r || !list) return emit('expired')
+      if(r.version!==d.version || r.epoch!==d.epoch) throw Error()
+      writable.value=list.writable
+      if(!list.writable) error.value='请在模型管理核对主密钥并恢复原件。'
+      routing.value=r;choice.value={...r.routes}
+      available.value=list.profiles.filter(p=>list.writable && p.state==='ENABLED' && p.verified && p.headerCount>=0)
+    }
     data.value=d
     blocked.value=false
     points.value=d.points; chat.value=d.chat; site.value=d.site??''
@@ -82,7 +111,9 @@ onMounted(()=>run('load'))
     <div v-if="notice" role="status">{{ notice }}</div>
     <div v-if="error" role="alert">{{ error }}</div>
     <template v-if="data">
-      <div v-if="!data.verified">当前草稿未通过试解析或无法解密，不可启用。</div>
+      <div v-if="!data.site">请先保存预算，再试解析。</div>
+      <div v-else-if="!routing?.routes.model">试解析后，请在下方选择并发布默认模型。</div>
+      <a href="/manage/models">模型管理</a>
       <div v-if="!data.digest || !data.redis" role="alert">请部署者检查{{ !data.digest?'账本摘要密钥':'Redis' }}。仍可保存预算。</div>
       <div v-if="!data.compatible" role="alert">策略与当前价格不兼容，请检查数据库，不能覆盖。</div>
       <a v-if="data.model && data.site" href="/manage/test">试解析</a>
@@ -92,6 +123,21 @@ onMounted(()=>run('load'))
   <template v-if="data">
     今日全站估算：已用 {{ data.used }} 元 · 预留 {{ data.reserved }} 元 · 上限 {{ data.site??'未设置' }} {{ data.site?'元':'' }}
     <div v-if="pressure[data.pressure]" role="alert">{{ pressure[data.pressure] }}</div>
+    <section v-if="routing" class="policy">
+      <h2>任务分配 · 第 {{routing.epoch}} 代</h2>
+      <p>只可新选已验证的启用版本。编辑不切换，原位置可保留旧版。修复沿用原任务。变更供应商或基址后需在插件重新授权。</p>
+      <div class="columns">
+        <label v-for="(title,k) in labels" :key="k">{{title}}
+          <select :aria-label="title" v-model="choice[k]" :disabled="pending || blocked">
+            <option :value="0" :disabled="k==='model'">{{k==='model'?'请选择':'继承默认'}}</option>
+            <option v-for="p in candidates(k)" :value="p.version" :key="p.version">{{describe(p)}}</option>
+          </select>
+        </label>
+      </div>
+      <div v-for="dest in destinations" :key="dest">{{dest}}</div>
+      <small>发布立即影响新请求。请先保存预算修改。向所有账号开放前，须用同一组分配仅本人试用，再暂停。</small>
+      <button class="primary" :disabled="!writable || !choice.model || !changed || pending || blocked || dirty" @click="run('routes')">发布任务分配</button>
+    </section>
     <form v-if="data.model && data.compatible" class="policy" @submit.prevent="run('save')">
       <div class="columns">
         <section>
@@ -99,7 +145,7 @@ onMounted(()=>run('load'))
           <label>每人每日积分<input v-model="points" inputmode="numeric" required pattern="[1-9][0-9]{0,15}"></label>
           <label>其中追问上限<input v-model="chat" inputmode="numeric" required pattern="[1-9][0-9]{0,15}"></label>
           <label>全站每日预算（元）<input v-model="site" inputmode="decimal" required maxlength="16"></label>
-          <small>一次基础解析至少预留 {{ data.minimumPoints }} 积分、{{ data.minimum }} 元，实际随输入增加。修复和降级可能另计费。</small>
+          <small>基础解析预留参考：{{ data.minimumPoints }} 积分、{{ data.minimum }} 元。未发布时仅为参考，实际按所选版本和输入计算。修复和降级可能另计费。</small>
           <div v-if="warning" role="alert">{{ warning }}</div>
         </section>
         <section>

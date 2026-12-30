@@ -1,5 +1,7 @@
 # English Syntax Learning —— 英语句法学习（双平台）
 
+本机配套服务的管理员请看[网页开通与模型切换](docs/product/first-learning.md#管理员开通步骤)：保存配置 → 设置预算 → 逐版本试解析 → 发布默认和任务分配 → 仅本人试用。普通读者无需填写服务密钥。以下插件自配示例不属于后台设置；本机服务尚未完成真人付费验收。
+
 [![CI](https://github.com/javaside/english-syntax-extension/actions/workflows/ci.yml/badge.svg)](https://github.com/javaside/english-syntax-extension/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/javaside/english-syntax-extension)](https://github.com/javaside/english-syntax-extension/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/javaside/english-syntax-extension/total?label=downloads)](https://github.com/javaside/english-syntax-extension/releases)

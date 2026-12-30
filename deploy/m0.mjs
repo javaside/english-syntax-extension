@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 const { chromium, expect } = createRequire(new URL('../chrome-plugin/package.json', import.meta.url))('@playwright/test');
 const [, , dir, subject] = process.argv;
-const origin = 'http://127.0.0.1:18765';
+const origin = 'http://127.0.0.1:28765';
 const id = 'gncenmibgbfjkolajppdkpehhomdlcna';
 const ctx = await chromium.launchPersistentContext('', {
   channel: 'chromium', headless: true, args: [`--disable-extensions-except=${dir}`, `--load-extension=${dir}`,
@@ -164,6 +164,11 @@ try {
     await click('验证并查看概览');
     await show('尚未设置模型');
     await link('模型管理');
+    // Preserve the recipient of the device grant issued before configuration.
+    for (const [label,value] of Object.entries({'配置名称':'Fixture','供应商':'deepseek','兼容 API 基址':'https://api.deepseek.com','模型名':'deepseek-flash','输入单价':'2','缓存命中单价':'2','输出单价':'8'})) {
+      await panel.getByLabel(label,{exact:true}).fill(value);
+    }
+    await panel.getByLabel('思考策略').selectOption('DEEPSEEK_OFF');
     await panel.getByLabel('API Key').fill('sk-fixture-only-0123456789');
     await click('保存草稿');
     await show('草稿已保存，尚未验证。');
@@ -184,6 +189,10 @@ try {
     await click('付费试解析一次');
     await show('修好了');
     await link('前往仅本人试用');
+    await panel.getByLabel('默认模型').selectOption('1');
+    panel.once('dialog',d=>d.accept());
+    await click('发布任务分配');
+    await show('已发布，服务范围未变。');
     await enable();
     await account.locator('#official-status').click();
     await expect(account.getByText(/今日剩余 1998/)).toBeVisible();

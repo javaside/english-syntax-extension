@@ -42,7 +42,28 @@ public final class TrialFixture implements AutoCloseable, ModelDrafts.Transport 
                 x.getResponseBody().write(response.getBytes(UTF_8));
             }
         });
+        server.createContext("/models",x->{
+            try(x) {
+                byte[] data="{\"data\":[{\"id\":\"fixture-a\"}]}".getBytes(UTF_8);
+                x.getResponseHeaders().set("Content-Type","application/json");
+                x.sendResponseHeaders(200,data.length);
+                x.getResponseBody().write(data);
+            }
+        });
         server.start();
+    }
+    public Object network(TrialFixture other) {
+        return new PublicHttps(uri->{
+            var target=switch(uri.getHost()) {
+                case "a.example.org" -> server;
+                case "b.example.org" -> other.server;
+                default -> throw new AssertionError("Unknown fixture host");
+            };
+            return URI.create("http://127.0.0.1:"+target.getAddress().getPort()+uri.getPath());
+        });
+    }
+    public boolean secondPassed() {
+        return keys.equals(List.of("Bearer sk-browser-fixture-01234567892")) && bodies.getFirst().contains("fixture-b");
     }
     public CompatibleProvider create(String key) { return CompatibleProvider.flash(server.getAddress().getPort(),key); }
     public void close() { server.stop(0); }

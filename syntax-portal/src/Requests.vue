@@ -27,7 +27,7 @@ onMounted(()=>load())
 <template>
   <a href="/manage">返回概览</a>
   <h1>最近调用</h1>
-  <p>近 48 小时 · 按预留时间倒序。缓存命中和预留前拒绝不入账。若找不到请求，请先核对试用范围、暂停、积分与预算；遇限流请减少并发，稍后再试。</p>
+  <p>近 48 小时 · 按预留时间倒序。插件本地缓存命中和预留前拒绝不入账，供应商缓存按配置计价。若找不到请求，请先核对试用范围、暂停、积分与预算；遇限流请减少并发，稍后再试。</p>
   <p v-if="busy">正在读取账本…</p>
   <p v-else-if="failed" role="alert">读取失败，请检查连接并刷新。</p>
   <template v-else-if="page">
@@ -40,11 +40,12 @@ onMounted(()=>load())
       <p v-if="!row.attempts.length">未派发，请刷新或核对授权、暂停状态与预算。</p>
       <button v-else :aria-expanded="selected===i" @click="selected=selected===i?-1:i">{{ selected===i?'收起详情':'查看详情' }}</button>
       <div v-if="selected===i">
+        <div>模型版本 {{row.modelVersion??'未知'}} · 价格版本 {{row.priceVersion??'未知'}}</div>
         <b v-if="row.client==='ADMIN'">{{ row.trialValid===true?'服务端解析校验通过':row.trialValid===false?'服务端解析校验失败，请检查输入及模型输出格式':'无服务端校验结论' }}</b>
         <article v-for="a in row.attempts" :key="a.ordinal">
           <strong>{{ a.ordinal===1?'首派':'降级' }} · {{ a.result }}</strong>
           <small>{{ a.at }}</small>
-          <div>输入 / 输出 / 隐藏 token：{{ a.tokens ?? '无用量明细' }}</div>
+          <div>输入 / 输出 / 隐藏 token：{{ a.tokens ?? '无用量明细' }} · 其中缓存输入 {{a.cached??'未知'}}</div>
           <div>{{ meters[a.meter] }} {{ a.yuan }} 元</div>
           <b v-if="a.denied">降级未派发，{{ a.denied==='ACCESS'?'请重新授权设备':'请核对预算、暂停与试用范围' }}</b>
         </article>

@@ -13,9 +13,10 @@ public final class ChromeLearning {
         var stack = new LocalLoginTest();
         LocalLoginTest.privateDir = Files.createDirectory(Path.of("console"));
         try(var model = new ChromeModel()) {
-            stack.transport=model;
+            stack.transport=model.network();
+            stack.browserCallback=true;
             stack.startDependencies();
-            stack.app = stack.boot(true,"42",18765,null);
+            stack.app = stack.boot(true,"42",28765,null);
             stack.issue("0123456789abcdef01234567");
             var db = new JdbcTemplate(new org.springframework.jdbc.datasource.DriverManagerDataSource(
                     stack.db.getJdbcUrl(),stack.db.getUsername(),stack.db.getPassword()));

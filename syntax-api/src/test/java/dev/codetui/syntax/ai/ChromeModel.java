@@ -15,13 +15,20 @@ public final class ChromeModel implements AutoCloseable, ModelDrafts.Transport {
         return CompatibleProvider.flash(http.getAddress().getPort(),key);
     }
 
+    public Object network() {
+        return new PublicHttps(uri->{
+            if(!"api.deepseek.com".equals(uri.getHost())) throw new AssertionError("Unexpected destination");
+            return java.net.URI.create("http://127.0.0.1:"+http.getAddress().getPort()+uri.getPath());
+        });
+    }
     public ChromeModel() throws Exception {
         http = HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
 
         http.createContext("/chat/completions", x -> {
             try(x) {
                 var wire = JSON.readTree(x.getRequestBody());
-                if (!"POST".equals(x.getRequestMethod()) || !"/chat/completions".equals(x.getRequestURI().toString())
+                if (!"Bearer sk-fixture-only-0123456789".equals(x.getRequestHeaders().getFirst("Authorization"))
+                        || !"POST".equals(x.getRequestMethod()) || !"/chat/completions".equals(x.getRequestURI().toString())
                         || !"deepseek-flash".equals(wire.path("model").asString(""))
                         || !JSON.createObjectNode().put("type","disabled").equals(wire.path("thinking"))
                         || wire.has("reasoning_effort") || !wire.path("stream").isBoolean() || !wire.path("stream").asBoolean()) {

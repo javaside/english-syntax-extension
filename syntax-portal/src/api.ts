@@ -20,7 +20,7 @@ const overviewSchema = z.object({
   budget:z.object({unit:z.literal('CNY'),used:amount,reserved:amount,limit:amount.nullable()})
 })
 const catalogSchema = z.strictObject({
-  provider:z.literal('deepseek'),model:z.literal('deepseek-flash'),version:z.int().nonnegative(),
+  provider:z.string().min(1),model:z.string().min(1),version:z.int().nonnegative(),
   updatedAt:z.iso.datetime().nullable(),writable:z.boolean(),canInitialize:z.boolean().optional(),priceVersion:z.int(),
   inputRate:z.number().positive(),outputRate:z.number().positive(),maxInput:z.int(),maxOutput:z.int()
 })
@@ -31,17 +31,24 @@ export async function models() {
   if (status!==200) throw Error()
   return catalogSchema.parse(data)
 }
-export async function save(current:Catalog,csrf:string,apiKey:string) {
-  const {provider,model,version}=current
-  const {status,data}=await request(version?'models/deepseek-flash/rotate':'models',csrf,
-    new URLSearchParams({provider,model,version:String(version),apiKey}))
-  if (status===401 || status===403) return 'expired'
-  if (status===409) return 'conflict'
-  if (status===400) return 'invalid'
-  if (status===503 && data?.error==='MASTER_UNAVAILABLE') return 'locked'
-  if (status!==200 || data?.version!==version+1) throw Error()
-  return catalogSchema.parse(data)
+const str=z.string(), version=z.int().nonnegative()
+export const profileSchema=z.strictObject({id:z.int().positive(),version:z.int().positive(),priceVersion:z.int(),
+  state:z.enum(['ENABLED','DISABLED','DELETED']),verified:z.boolean(),headerCount:z.int(),
+  settings:z.strictObject({name:str,provider:str,model:str,baseUrl:str,timeoutMs:z.int(),stream:z.boolean(),thinking:str,
+    maxOutput:z.int(),concurrency:z.int(),currency:str,exchangeRate:str,inputPrice:str,cachePrice:str,outputPrice:str})})
+export type Profile=z.infer<typeof profileSchema>
+const inventory=z.strictObject({profiles:z.array(profileSchema),writable:z.boolean()})
+const routing=z.strictObject({version:str,epoch:str,selected:z.array(profileSchema),routes:z.strictObject({model:version,core:version,detail:version,chat:version,correction:version})})
+export type Routing=z.infer<typeof routing>
+async function read<T>(path:string,schema:z.ZodType<T>) {
+  const {status,data}=await request(path)
+  if(status===401 || status===403) return
+  if(status!==200) throw Error()
+  return schema.parse(data)
 }
+export const profiles=()=>read('profiles',inventory)
+export const routes=()=>read('routes',routing)
+export const describe=(p:Profile)=>`${p.settings.name} · v${p.version} · ${p.settings.model}`
 const quotaSchema=z.strictObject({
   scope:overviewSchema.shape.scope,version:z.string().regex(/^\d+$/),epoch:z.string().regex(/^\d+$/),model:z.int().nonnegative(),
   site:amount.nullable(),points:z.string().regex(/^\d*$/),chat:z.string().regex(/^\d*$/),
@@ -56,7 +63,7 @@ export async function policy() {
   if(status!==200) throw Error()
   return quotaSchema.parse(data)
 }
-export async function change(path:'scope'|'quota',csrf:string,fields:Record<string,string>) {
+export async function change(path:'scope'|'quota'|'routes',csrf:string,fields:Record<string,string>) {
   const {status,data}=await request(path,csrf,new URLSearchParams(fields))
   if(status===401 || status===403) return 'expired'
   if(status===409) return 'conflict'
@@ -71,11 +78,11 @@ export class DatabaseUnavailable extends Error {}
 const attempt=z.strictObject({
   ordinal:z.union([z.literal(1),z.literal(2)]),at:z.iso.datetime(),result:z.string().max(100),
   denied:z.enum(['ACCESS','POLICY']).nullable(),tokens:z.string().regex(/^\d+ \/ \d+ \/ \d+$/).nullable(),
-  meter:z.enum(['HELD','UNKNOWN','ESTIMATE']),yuan:amount
+  cached:z.string().regex(/^\d+$/).nullable(),meter:z.enum(['HELD','UNKNOWN','ESTIMATE']),yuan:amount
 })
 const page=z.strictObject({
   items:z.array(z.strictObject({
-    number:z.string().regex(/^[a-f0-9]{8}$/),at:z.iso.datetime(),client:z.enum(['CHROME','IDEA','ADMIN','未知']),
+    modelVersion:version.nullable(),priceVersion:version.nullable(),number:z.string().regex(/^[a-f0-9]{8}$/),at:z.iso.datetime(),client:z.enum(['CHROME','IDEA','ADMIN','未知']),
     task:z.enum(['CORE','DETAIL','SENTENCE_DETAILS','CHAT','CORRECTION','REPAIR','未知']),
     status:z.enum(['RESERVED','DISPATCHED','FALLBACK','USED','CANCELLED','RELEASED','UNKNOWN']),
     points:z.string().regex(/^\d+$/),held:z.string().regex(/^\d+$/),site:amount,trialValid:z.boolean().nullable().optional(),attempts:z.array(attempt).max(2)
@@ -88,13 +95,14 @@ export async function requests(cursor?:string) {
   if(status!==200) throw Error()
   return page.parse(data)
 }
-export async function request(path: string, csrf?: string, body?:URLSearchParams,cursor?:string) {
+export async function request(path: string, csrf?: string, body?:URLSearchParams|string,cursor?:string) {
   const headers: Record<string,string> = {Accept:'application/json'}
+  if(typeof body==='string') headers['Content-Type']='application/json'
   if(cursor) headers['X-Cursor']=cursor
   if (csrf) headers['X-CSRF-TOKEN'] = csrf
   const response = await fetch('/api/admin/v1/'+path, {
     method:body?(path==='quota'?'PUT':'POST'):'GET', credentials:'same-origin', mode:'same-origin', redirect:'error',
-    cache:'no-store', signal:AbortSignal.timeout(path.endsWith('/trial')?135000:12000), headers, body
+    cache:'no-store', signal:AbortSignal.timeout(path.endsWith('/trial')?255000:path==='profiles' && body?135000:12000), headers, body
   })
   if (!response.headers.get('content-type')?.includes('application/json')) throw Error()
   const data = await response.json()
