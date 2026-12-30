@@ -327,6 +327,12 @@ class LocalLoginTest {
         stage(401,"SIGN_IN_REQUIRED");
     }
 
+    @Test void operatorSeesManagementOnlyOnAccountPage() throws Exception {
+        request(begin(),null);
+        assertTrue(request("/account",null).body().contains("href=\"/manage\""));
+        assertReaderHome("/account");
+    }
+
     @Test void localConsole() throws Exception {
         assertTrue(request("/",null).body().contains("/sample"));
         assertTrue(request("/sample",null).body().contains("<article"));

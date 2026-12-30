@@ -62,12 +62,7 @@ class AccountController {
         return "consent";
     }
 
-    private void navigation(Principal user,HttpServletRequest request,Model model) {
-        model.addAttribute("operator",user!=null && console.filter(c->c.operator(request,user)).isPresent());
-    }
-
-    @GetMapping("/") String home(Principal user,HttpServletRequest request,Model model) {
-        navigation(user,request,model);
+    @GetMapping("/") String home(Principal user, Model model) {
         model.addAttribute("signedIn",user!=null);
         return "home";
     }
@@ -75,7 +70,7 @@ class AccountController {
 
     @GetMapping("/account")
     String page(Principal user,HttpSession session,HttpServletRequest request,Model model) {
-        navigation(user,request,model);
+        model.addAttribute("operator",user!=null && console.filter(c->c.operator(request,user)).isPresent());
         UUID id = account(user);
         String github=LoginController.githubId(session,id);
         model.addAttribute("github",github);
