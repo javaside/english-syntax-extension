@@ -1,10 +1,12 @@
 # 模块地图
 
+- 多模型后端 `syntax-api`：V14 在 `model_draft` 追加逻辑配置与不可变状态，`model_latest` 按配置取最新。`ai/ManagedProfiles` 负责管理、版本绑定和价格，`ModelDrafts` 保留旧版 AAD，`PublicHttps` 使用 Apache HttpClient 5 锁定公网 DNS 地址并复核 TLS 对端，`CompatibleProvider` 共用 SSE/缓冲解析。保存不写活动指针或验证结果。
+
 W05 `syntax-portal/src/Requests.vue` 展开同页派发详情；`identity/ManagementApi` 复核权限，`LocalManagement.requests` 单次查询请求及尝试。`V13__recent_requests.sql` 添加游标索引与可空试解析校验位，旧记录不推断。`Ledger.summary` 区分个人和站点限制，供概览、账号页及 Chrome 共用。
 
 W04 `syntax-portal/src/Trial.vue` 展示单次报价和拆解；`src/learning.ts` 与 `worker.mjs` 复用 Chrome 语言模块。`ai/AdminTrial.java` 在服务端构造、结算并验证受限任务；`V12__admin_trial.sql` 区分无设备 ADMIN 和普通请求，持久化全停及成功证据。
 
-W03 `syntax-portal/src/Quota.vue` 管理积分、预算、限流和服务范围；`ManagementApi` 调用 `OfficialService` 原子切换，`Admission` 动态读取策略。`V11__managed_quota.sql` 增加六窗、验证证据、活动模型引用及一次性标记；`deploy/bootstrap-unused.sql` 只供 `real-local.sh bootstrap-unused` 核验未使用旧卷，网页 `identity/LocalKeyBootstrap` 经 `real-local.sh web-proof` 校验原卷和集群身份，在 JDBC 独立事务中锁表并消耗同一许可；两条路径共用 `local-master.py` 独占发放两把独立密钥。
+W03 `syntax-portal/src/Quota.vue` 管理积分、预算、限流和服务范围；`ManagementApi` 调用 `OfficialService` 原子切换，`Admission` 动态读取策略。`V11__managed_quota.sql` 增加六窗、验证证据、活动模型引用及一次性标记；`deploy/bootstrap-unused-v14.sql` 只供 `real-local.sh bootstrap-unused` 核验未使用旧卷，网页 `identity/LocalKeyBootstrap` 经 `real-local.sh web-proof` 校验原卷和集群身份，在 JDBC 独立事务中锁表并消耗同一许可；两条路径共用 `local-master.py` 独占发放两把独立密钥。
 
 W02 `syntax-portal/src/Models.vue` 从概览进入，复用 App 会话与 api.ts；`syntax-api` 的 `ai/ModelMaster.java` 仅读取外置或本机私有主密钥，`ai/ModelDrafts.java` 管理固定目录、加密、版本冲突和按版本构造受限供应商。`V10__model_drafts.sql` 只追加，独立于派发；`deploy/local-master.py` 由 real-local.sh 在检查本机卷后调用。
 

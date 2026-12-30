@@ -86,6 +86,7 @@ class LocalLoginTest {
             assertEquals(status,admin("quota",null).statusCode());
             for(String endpoint:List.of("quota","scope","models/deepseek-flash/check","models/deepseek-flash/trial"))
                 assertEquals(status,admin(endpoint,"scope=PAUSED","Origin",base.toString(),"X-CSRF-TOKEN",s.get("csrfToken").asString()).statusCode());
+            assertEquals(status,admin("profiles",null).statusCode());
             assertEquals(status,admin("models",null).statusCode());
             assertEquals(status,admin("models/initialize","confirm=UNUSED-INSTALLATION","Origin",base.toString(),"X-CSRF-TOKEN",s.get("csrfToken").asString()).statusCode());
             assertEquals(status,admin("models",DRAFT,"Origin",base.toString(),"X-CSRF-TOKEN",s.get("csrfToken").asString()).statusCode());
@@ -94,6 +95,36 @@ class LocalLoginTest {
     }
     static final String DRAFT="provider=deepseek&model=deepseek-flash&version=0&apiKey=sk-test-only-0123456789abcdef";
     static final String ROTATE="models/deepseek-flash/rotate";
+    void managedProfiles(String[] headers) throws Exception {
+        String data="""
+            {"action":"save","id":0,"version":0,"name":"Second","provider":"custom","model":"abc",
+             "baseUrl":"https://example.org/v1","apiKey":"private-key","headers":{"X-Tenant":"private-value"},
+             "timeoutMs":5000,"stream":true,"thinking":"DEFAULT","maxOutput":512,"concurrency":2,
+             "currency":"USD","exchangeRate":"7.1","inputPrice":"1","cachePrice":"0.5","outputPrice":"2"}
+            """;
+        var save=profile(data,headers);
+        assertEquals(200,save.statusCode());
+        assertFalse(save.body().contains("private"));
+        assertEquals(3,json.readTree(save.body()).get("version").asInt());
+        assertEquals(4,json.readTree(save.body()).get("id").asInt());
+        String edit=data.replace("\"id\":0,\"version\":0","\"id\":4,\"version\":3").replace("\"apiKey\":\"private-key\",\"headers\":{\"X-Tenant\":\"private-value\"},","");
+        assertEquals(400,profile(edit.replace("example.org","other.org"),headers).statusCode());
+        assertEquals(400,profile(data.replace("X-Tenant","X-Forwarded-For"),headers).statusCode());
+        assertEquals(400,profile(data.replace("example.org","127.0.0.1"),headers).statusCode());
+        assertEquals(200,profile(edit,headers).statusCode());
+        assertEquals(409,profile(edit,headers).statusCode());
+        var list=admin("profiles",null);
+        assertFalse(list.body().contains("private"));
+        assertEquals(2,json.readTree(list.body()).path("profiles").size());
+        int v=4;
+        for(String action:List.of("disable","enable","delete"))
+            assertEquals(200,profile("{\"id\":4,\"version\":"+(v++)+",\"action\":\""+action+"\"}",headers).statusCode());
+        assertEquals(1,json.readTree(admin("profiles",null).body()).path("profiles").size());
+    }
+    HttpResponse<String> profile(String body,String[] headers) throws Exception {
+        return browser.send(HttpRequest.newBuilder(base.resolve(ADMIN+"profiles")).headers(headers)
+                .header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofString(body)).build(),HttpResponse.BodyHandlers.ofString());
+    }
     @Test void modelDrafts() throws Exception {
         URI saved=base;
         var sql=app.getBean(org.springframework.jdbc.core.JdbcTemplate.class);
@@ -129,6 +160,8 @@ class LocalLoginTest {
             assertFalse(list.body().matches("(?s).*(only|cipher|nonce|apiKey|operator).*"));
             assertEquals(2,sql.queryForObject("select count(distinct nonce) from drafts.model_draft where position('only'::bytea in ciphertext)=0",Integer.class));
             assertEquals(0,sql.queryForObject("select count(*) from drafts.quota_attempt",Integer.class));
+            managedProfiles(headers);
+            assertEquals(2,json.readTree(admin("models",null).body()).get("version").asInt());
             String budget="version=0&site=1.000001&points=900&chat=400&limits=60,120,120,4,8,8";
             for(String bad:List.of(budget+"&points=1",budget.replace("400","901"),budget.replace("1.000001","0.0000001"),budget.replace("60,","0,")))
                 assertEquals(400,admin("quota",bad,headers).statusCode());
@@ -604,7 +637,7 @@ class LocalLoginTest {
         try(var pg=new PostgreSQLContainer("postgres:17-alpine").withDatabaseName("syntax_real").withUsername("syntax_real")) {
             pg.start();
             org.flywaydb.core.Flyway.configure().dataSource(pg.getJdbcUrl(),pg.getUsername(),pg.getPassword()).load().migrate();
-            pg.copyFileToContainer(org.testcontainers.utility.MountableFile.forClasspathResource("bootstrap-unused.sql"),"/tmp/proof.sql");
+            pg.copyFileToContainer(org.testcontainers.utility.MountableFile.forClasspathResource("bootstrap-unused-v14.sql"),"/tmp/proof.sql");
             String[] cmd={"psql","-XqAtw","-v","ON_ERROR_STOP=1","-U","syntax_real","-d","syntax_real","-f","/tmp/proof.sql"};
             var occupied=pg.execInContainer("psql","-XqAtw","-v","ON_ERROR_STOP=1","-U","syntax_real","-d","syntax_real",
                     "-c","insert into model_draft(version,model,price_version,master_id,nonce,ciphertext,operator) values(1,'deepseek-flash',20261229,repeat('a',32)::bytea,repeat('b',12)::bytea,'sealed','fixture')",

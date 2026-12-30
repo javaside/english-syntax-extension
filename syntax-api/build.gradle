@@ -7,13 +7,17 @@ java {
     toolchain.languageVersion = JavaLanguageVersion.of(21)
 }
 
-repositories { mavenCentral() }
+repositories {
+    mavenCentral()
+    gradlePluginPortal { content { includeGroupByRegex 'org[.]apache[.]httpcomponents.*' } }
+}
 
 dependencyLocking { lockAllConfigurations() }
 
 dependencies {
     implementation platform(org.springframework.boot.gradle.plugin.SpringBootPlugin.BOM_COORDINATES)
     implementation 'org.springframework.boot:spring-boot-starter-webmvc'
+    implementation 'org.apache.httpcomponents.client5:httpclient5:5.6.5'
     implementation 'org.springframework.boot:spring-boot-starter-data-redis'
     implementation 'org.springframework.boot:spring-boot-starter-security'
     implementation 'org.springframework.security:spring-security-oauth2-client'
@@ -35,7 +39,7 @@ processResources {
     from('../shared-fixtures/contracts.json') { into 'shared-prompts/v1' }
 }
 
-processTestResources { from('../deploy/bootstrap-unused.sql') }
+processTestResources { from('../deploy/bootstrap-unused-v14.sql') }
 
 test {
     useJUnitPlatform()

@@ -30,8 +30,10 @@ class ManagementApi {
     private final PortalFiles files=new PortalFiles(Path.of("").toAbsolutePath());
 
     private final LocalKeyBootstrap bootstrap;
-    ManagementApi(LocalKeyBootstrap bootstrap,LocalManagement management,LoginController login,GithubLogin github,OfficialService official,Admission admission,
+    private final dev.codetui.syntax.ai.ManagedProfiles profiles;
+    ManagementApi(dev.codetui.syntax.ai.ManagedProfiles profiles,LocalKeyBootstrap bootstrap,LocalManagement management,LoginController login,GithubLogin github,OfficialService official,Admission admission,
                   dev.codetui.syntax.ai.ModelDrafts drafts,dev.codetui.syntax.ai.AdminTrial trials) {
+        this.profiles=profiles;
         this.bootstrap=bootstrap;
         this.trials=trials;
         this.drafts=drafts;
@@ -64,6 +66,8 @@ class ManagementApi {
                     .requestMatchers(HttpMethod.GET,"/manage","/manage/","/manage/models","/manage/quota","/manage/test","/manage/requests","/manage/assets/*",API+"session",API+"overview").permitAll()
                     .requestMatchers(HttpMethod.POST,API+"login",API+"verify",API+"lock",API+"logout").permitAll()
                     .requestMatchers(HttpMethod.GET,API+"requests",API+"models",API+"quota").permitAll()
+                    .requestMatchers(HttpMethod.GET,API+"profiles").permitAll()
+                    .requestMatchers(HttpMethod.POST,API+"profiles").permitAll()
                     .requestMatchers(HttpMethod.PUT,API+"quota").permitAll()
                     .requestMatchers(HttpMethod.POST,API+"scope",API+"models/deepseek-flash/check",API+"models/deepseek-flash/trial").permitAll()
                     .requestMatchers(HttpMethod.POST,API+"models",API+"models/initialize",API+"models/deepseek-flash/rotate").permitAll()
@@ -104,6 +108,35 @@ class ManagementApi {
         } catch(org.springframework.dao.DuplicateKeyException busy) {
             return ResponseEntity.status(409).body(Map.of("error","BUSY"));
         } catch(IllegalStateException expired) { return denied(); }
+    }
+    @GetMapping(API+"profiles")
+    ResponseEntity<?> profiles(HttpServletRequest r,Principal principal) {
+        if(!management.trusted(r)) return denied();
+        var session=r.getSession();
+        synchronized(session) {
+            var state=stage(session,principal);
+            if(state!=Stage.READY) return ResponseEntity.status(state.status).body(Map.of("stage",state));
+            return ResponseEntity.ok(profiles.list(official.digestReady()));
+        }
+    }
+    @PostMapping(value=API+"profiles",consumes=MediaType.APPLICATION_JSON_VALUE)
+    ResponseEntity<?> profile(HttpServletRequest r,Principal principal) throws IOException {
+        if(!management.trusted(r)) return denied();
+        var session=r.getSession();
+        synchronized(session) {
+            var state=stage(session,principal);
+            if(state!=Stage.READY) return ResponseEntity.status(state.status).body(Map.of("stage",state));
+            if(!official.digestReady()) return ResponseEntity.status(503).body(Map.of("error","MASTER_UNAVAILABLE"));
+            byte[] body=r.getInputStream().readNBytes(16385);
+            try {
+                require(body.length<=16384 && r.getQueryString()==null);
+                return ResponseEntity.ok(profiles.change(body,"github:"+management.allowed));
+            } catch(org.springframework.web.server.ResponseStatusException failure) {
+                return ResponseEntity.status(failure.getStatusCode()).body(Map.of("error",failure.getReason()));
+            } catch(IllegalArgumentException invalid) {
+                return ResponseEntity.badRequest().body(Map.of("error","INVALID_MODEL"));
+            } finally { java.util.Arrays.fill(body,(byte)0); }
+        }
     }
     @GetMapping(API+"models")
     ResponseEntity<?> models(HttpServletRequest r,Principal principal) {

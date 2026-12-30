@@ -12,7 +12,9 @@ import java.util.function.Consumer;
 import static dev.codetui.syntax.ai.Job.JSON;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
-/** Only OfficialService selects the HTTPS destination. No URL comes from configuration or a job. */
+import dev.codetui.syntax.ai.ManagedProfiles.*;
+
+/** Real requests use a pinned public destination. JDK loopback client is fixture-only. */
 final class CompatibleProvider implements Provider, AutoCloseable {
     private final HttpClient http;
     private final URI endpoint;
@@ -31,31 +33,51 @@ final class CompatibleProvider implements Provider, AutoCloseable {
         return new CompatibleProvider(loopback(port,"/chat/completions"),key,OfficialService.rules(),true);
     }
     static CompatibleProvider flash(String key) {
-        return new CompatibleProvider(URI.create("https://api.deepseek.com/chat/completions"),key,OfficialService.rules(),true);
+        var s=ManagedProfiles.LEGACY;
+        return new CompatibleProvider(s,s.price(OfficialService.VERSION),new Credentials(key,Map.of()),new PublicHttps());
     }
-    boolean containsCredential(String response) { return response.contains(key); }
+    private final Settings settings;
+    private final Credentials credentials;
+    private final PublicHttps net;
+    CompatibleProvider(Settings settings,Price price,Credentials credentials,PublicHttps net) {
+        this.settings=settings;
+        this.credentials=credentials;
+        this.net=net;
+        key=credentials.apiKey();
+        http=null;
+        endpoint=null;
+        flash=true;
+        var limits=new EnumMap<Job.Task,TaskRules.Limit>(Job.Task.class);
+        int max=settings.maxOutput(),input=OfficialService.MAX_INPUT;
+        for(var task:Job.Task.values()) limits.put(task,new TaskRules.Limit(input,max,price.micros(input,max,0)));
+        rules=new TaskRules(price.version(),input+max,0,settings.timeoutMs(),limits);
+    }
+    boolean containsCredential(String response) { return credentials.contains(response); }
     boolean isFlash() { return flash; }
     private CompatibleProvider(URI endpoint,String key,TaskRules rules,boolean flash) {
         if(key==null || key.isBlank()) throw new IllegalArgumentException();
         this.rules=Objects.requireNonNull(rules);
+        settings=flash?ManagedProfiles.LEGACY:null;
+        credentials=new Credentials(key,Map.of());
+        net=null;
         this.key=key;
         this.endpoint=endpoint;
         this.flash=flash;
         http=HttpClient.newBuilder().proxy(HttpClient.Builder.NO_PROXY).version(HttpClient.Version.HTTP_1_1)
                 .followRedirects(HttpClient.Redirect.NEVER).connectTimeout(Duration.ofMillis(rules.silenceMillis())).build();
     }
-    public void close() { http.close(); }
+    public void close() { if(http!=null) http.close(); }
 
     static int minimumInput(Job.Task task,String prompt) {
-        return 1024+body(task,prompt,OfficialService.MAX_OUTPUT,true,true).length;
+        return 1024+body(task,prompt,OfficialService.MAX_OUTPUT,true,ManagedProfiles.LEGACY).length;
     }
-    private static byte[] body(Job.Task task,String prompt,int max,boolean stream,boolean flash) {
-        var data=JSON.createObjectNode().put("model",flash?OfficialService.MODEL:"local-fixture")
+    private static byte[] body(Job.Task task,String prompt,int max,boolean stream,Settings s) {
+        var data=JSON.createObjectNode().put("model",s==null?"local-fixture":s.model())
                 .put("max_tokens",max).put("stream",stream);
-        if(flash) {
-            data.putObject("thinking").put("type","disabled");
-            if(task!=Job.Task.CHAT) data.putObject("response_format").put("type","json_object");
-        } else data.put("reasoning_effort","none");
+        String thinking=s==null?"NONE":s.thinking();
+        if(thinking.equals("DEEPSEEK_OFF")) data.putObject("thinking").put("type","disabled");
+        else if(!thinking.equals("DEFAULT")) data.put("reasoning_effort",thinking.toLowerCase(Locale.ROOT));
+        if(s!=null && task!=Job.Task.CHAT) data.putObject("response_format").put("type","json_object");
         if(stream) data.putObject("stream_options").put("include_usage",true);
         data.putArray("messages").addObject().put("role","user").put("content",prompt);
         return JSON.writeValueAsBytes(data);
@@ -63,25 +85,35 @@ final class CompatibleProvider implements Provider, AutoCloseable {
 
     public Plan prepare(Job.Task task,String prompt) {
         int max=rules.limits().get(task).outputTokens();
-        byte[] streaming=body(task,prompt,max,true,flash), buffered=body(task,prompt,max,false,flash);
+        boolean stream=settings==null || settings.stream();
+        byte[] streaming=body(task,prompt,max,stream,settings), buffered=body(task,prompt,max,false,settings);
         var bounds=rules.check(task,prompt,inputBound(Math.max(streaming.length,buffered.length)));
-        return new Plan(bounds,(fallback,delta)->exchange(fallback?buffered:streaming,max,!fallback,delta));
+        return new Plan(bounds,(fallback,delta)->exchange(fallback?buffered:streaming,max,stream && !fallback,delta));
     }
 
     // Conservative estimate, not a tokenizer guarantee. Include provider-side chat framing.
     private int inputBound(int bytes) { return flash ? Math.addExact(bytes,1024) : bytes; }
 
     private Outcome exchange(byte[] bytes,int max,boolean stream,Consumer<String> delta) {
-        var request=HttpRequest.newBuilder(endpoint).header("Authorization","Bearer "+key)
-                .header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofByteArray(bytes)).build();
         var reader=new Reader(inputBound(bytes.length),max,delta);
         Thread worker=Thread.currentThread();
         Thread timer=Thread.startVirtualThread(()->reader.watch(worker));
         try {
+            if(net!=null) return net.send(settings.baseUrl(),credentials,rules.silenceMillis(),bytes,
+                    (status,type,input)->parse(reader,stream,status,type,input));
+            var request=HttpRequest.newBuilder(endpoint).header("Authorization","Bearer "+key)
+                    .header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofByteArray(bytes)).build();
             var response=http.send(request,HttpResponse.BodyHandlers.ofInputStream());
-            try(var input=response.body(); var in=new BufferedReader(new InputStreamReader(new Limited(input),UTF_8.newDecoder()))) {
-                String type=response.headers().firstValue("Content-Type").orElse("").split(";",2)[0].trim();
-                int status=response.statusCode();
+            try(var input=response.body()) {
+                return parse(reader,stream,response.statusCode(),response.headers().firstValue("Content-Type").orElse("").split(";",2)[0].trim(),input);
+            }
+        } catch(InterruptedException | IOException | RuntimeException failure) {
+            return new Outcome(Kind.PLATFORM_ERROR,reader.usage,reader.emitted,
+                    reader.expired() || failure instanceof HttpTimeoutException || failure instanceof SocketTimeoutException ? Reason.TIMEOUT : reader.failure);
+        } finally { timer.interrupt(); }
+    }
+    private Outcome parse(Reader reader,boolean stream,int status,String type,InputStream input) throws IOException {
+                var in=new BufferedReader(new InputStreamReader(new Limited(input),UTF_8.newDecoder()));
                 reader.failure=switch(status) {
                     case 200 -> Reason.RESPONSE;
                     case 401,403 -> Reason.AUTH;
@@ -99,15 +131,10 @@ final class CompatibleProvider implements Provider, AutoCloseable {
                     if(status!=200) throw new IOException();
                     reader.consume(json,false);
                 } else throw new IOException();
+                if(net!=null && !reader.expired() && reader.stopped) reader.emit("",true);
                 if(reader.expired() || !reader.emitted || flash && !reader.stopped) throw new IOException();
                 if(reader.usage==null) return new Outcome(Kind.PLATFORM_ERROR,null,true,Reason.MISSING_USAGE);
                 return new Outcome(Kind.USED,reader.usage,true);
-            }
-        } catch(InterruptedException | IOException | RuntimeException failure) {
-            // Never expose request headers, body, upstream error or parser exceptions.
-            return new Outcome(Kind.PLATFORM_ERROR,reader.usage,reader.emitted,
-                    reader.expired() || failure instanceof HttpTimeoutException ? Reason.TIMEOUT : reader.failure);
-        } finally { timer.interrupt(); }
     }
 
     private static boolean rejected(JsonNode root) {
@@ -174,7 +201,7 @@ final class CompatibleProvider implements Provider, AutoCloseable {
                         throw new IOException();
                     if(!reasoning.isMissingNode() && !reasoning.isNull()) count(reasoning,completion);
                     // DeepSeek includes reasoning in completion_tokens at the same output rate.
-                    usage=new Usage(prompt,completion,0);
+                    usage=new Usage(prompt,completion,0,net==null?0:cached(u,prompt));
                 } else {
                     int hidden=count(reasoning,Math.min(completion,rules.hidden()));
                     usage=new Usage(prompt,completion-hidden,hidden);
@@ -206,9 +233,38 @@ final class CompatibleProvider implements Provider, AutoCloseable {
             if(!content.isString()) throw new IOException();
             if(!content.asString().isEmpty()) {
                 deadline=System.nanoTime()+idle;
-                emitted=true;
-                delta.accept(content.asString());
+                emit(content.asString(),net==null);
             }
+        }
+        // Hold only suffixes that could complete a credential in a later SSE frame.
+        String pending="";
+        void emit(String value,boolean flush) throws IOException {
+            String text=pending+value;
+            if(net!=null && containsCredential(text)) throw new IOException();
+            int end=text.length();
+            if(!flush) {
+                end=safeEnd(text,key,end);
+                for(String header:credentials.headers().values()) end=safeEnd(text,header,end);
+            }
+            pending=text.substring(end);
+            if(end>0) {
+                emitted=true;
+                delta.accept(text.substring(0,end));
+            }
+        }
+        int safeEnd(String text,String secret,int end) {
+            for(int i=Math.max(0,text.length()-secret.length()+1);i<end;i++)
+                if(secret.regionMatches(0,text,i,text.length()-i)) return i;
+            return end;
+        }
+        int cached(JsonNode u,int prompt) {
+            try {
+                var standard=u.at("/prompt_tokens_details/cached_tokens");
+                int hit=standard.isMissingNode()?count(u.path("prompt_cache_hit_tokens"),prompt):count(standard,prompt);
+                if(u.has("prompt_cache_hit_tokens") && count(u.get("prompt_cache_hit_tokens"),prompt)!=hit) return 0;
+                if(u.has("prompt_cache_miss_tokens") && count(u.get("prompt_cache_miss_tokens"),prompt)+hit!=prompt) return 0;
+                return hit;
+            } catch(IOException uncertain) { return 0; }
         }
         int count(JsonNode n,int bound) throws IOException {
             if(!n.isIntegralNumber() || !n.canConvertToInt() || n.asInt()<0 || n.asInt()>bound) throw new IOException();

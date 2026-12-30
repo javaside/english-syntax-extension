@@ -11,9 +11,10 @@ import java.util.*;
 @Transactional(propagation = Propagation.REQUIRES_NEW)
 public class Settlement {
     public enum Kind { NOT_SENT, USED, CAPABILITY_REJECTED, CANCELLED, PLATFORM_ERROR, UNKNOWN }
-    public record Usage(long input, long output, long hidden) {
+    public record Usage(long input, long output, long hidden, long cached) {
+        public Usage(long input,long output,long hidden) { this(input,output,hidden,0); }
         public Usage {
-            if (input < 0 || output < 0 || hidden < 0) throw new IllegalArgumentException();
+            if (input < 0 || output < 0 || hidden < 0 || cached < 0 || cached > input) throw new IllegalArgumentException();
         }
     }
     /** Only provider-verified units. Null means unknown, never assume zero except NOT_SENT. */

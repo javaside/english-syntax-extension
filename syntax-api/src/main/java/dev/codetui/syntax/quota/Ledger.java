@@ -223,7 +223,7 @@ public final class Ledger {
     private boolean administrator(UUID account,int model) {
         if(allowed.isEmpty() || !IdentityService.lockGithub(db,account,allowed)) return false;
         db.execute("lock table model_draft in share mode");
-        return model==db.queryForObject("select coalesce(max(version),0) from model_draft",Integer.class);
+        return model==db.queryForObject("select coalesce(max(version),0) from model_latest where settings is null",Integer.class);
     }
     private UUID reserve(Owner actor,UUID key,Job job,Bounds bounds,java.util.function.Consumer<UUID> onReserved) {
         var hash = digest(job);

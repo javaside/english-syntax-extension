@@ -1,5 +1,9 @@
 # 协议与数据模型参考
 
+### 本机管理配置（V14，尚未接入多模型路由）
+
+`GET /api/admin/v1/profiles` 返回 `{profiles,writable}`；同路径 POST JSON（CSRF、可信来源、管理员二验，最多 16 KiB）含 `action,id,version`，新建或未保存探测用 `0,0`。`save` 另传 `name,provider,model,baseUrl,timeoutMs,stream,thinking,maxOutput,concurrency,currency,exchangeRate,inputPrice,cachePrice,outputPrice`，价格与汇率是十进制字符串。`enable/disable/delete` 只有公共三项。写成功返回 `{id,version,state,settings,priceVersion,verified,headerCount}`，每次新版本须重新验证；冲突 409。`models/probe` 另传 `baseUrl`，只 GET 上游 `/models`，返回 `{models}` 或 `{connected:true}`，502 不妨碍手填模型。保存或探测可带只写 `apiKey,headers`（对象，整组替换），同地址可省略沿用，保存换供应商或更换地址必须提交密钥，缺省头清空。仅允许公网 HTTPS 域名默认端口，禁止重定向与任意请求头。旧 `/models` 仍只管理未升级的 DeepSeek 配置。
+
 ## W01–W05 本机管理（仅单一 local profile）
 
 W05 `/manage/requests`：仅 READY 的 GET `/api/admin/v1/requests`。沿用无查询串规则，单值请求头 X-Limit（1–50，默认 20）、X-Cursor（上页 next，首次省略），非法 400 INVALID_PAGE。返回 `{items,next}`，末页 next=null。按请求创建时间微秒与请求随机 UUID 的 SHA-256 倒序，滚动 48 小时，先分页请求再展开 attempts。仅显示请求号前八位、UTC 时间、客户端、任务、积分状态、试解析校验结论和尝试摘要。points 是请求 usage，held 是未结算预留；site 是各尝试当前占用总和（未认领仅计未释放预留），人民币六位小数；HELD 在途、UNKNOWN 未核对上界、ESTIMATE 已核对估算，均非供应商账单。无用量为 null，不推断为零。trialValid 仅表示服务端校验，不是启用凭证。缓存命中及预留前拒绝无记录，旧记录随既有留存清理，不另存正文或凭据。

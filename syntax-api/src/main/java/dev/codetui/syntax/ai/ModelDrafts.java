@@ -40,15 +40,25 @@ public final class ModelDrafts {
                 version,time==null?null:time.toString(),writable,false);
     }
     public Metadata metadata() {
-        return db.query("select version,created_at,master_id,price_version from model_draft order by version desc limit 1",
+        if(db.queryForObject("select exists(select from model_latest where profile_id=1 and settings is not null)",Boolean.class))
+            return describe(0,null,false);
+        return db.query("select version,created_at,master_id,price_version from model_latest where settings is null",
                 rs->rs.next()?describe(rs.getInt(1),rs.getTimestamp(2).toInstant(),master!=null &&
                         MessageDigest.isEqual(masterId,rs.getBytes(3)) && rs.getLong(4)==VERSION):describe(0,null,master!=null));
     }
 
     private byte[] crypt(int mode,int version,byte[] nonce,byte[] payload) throws GeneralSecurityException {
+        return crypt(mode,("syntax:model:v1:deepseek:"+MODEL+":"+VERSION+":"+version).getBytes(US_ASCII),nonce,payload);
+    }
+    boolean available() {
+        return master!=null && db.queryForObject("select not exists(select from model_draft where master_id<>?)",Boolean.class,masterId);
+    }
+    int nextVersion() { return db.queryForObject("select coalesce(max(version),0)+1 from model_draft",Integer.class); }
+    byte[] masterId() { return masterId.clone(); }
+    byte[] crypt(int mode,byte[] aad,byte[] nonce,byte[] payload) throws GeneralSecurityException {
         Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(mode,master,new GCMParameterSpec(128,nonce));
-        cipher.updateAAD(("syntax:model:v1:deepseek:"+MODEL+":"+VERSION+":"+version).getBytes(US_ASCII));
+        cipher.updateAAD(aad);
         return cipher.doFinal(payload);
     }
 
@@ -57,11 +67,12 @@ public final class ModelDrafts {
     public Result save(boolean rotate,String provider,String model,String version,String key,String operator) {
         if(!"deepseek".equals(provider) || !MODEL.equals(model) || !version.matches(rotate?"[1-9][0-9]{0,8}":"0")
                 || !key.matches("sk-[A-Za-z0-9_-]{16,509}")) return new Result(null,Failure.INVALID_MODEL);
+        int next=nextVersion();
         var current=metadata();
         if(!current.writable()) return new Result(null,Failure.MASTER_UNAVAILABLE);
         if(current.version()!=Integer.parseInt(version)) return new Result(null,Failure.VERSION_CONFLICT);
         if(rotate && !readable(current.version(),VERSION)) return new Result(null,Failure.MASTER_UNAVAILABLE);
-        int next=current.version()+1;
+        if(!available()) return new Result(null,Failure.MASTER_UNAVAILABLE);
         byte[] nonce=new byte[12];
         random.nextBytes(nonce);
         try {
@@ -75,7 +86,7 @@ public final class ModelDrafts {
         } catch(GeneralSecurityException unavailable) { return new Result(null,Failure.MASTER_UNAVAILABLE); }
     }
 
-    private byte[] open(int version,long priceVersion) {
+    byte[] open(int version,long priceVersion) {
         if(master==null || priceVersion!=VERSION || version<1) return null;
         return db.query("select nonce,ciphertext from model_draft where version=? and price_version=? and model=? and master_id=?",
                 rs->{

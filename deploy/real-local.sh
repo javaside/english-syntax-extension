@@ -105,7 +105,7 @@ if [[ $1 == bootstrap-unused || $1 == web-proof ]]; then
   read -r -p '确认以上条件并首次发放两把密钥，输入 UNUSED-INSTALLATION：' answer
   [[ $answer == UNUSED-INSTALLATION ]] || exit 2
   # Pass the proof only after successful COMMIT. No Docker or SQL error can mean empty.
-  proof=$("${docker_local[@]}" exec -i "$container" psql -XqAtw -v ON_ERROR_STOP=1 -U syntax_real -d syntax_real < deploy/bootstrap-unused.sql)
+  proof=$("${docker_local[@]}" exec -i "$container" psql -XqAtw -v ON_ERROR_STOP=1 -U syntax_real -d syntax_real < deploy/bootstrap-unused-v14.sql)
   python3 -I deploy/local-master.py bootstrap "$answer" <<< "$proof"
   echo '首次发放完成，请分开安全备份密钥与数据库。'
   exit 0
