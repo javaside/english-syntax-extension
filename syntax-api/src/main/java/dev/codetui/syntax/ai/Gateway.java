@@ -36,7 +36,7 @@ public final class Gateway {
     }
 
     public void execute(Principal actor,UUID key,Job job,Consumer<Event> sink) {
-        try(var upstream = provider.upstream(); var lease = admission.check(actor,job)) {
+        try(var upstream = provider.upstream(job); var lease = admission.checkProfile(actor,job,upstream.profile())) {
             var plan = upstream.provider().prepare(job.task(),catalog.render(job));
             if(plan==null || plan.bounds()==null || plan.attempt()==null)
                 throw new ResponseStatusException(SERVICE_UNAVAILABLE,"AI_PAUSED");

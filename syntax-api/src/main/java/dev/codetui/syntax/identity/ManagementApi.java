@@ -66,15 +66,15 @@ class ManagementApi {
                     .requestMatchers(HttpMethod.GET,"/manage","/manage/","/manage/models","/manage/quota","/manage/test","/manage/requests","/manage/assets/*",API+"session",API+"overview").permitAll()
                     .requestMatchers(HttpMethod.POST,API+"login",API+"verify",API+"lock",API+"logout").permitAll()
                     .requestMatchers(HttpMethod.GET,API+"requests",API+"models",API+"quota").permitAll()
-                    .requestMatchers(HttpMethod.GET,API+"profiles").permitAll()
-                    .requestMatchers(HttpMethod.POST,API+"profiles").permitAll()
+                    .requestMatchers(HttpMethod.GET,API+"profiles",API+"routes").permitAll()
+                    .requestMatchers(HttpMethod.POST,API+"profiles",API+"profiles/check",API+"profiles/trial",API+"routes").permitAll()
                     .requestMatchers(HttpMethod.PUT,API+"quota").permitAll()
                     .requestMatchers(HttpMethod.POST,API+"scope",API+"models/deepseek-flash/check",API+"models/deepseek-flash/trial").permitAll()
                     .requestMatchers(HttpMethod.POST,API+"models",API+"models/initialize",API+"models/deepseek-flash/rotate").permitAll()
                     .anyRequest().denyAll()).build();
     }
 
-    @PostMapping(value={API+"models/deepseek-flash/check",API+"models/deepseek-flash/trial"},consumes=FORM)
+    @PostMapping(value={API+"models/deepseek-flash/check",API+"models/deepseek-flash/trial",API+"profiles/check",API+"profiles/trial"},consumes=FORM)
     ResponseEntity<?> test(HttpServletRequest r,Principal principal) {
         if(!management.trusted(r)) return denied();
         var session=r.getSession();
@@ -84,18 +84,21 @@ class ManagementApi {
                 var state=stage(session,principal);
                 if(state!=Stage.READY) return ResponseEntity.status(state.status).body(Map.of("stage",state));
                 var fields=r.getParameterMap();
+                boolean managed=r.getRequestURI().startsWith(API+"profiles/");
+                require(r.getQueryString()==null && fields.values().stream().allMatch(v->v.length==1));
+                String attribute=managed?"profileQuote":"trialQuote";
                 if(r.getRequestURI().endsWith("/check")) {
-                    require(fields.isEmpty());
-                    session.removeAttribute("trialQuote");
-                    q=trials.check();
-                    session.setAttribute("trialQuote",q);
-                    return ResponseEntity.ok(Map.of("key",q.key(),"maxMicros",q.maxMicros()));
+                    require(managed?fields.keySet().equals(java.util.Set.of("id","version")):fields.isEmpty());
+                    session.removeAttribute(attribute);
+                    q=managed?trials.check(Math.toIntExact(number(r,"id")),Math.toIntExact(number(r,"version"))):trials.check();
+                    session.setAttribute(attribute,q);
+                    return ResponseEntity.ok(managed?q:Map.of("key",q.key(),"maxMicros",q.maxMicros()));
                 }
-                require(fields.keySet().equals(java.util.Set.of("key","confirmMicros","text")) && fields.values().stream().allMatch(v->v.length==1));
-                q=(dev.codetui.syntax.ai.AdminTrial.Quote)session.getAttribute("trialQuote");
+                require(fields.keySet().equals(java.util.Set.of("key","confirmMicros","text")));
+                q=(dev.codetui.syntax.ai.AdminTrial.Quote)session.getAttribute(attribute);
                 if(q==null || !q.key().toString().equals(r.getParameter("key"))) return ResponseEntity.status(409).body(Map.of("error","CHECK_AGAIN"));
                 require(number(r,"confirmMicros")==q.maxMicros());
-                session.removeAttribute("trialQuote");
+                session.removeAttribute(attribute);
             }
             String grant=session.getId();
             return ResponseEntity.ok(trials.run(java.util.UUID.fromString(principal.getName()),r.getRemoteAddr(),q,r.getParameter("text"),()->{
@@ -103,11 +106,37 @@ class ManagementApi {
             }));
         } catch(org.springframework.web.server.ResponseStatusException failure) {
             return ResponseEntity.status(failure.getStatusCode()).body(Map.of("error",failure.getReason()));
-        } catch(IllegalArgumentException invalid) {
+        } catch(IllegalArgumentException | ArithmeticException invalid) {
             return ResponseEntity.badRequest().body(Map.of("error","INVALID_TRIAL"));
         } catch(org.springframework.dao.DuplicateKeyException busy) {
             return ResponseEntity.status(409).body(Map.of("error","BUSY"));
         } catch(IllegalStateException expired) { return denied(); }
+    }
+    @GetMapping(API+"routes")
+    ResponseEntity<?> routes(HttpServletRequest r,Principal principal) { return routes(r,principal,false); }
+    @PostMapping(value=API+"routes",consumes=FORM)
+    ResponseEntity<?> route(HttpServletRequest r,Principal principal) { return routes(r,principal,true); }
+    private ResponseEntity<?> routes(HttpServletRequest r,Principal principal,boolean write) {
+        if(!management.trusted(r)) return denied();
+        var session=r.getSession();
+        synchronized(session) {
+            var state=stage(session,principal);
+            if(state!=Stage.READY) return ResponseEntity.status(state.status).body(Map.of("stage",state));
+            try {
+                require(r.getQueryString()==null);
+                if(!write) return ResponseEntity.ok(official.routing());
+                var fields=r.getParameterMap();
+                require(fields.keySet().equals(java.util.Set.of("version","epoch","model","core","detail","chat","correction","confirm"))
+                        && fields.values().stream().allMatch(v->v.length==1) && "ROUTE".equals(r.getParameter("confirm")));
+                var next=new OfficialService.Routes(Math.toIntExact(number(r,"model")),Math.toIntExact(number(r,"core")),
+                        Math.toIntExact(number(r,"detail")),Math.toIntExact(number(r,"chat")),Math.toIntExact(number(r,"correction")));
+                require(next.model()>0);
+                boolean ok=official.route(next,number(r,"version"),number(r,"epoch"),java.util.UUID.fromString(principal.getName()),management.allowed);
+                return ok?ResponseEntity.ok(Map.of("saved",true)):ResponseEntity.status(409).body(Map.of("error","POLICY_CONFLICT"));
+            } catch(IllegalArgumentException | ArithmeticException bad) {
+                return ResponseEntity.badRequest().body(Map.of("error","INVALID_ROUTE"));
+            }
+        }
     }
     @GetMapping(API+"profiles")
     ResponseEntity<?> profiles(HttpServletRequest r,Principal principal) {
@@ -284,7 +313,7 @@ class ManagementApi {
             var state=stage(session,principal);
             if(state!=Stage.READY) return ResponseEntity.status(state.status).body(Map.of("stage",state));
             var row=management.snapshot();
-            int model=drafts.metadata().version();
+            int model=official.candidate();
             boolean empty=row.get("site_limit")==null;
             return ResponseEntity.ok(new Quota(row.get("version").toString(),java.util.Objects.toString(row.get("epoch"),"0"),model,
                     scope(row,principal),java.util.Objects.toString(row.get("account_limit"),""),java.util.Objects.toString(row.get("chat_limit"),""),
@@ -366,7 +395,7 @@ class ManagementApi {
             var row=management.snapshot();
             String scope=scope(row,principal);
             String policy=row.get("site_limit")==null ? "MISSING" : official.initialized() ? "CONFIGURED" : "INCOMPATIBLE";
-            int model=drafts.metadata().version();
+            int model=official.candidate();
             boolean verified=official.verified(model),redis=admission.reachable();
             boolean limits=row.get("windows")!=null,digest=official.digestReady();
             String next=model==0 ? "SET_MODEL" : !limits || !policy.equals("CONFIGURED") ? "SET_POLICY" :

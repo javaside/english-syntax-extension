@@ -22,11 +22,11 @@ public final class OfficialService {
     private final TransactionTemplate tx;
     private final Admission admission;
     private final Ledger ledger;
-    private final ModelDrafts drafts;
+    private final ManagedProfiles profiles;
     private final Provider injected;
     private final boolean fixture,local;
     private final String operator;
-    private final int minimumInput=CompatibleProvider.minimumInput(Job.Task.CORE,new TemplateCatalog().coreFloor());
+    private final String coreFloor=new TemplateCatalog().coreFloor();
 
     static TaskRules rules() {
         var limits=new EnumMap<Job.Task,TaskRules.Limit>(Job.Task.class);
@@ -36,9 +36,9 @@ public final class OfficialService {
     }
 
     OfficialService(Environment env,JdbcTemplate db,PlatformTransactionManager manager,Admission admission,
-                    Ledger ledger,Optional<Provider> injected,ModelDrafts drafts) {
+                    Ledger ledger,Optional<Provider> injected,ManagedProfiles profiles) {
         this.db=db;
-        this.drafts=drafts;
+        this.profiles=profiles;
         operator=IdentityService.localGithub(env);
         local=Arrays.equals(env.getActiveProfiles(),new String[]{"local"});
         tx=new TransactionTemplate(manager);
@@ -48,8 +48,24 @@ public final class OfficialService {
         fixture=this.injected!=null && !(this.injected instanceof CompatibleProvider p && p.isFlash());
     }
     public boolean digestReady() { return ledger.digestReady(); }
-    public long floorMicros() { return (minimumInput*INPUT+MAX_OUTPUT*OUTPUT)/1_000_000; }
+    private long floor(int model) {
+        var s=model==0?ManagedProfiles.LEGACY:profiles.published(model).settings();
+        return s.price(0).micros(CompatibleProvider.minimumInput(Job.Task.CORE,coreFloor,s),s.maxOutput(),0);
+    }
+    public long floorMicros() {
+        int model=routes().selected(Job.Task.CORE);
+        if(model==0) model=candidate();
+        return floor(verified(model)?model:0);
+    }
     public long floorPoints() { return Math.ceilDiv(floorMicros(),POINT); }
+    public int candidate() {
+        // The original paused, single-DeepSeek form offers its latest rotation for testing.
+        return db.queryForObject("""
+                select coalesce((select model_version from quota_active where not paused
+                    or exists(select from model_latest where settings is not null and state='ENABLED')),
+                    (select max(version) from model_latest where state='ENABLED'),0)
+                """,Integer.class);
+    }
     public boolean initialized() { return reviewedVersion()!=0; }
     private long reviewedVersion() {
         long v=db.queryForObject("""
@@ -59,6 +75,7 @@ public final class OfficialService {
                 """,Long.class,INPUT,OUTPUT,OUTPUT,MAX_OUTPUT,POINT);
         return v==VERSION || local && v>LOCAL_BASE && v<LOCAL_BASE+1_000_000 ? v : 0;
     }
+    boolean lockOperator(UUID account) { return authorized(account,operator); }
     private boolean authorized(UUID account,String github) {
         return local && !operator.isEmpty() && operator.equals(github) && IdentityService.lockGithub(db,account,github);
     }
@@ -66,7 +83,7 @@ public final class OfficialService {
         if(site<=0 || points<=0 || chat<=0 || chat>points || !Admission.valid(limits)) throw new IllegalArgumentException();
         return tx.execute(s->{
             db.execute("lock table quota_active in share row exclusive mode");
-            if(!authorized(account,github) || drafts.metadata().version()==0) return false;
+            if(!authorized(account,github) || candidate()==0) return false;
             return publish(expected,site,points,chat,limits,"github:"+github);
         });
     }
@@ -85,12 +102,75 @@ public final class OfficialService {
         return true;
     }
     public boolean tried(UUID account,int model) {
-        return db.queryForObject("select exists(select from admin_audit where action='TRIAL' and target=? and operator=? and model_version=?)",
-                Boolean.class,account,"github:"+operator,model);
+        return tried(account,routes().withModel(model));
     }
-    public boolean verified(int model) {
-        return model>0 && db.queryForObject("select exists(select from model_verified where model_version=? and price_version=?)",
-                Boolean.class,model,VERSION) && drafts.readable(model,VERSION);
+    private boolean tried(UUID account,Routes r) {
+        return db.queryForObject("""
+                select exists(select from admin_audit where action='TRIAL' and target=? and operator=? and model_version=?
+                    and (routes=?::jsonb or (routes is null and ?)))
+                """,Boolean.class,account,"github:"+operator,r.model,Job.JSON.writeValueAsString(r),r.equals(new Routes(r.model,0,0,0,0)));
+    }
+    public boolean verified(int model) { return model>0 && profiles.usable(model,false); }
+
+    public record Routes(int model,int core,int detail,int chat,int correction) {
+        Routes withModel(int next) { return new Routes(next,core,detail,chat,correction); }
+        int selected(Job.Task task) {
+            int override=switch(task) {
+                case CORE -> core;
+                case DETAIL,SENTENCE_DETAILS -> detail;
+                case CORRECTION -> correction;
+                case CHAT -> chat;
+                case REPAIR -> throw new IllegalArgumentException();
+            };
+            return override==0?model:override;
+        }
+        List<Integer> slots() { return List.of(model,core,detail,chat,correction); }
+    }
+    private static Routes read(java.sql.ResultSet r) throws java.sql.SQLException {
+        return new Routes(r.getInt("model_version"),r.getInt("core_model"),r.getInt("detail_model"),r.getInt("chat_model"),r.getInt("correction_model"));
+    }
+    private Routes routes() {
+        return db.query("select * from quota_active",rs->rs.next()?read(rs):new Routes(0,0,0,0,0));
+    }
+    public Object routing() {
+        return tx.execute(s->{
+            var rows=db.queryForList("select version,scope_epoch from quota_active for share");
+            var r=routes();
+            return Map.of("version",rows.isEmpty()?"0":rows.getFirst().get("version").toString(),
+                    "epoch",rows.isEmpty()?"0":rows.getFirst().get("scope_epoch").toString(),"routes",r,
+                    "selected",r.slots().stream().filter(v->v>0).distinct().map(profiles::published).toList());
+        });
+    }
+    private boolean valid(Routes old,Routes next) {
+        if(next.model<=0) return false;
+        for(int i=0;i<5;i++) {
+            int version=next.slots().get(i);
+            if(version!=0 && !profiles.usable(version,version!=old.slots().get(i))) return false;
+        }
+        return true;
+    }
+    public boolean route(Routes next,long expected,long epoch,UUID account,String github) {
+        if(!digestReady()) return false;
+        return tx.execute(s->{
+            db.execute("lock table quota_active in share row exclusive mode");
+            if(expected==0 || reviewedVersion()!=expected || !authorized(account,github)) return false;
+            var row=db.queryForMap("select * from quota_active for update");
+            if((long)row.get("scope_epoch")!=epoch || (boolean)row.get("emergency")) return false;
+            db.execute("lock table model_draft in share mode");
+            if(!valid(routes(),next)) return false;
+            if(!(boolean)row.get("paused")) {
+                if(row.get("trial_account")==null) {
+                    if(!tried(account,next)) return false;
+                } else if(!account.equals(row.get("trial_account")) || !github.equals(row.get("trial_github"))) return false;
+            }
+            db.update("""
+                    update quota_active set model_version=?,core_model=nullif(?,0),detail_model=nullif(?,0),
+                        chat_model=nullif(?,0),correction_model=nullif(?,0)
+                    """,next.model,next.core,next.detail,next.chat,next.correction);
+            db.update("insert into admin_audit(operator,action,target,version,model_version,routes) values (?,'ROUTE',?,?,?,?::jsonb)",
+                    "github:"+github,account,expected,next.model,Job.JSON.writeValueAsString(next));
+            return true;
+        });
     }
     public boolean emergency(boolean halt,long epoch,UUID account,String github) {
         return tx.execute(s->{
@@ -119,50 +199,58 @@ public final class OfficialService {
             else {
                 db.execute("lock table model_draft in share mode");
                 if(!(boolean)row.get("paused") || version!=expected || (long)row.get("scope_epoch")!=epoch || !initialized()
-                        || drafts.metadata().version()!=model || !verified(model) || !admission.configured()) return false;
+                        || !valid(routes(),routes().withModel(model)) || !admission.configured()) return false;
                 if(!trial && !tried(account,model)) return false;
+                long minimum=floor(routes().withModel(model).selected(Job.Task.CORE));
                 if(db.update("""
                         update quota_active a set paused=false,preload_paused=false,trial_account=?,trial_github=?,model_version=?
                         from quota_policy p where p.version=a.version and not a.emergency and p.account_limit>=? and p.site_limit>?
                         and p.site_limit> ? + coalesce((select used::numeric+reserved from quota_bucket where kind='SITE'
                             and day=(clock_timestamp() at time zone 'UTC')::date and owner='00000000-0000-0000-0000-000000000000'),0)
-                        """,trial?account:null,trial?github:null,model,floorPoints(),floorMicros(),floorMicros())!=1) return false;
+                        """,trial?account:null,trial?github:null,model,Math.ceilDiv(minimum,POINT),minimum,minimum)!=1) return false;
             }
-            db.update("insert into admin_audit(operator,action,target,version,model_version) values (?,?,?,?,?)",
-                    "github:"+github,stop?"ALL":action.name(),account,version,stop?null:model);
+            db.update("insert into admin_audit(operator,action,target,version,model_version,routes) values (?,?,?,?,?,?::jsonb)",
+                    "github:"+github,stop?"ALL":action.name(),account,version,stop?null:model,Job.JSON.writeValueAsString(routes()));
             return true;
         });
     }
-    private record Active(long version,long epoch,int model) {}
+    private record Active(long version,long epoch,Routes routes) {}
     private Active active() {
         if(!local || !digestReady()) return null;
         long version=reviewedVersion();
         if(version==0) return null;
         return db.query("""
-                select scope_epoch,model_version from quota_active join quota_limits using(version)
-                join model_verified using(model_version) where version=? and price_version=?
-                """,rs->rs.next()?new Active(version,rs.getLong(1),rs.getInt(2)):null,version,VERSION);
+                select a.* from quota_active a join quota_limits using(version)
+                where version=? and model_version is not null
+                """,rs->rs.next()?new Active(version,rs.getLong("scope_epoch"),read(rs)):null,version);
     }
-    record Upstream(Provider provider,CompatibleProvider owned) implements AutoCloseable {
+    record Upstream(Provider provider,CompatibleProvider owned,ManagedProfiles.Profile profile) implements AutoCloseable {
         public void close() { if(owned!=null) owned.close(); }
     }
-    Upstream upstream() {
-        if(fixture) return new Upstream(injected,null);
+    Upstream upstream(Job job) {
+        if(fixture) return new Upstream(injected,null,null);
         var a=active();
-        if(a==null || !drafts.readable(a.model,VERSION)) throw new ResponseStatusException(SERVICE_UNAVAILABLE,"AI_PAUSED");
-        var owned=injected==null ? drafts.pinned(a.model,VERSION) : null;
+        if(a==null) throw new ResponseStatusException(SERVICE_UNAVAILABLE,"AI_PAUSED");
+        var route=job.task()==Job.Task.REPAIR ?
+                (job.payload() instanceof Job.CorrectionRepair?Job.Task.CORRECTION:Job.Task.CORE):job.task();
+        int model=a.routes.selected(route);
+        if(!verified(model)) throw new ResponseStatusException(SERVICE_UNAVAILABLE,"AI_PAUSED");
+        var profile=profiles.published(model);
+        var owned=injected==null || profile.priceVersion()!=VERSION ? profiles.serving(model) : null;
         Provider source=owned==null ? injected : owned;
         return new Upstream((task,prompt)->{
             var plan=source.prepare(task,prompt);
             var b=plan.bounds();
-            if(b.version()!=VERSION) throw new ResponseStatusException(SERVICE_UNAVAILABLE,"AI_PAUSED");
-            return new Provider.Plan(new Ledger.Bounds(a.version,b.envelopeBytes(),b.output(),b.hidden(),b.maxMicros(),a.epoch),plan.attempt());
-        },owned);
+            if(b.version()!=profile.priceVersion()) throw new ResponseStatusException(SERVICE_UNAVAILABLE,"AI_PAUSED");
+            return new Provider.Plan(b.bind(a.version,a.epoch,model),plan.attempt());
+        },owned,profile);
     }
-    public Ledger.Quota quota(Principal actor) { return summary(actor.accountId()).quota(); }
-    public Ledger.Summary summary(UUID account) {
+    public Ledger.Quota quota(Principal actor) { return summary(actor.accountId(),actor.deviceId()).quota(); }
+    public Ledger.Summary summary(UUID account) { return summary(account,null); }
+    private Ledger.Summary summary(UUID account,UUID device) {
         var a=fixture ? null : active();
-        boolean configured=(fixture || a!=null && drafts.readable(a.model,VERSION)) && admission.configured() && digestReady();
-        return ledger.summary(account,configured,configured && admission.reachable(),a==null?0:a.version,fixture?0:minimumInput);
+        boolean configured=(fixture || a!=null && valid(a.routes,a.routes)) && admission.configured() && digestReady();
+        return ledger.summary(account,device,configured,configured && admission.reachable(),a==null?0:a.version,a==null?0:a.epoch,
+                !configured || fixture?0:floor(a.routes.selected(Job.Task.CORE)));
     }
 }

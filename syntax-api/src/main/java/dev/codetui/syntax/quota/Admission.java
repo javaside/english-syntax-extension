@@ -23,7 +23,7 @@ public final class Admission {
             end
             for i,k in ipairs(KEYS) do
               local ttl = i<=3 and 60000 or 900000
-              redis.call('ZADD',k,now+ttl,ARGV[7])
+              redis.call('ZADD',k,now+ttl,ARGV[#ARGV])
               redis.call('PEXPIRE',k,ttl)
             end
             return 1
@@ -56,9 +56,10 @@ public final class Admission {
         this.limits = List.of(limits.split(",",-1));
     }
 
-    public Lease check(Principal actor, Job job) {
+    public Lease check(Principal actor, Job job) { return checkProfile(actor,job,null); }
+    public Lease checkProfile(Principal actor, Job job,dev.codetui.syntax.ai.ManagedProfiles.Profile profile) {
         if (!(RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes attrs)) throw paused();
-        return check(actor,job,attrs.getRequest().getRemoteAddr());
+        return acquire(actor.accountId(),job,attrs.getRequest().getRemoteAddr(),profile);
     }
 
     public static boolean valid(String value) {
@@ -80,7 +81,8 @@ public final class Admission {
     Lease check(Principal actor, Job job, String source) {
         return acquire(actor.accountId(),job,source);
     }
-    public Lease acquire(UUID account,Job job,String source) {
+    public Lease acquire(UUID account,Job job,String source) { return acquire(account,job,source,null); }
+    public Lease acquire(UUID account,Job job,String source,dev.codetui.syntax.ai.ManagedProfiles.Profile profile) {
         var limits=current();
         if (source == null || source.isBlank() || job == null || !valid(String.join(",",limits))) throw paused();
         var keys = new ArrayList<String>();
@@ -91,6 +93,10 @@ public final class Admission {
         }
         String id = UUID.randomUUID().toString();
         var args = new ArrayList<>(limits);
+        if(profile!=null) {
+            keys.add("{ai}:live:profile:"+profile.id());
+            args.add(Integer.toString(profile.settings().concurrency()));
+        }
         args.add(id);
         long deadline = System.nanoTime() + timeoutNanos;
         Long accepted;
@@ -98,7 +104,7 @@ public final class Admission {
         catch (RuntimeException unavailable) { throw paused(); }
         if (accepted == null) throw paused();
         if (accepted != 1) throw new ResponseStatusException(TOO_MANY_REQUESTS,"RATE_LIMITED");
-        var lease = new Lease(keys.subList(3,6),id,deadline);
+        var lease = new Lease(keys.subList(3,keys.size()),id,deadline);
         if (deadline - System.nanoTime() <= 0) {
             lease.close();
             throw paused();

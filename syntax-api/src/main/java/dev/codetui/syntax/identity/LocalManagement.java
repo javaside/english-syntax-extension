@@ -89,14 +89,15 @@ class LocalManagement {
         new HttpSessionCsrfTokenRepository().saveToken(null,r,response);
         var session=r.getSession();
         session.removeAttribute("trialQuote");
+        session.removeAttribute("profileQuote");
         session.setAttribute("consoleGrant",new Grant(session.getId(),clock.instant().plusSeconds(300)));
         return true;
     }
     void lock(HttpSession session) { session.removeAttribute("consoleGrant"); }
 
-    record Attempt(int ordinal,Instant at,String result,String denied,String tokens,String meter,String yuan) {}
+    record Attempt(int ordinal,Instant at,String result,String denied,String tokens,String meter,String yuan,String cached) {}
     record Call(String number,Instant at,String client,String task,String status,String points,String held,
-                String site,Boolean trialValid,List<Attempt> attempts) {}
+                String site,Boolean trialValid,Integer modelVersion,Long priceVersion,List<Attempt> attempts) {}
     record Page(List<Call> items,String next) {}
 
     // Page parents first. One statement keeps late reconciliation and user debit in the same snapshot.
@@ -104,14 +105,14 @@ class LocalManagement {
         var cutoff=java.sql.Timestamp.from(clock.instant().minus(Duration.ofHours(48)));
         return db.query("""
                 with page as (
-                    select id,created_at,client,task,status,usage,points,micros,trial_valid,
+                    select id,created_at,client,task,status,usage,points,micros,trial_valid,model_version,price_version,
                         (extract(epoch from created_at)*1000000)::bigint::text || ':' ||
                         encode(sha256(uuid_send(id)),'hex') as position_key
                     from quota_request where created_at>? and (created_at,sha256(uuid_send(id))) < (?,decode(?,'hex'))
                     order by created_at desc,sha256(uuid_send(id)) desc limit ?
                 )
                 select p.*,a.ordinal,a.dispatched_at,a.reason,a.outcome,a.fallback_denied,
-                    a.input_tokens,a.output_tokens,a.hidden_tokens,a.charged,a.reconciled_at,
+                    a.input_tokens,a.output_tokens,a.hidden_tokens,a.cached_tokens,a.charged,a.reconciled_at,
                     coalesce(sum(coalesce(a.charged,a.micros)) over(partition by p.id),
                         case when p.status='RESERVED' then p.micros else 0 end) as site
                 from page p left join quota_attempt a on a.request_id=p.id
@@ -131,7 +132,8 @@ class LocalManagement {
                             LocalConsole.label(dev.codetui.syntax.ai.Job.Task.values(),rs.getString("task")),
                             open || Set.of("USED","CANCELLED","RELEASED").contains(status)?status:"UNKNOWN",
                             rs.getString("usage"),open?rs.getString("points"):"0",
-                            rs.getBigDecimal("site").movePointLeft(6).toPlainString(),rs.getObject("trial_valid",Boolean.class),new ArrayList<>()));
+                            rs.getBigDecimal("site").movePointLeft(6).toPlainString(),rs.getObject("trial_valid",Boolean.class),
+                            rs.getObject("model_version",Integer.class),rs.getObject("price_version",Long.class),new ArrayList<>()));
                 }
                 if(rs.getObject("ordinal")==null) continue;
                 String tokens=rs.getObject("input_tokens")==null?null:rs.getString("input_tokens")+" / "+
@@ -141,7 +143,7 @@ class LocalManagement {
                 calls.getLast().attempts.add(new Attempt(rs.getInt("ordinal"),rs.getTimestamp("dispatched_at").toInstant(),
                         LocalConsole.diagnosis(rs.getString("reason"),rs.getString("outcome")),
                         rs.getString("fallback_denied"),tokens,meter,
-                        java.math.BigDecimal.valueOf(rs.getLong(pending?"micros":"charged"),6).toPlainString()));
+                        java.math.BigDecimal.valueOf(rs.getLong(pending?"micros":"charged"),6).toPlainString(),rs.getString("cached_tokens")));
             }
             return new Page(calls,null);
         },cutoff,cursor==null?java.sql.Timestamp.from(clock.instant().plusSeconds(1)):

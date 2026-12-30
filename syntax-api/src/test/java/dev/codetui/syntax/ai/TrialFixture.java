@@ -35,6 +35,7 @@ public final class TrialFixture implements AutoCloseable, ModelDrafts.Transport 
                         """:"""
                         {"choices":[{"message":{"content":%s},"finish_reason":"stop"}],"usage":{"prompt_tokens":500,"completion_tokens":20,"total_tokens":520}}
                         """.formatted(Job.JSON.writeValueAsString(content));
+                if(mode.equals("cached")) response=response.replace("\"total_tokens\":520","\"total_tokens\":520,\"prompt_tokens_details\":{\"cached_tokens\":200}");
                 if(mode.equals("no-usage")) response=response.substring(0,response.indexOf(",\"usage\""))+"}";
                 x.getResponseHeaders().set("Content-Type","application/json");
                 x.sendResponseHeaders(reject?400:200,0);

@@ -4,7 +4,7 @@
 <title>确认设备授权</title><h1>确认设备授权</h1>
 <p th:attr="data-account=${account}" th:text="${client == 'chrome' ? 'Chrome 扩展' : 'IntelliJ IDEA 插件'} + ' 希望使用当前账号。'"></p>
 <p th:if="${github != null}" th:text="|GitHub 数字 ID：${github}|"></p>
-<p>只允许自己发起的授权。授权后返回插件，开始学习才会发送所选英文、必要上下文及追问记录给官方服务和模型供应商 DeepSeek，可能消耗积分。请避开敏感内容。</p><p>可在账号页撤销设备，退出网页不会撤销授权。</p>
+<p>只允许自己发起的授权。授权后返回插件，开始学习才会发送所选英文、必要上下文及追问记录给官方服务和以下模型供应商，可能消耗积分。请避开敏感内容。供应商范围改变后须重新授权。</p><ul><li dir="ltr" th:each="s : ${suppliers}" th:text="${s}"></li></ul><p>请核对供应商及接收地址。</p><p>可在账号页撤销设备，退出网页不会撤销授权。</p>
 <form method="post" th:action="@{/oauth2/authorize}">
 <input type="hidden" name="client_id" th:value="${client}"><input type="hidden" name="state" th:value="${state}">
 <p th:each="s : ${scopes}"><input type="hidden" name="scope" th:value="${s}"><span th:text="${s == 'learning' ? '使用学习服务' : '读取本人额度'}"></span></p>

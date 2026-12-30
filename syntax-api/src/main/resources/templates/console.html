@@ -3,12 +3,12 @@
 <h1>本机控制台</h1><strong role="status" th:text="${notice}"></strong>
 <h2 th:text="${version == 0 ? '尚未创建预算' : (paused ? '已暂停' : scope)}"></h2>
 <form method="post" th:action="@{/console}"><button class="stop" name="action" value="pause">暂停新请求</button> 已派发的请求仍可能产生费用。</form>
-<p>DeepSeek Flash · 今日全站估算（元）</p>
+<p>所有模型 · 今日全站估算（元）</p>
 <strong th:text="|已用 ${spent} · 预留 ${held}|"></strong> <span th:if="${version != 0}" th:text="| / 上限 ${budget}|"></span>
 <p th:if="${version != 0}" th:text="${pressure == 'ALL' ? '已到上限，停止派发' : (pressure == 'PRELOAD' or preload_paused and !paused ? '详解已暂停' : (pressure == 'WARN' ? '已达预算八成' : ''))}"></p>
 <p th:unless="${compatible}" role="alert">策略与固定价格不匹配。请检查是否使用独立本机数据库，不会覆盖现有策略。</p>
 <p th:unless="${redis}" role="alert">Redis 不可达，无法派发。检查本机数据服务和连接配置。</p>
-<p>今日已用包含未核实费用的上界占用，不代表实付。估算按原策略计算，未扣缓存折扣，请与供应商账单核对。</p>
+<p>今日已用包含未核实费用的上界占用，不代表实付。估算按请求时价格计算，缓存用量无法核实时按未命中计算，请与供应商账单核对。</p>
 <a href="/sample" target="_blank" rel="noopener">打开英文示例</a>
 <form method="post" th:action="@{/console}"><button class="quiet" name="action" value="lock">锁定并返回账号</button></form>
 <section id="recent"><h2>最近派发</h2>

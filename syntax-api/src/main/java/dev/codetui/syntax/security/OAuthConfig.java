@@ -173,7 +173,7 @@ class OAuthConfig {
                 if (grant == null) throw new OAuth2AuthenticationException(OAuth2ErrorCodes.INVALID_GRANT);
                 var result = (OAuth2AccessTokenAuthenticationToken) codes.authenticate(input);
                 access = result.getAccessToken();
-                devices.issue(UUID.fromString(grant.getPrincipalName()), id, access, refresh);
+                devices.issue(UUID.fromString(grant.getPrincipalName()), id, access, refresh,grant.getAttribute("supplierScope"));
             } else {
                 var request = (OAuth2RefreshTokenAuthenticationToken) input;
                 String value = random.generateKey();

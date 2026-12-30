@@ -59,6 +59,15 @@ final class RepairChain {
                     """,root,id);
             return;
         }
+        // Never forward an old model's raw output into another model after a hot switch.
+        UUID original=payload instanceof Job.CorrectionRepair c ? c.originalRequestId() :
+                payload instanceof Job.Repair p ? p.originalRequestId() : null;
+        if(original!=null && !db.queryForObject("""
+                select exists(select from quota_request root join quota_request child
+                    on child.model_version is not distinct from root.model_version
+                    where root.id=? and child.id=? and root.account_id=? and root.device_id=?)
+                """,Boolean.class,original,id,actor.accountId(),actor.deviceId()))
+            throw new ResponseStatusException(CONFLICT,"INVALID_REPAIR");
         if(payload instanceof Job.CorrectionRepair c) {
             UUID parent = c.originalRequestId(); // Job requires previous == original
             int claimed = db.update("""

@@ -51,7 +51,8 @@ public class DeviceSessionService {
         if (token == null) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
         return db.query("""
                 select account_id,d.id,client_id,access_end,
-                       revoked or disabled or deleted_at is not null or not ('learning'=any(string_to_array(scopes,' '))) denied
+                       revoked or disabled or deleted_at is not null or supplier_scope<>(select value from supplier_scope)
+                       or not ('learning'=any(string_to_array(scopes,' '))) denied
                 from devices d join accounts a on a.public_id=d.account_id where access_hash=?
                 """, (r,i) -> {
             if (r.getBoolean("denied")) throw new ResponseStatusException(HttpStatus.FORBIDDEN,"ACCESS_REVOKED");
@@ -69,16 +70,23 @@ public class DeviceSessionService {
 
     @Transactional
     public void issue(UUID account, String client, OAuth2AccessToken access, OAuth2RefreshToken refresh) {
+        issue(account,client,access,refresh,supplierScope());
+    }
+
+    String supplierScope() { return db.queryForObject("select value from supplier_scope",String.class); }
+
+    @Transactional
+    public void issue(UUID account,String client,OAuth2AccessToken access,OAuth2RefreshToken refresh,String scope) {
         UUID id = UUID.randomUUID();
         Instant now = clock.instant();
         byte[] hash = digest(refresh.getTokenValue());
         if (db.update("""
-                insert into devices(id,account_id,client_id,scopes,created_at,expires_at,access_hash,access_end,refresh_hash)
-                select ?,public_id,?,?,?,?,?,?,? from accounts
+                insert into devices(id,account_id,client_id,scopes,created_at,expires_at,access_hash,access_end,refresh_hash,supplier_scope)
+                select ?,public_id,?,?,?,?,?,?,?,? from accounts
                 where public_id=? and not disabled and deleted_at is null for share
                 """, id, client, String.join(" ", access.getScopes()), Timestamp.from(now),
                 Timestamp.from(now.plus(Duration.ofDays(30))), digest(access.getTokenValue()),
-                Timestamp.from(now.plusSeconds(600)), hash, account) != 1) {
+                Timestamp.from(now.plusSeconds(600)), hash, scope, account) != 1) {
             throw new OAuth2AuthenticationException(OAuth2ErrorCodes.INVALID_GRANT);
         }
         remember(hash, id);

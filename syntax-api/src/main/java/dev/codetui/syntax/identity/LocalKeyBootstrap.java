@@ -113,8 +113,8 @@ final class LocalKeyBootstrap {
             if(!db.queryForObject("""
                 select current_database()='syntax_real' and current_user='syntax_real' and session_user=current_user
                   and (select system_identifier::text from pg_control_system())=?
-                  and exists(select from public.flyway_schema_history where version='14' and success)
-                  and not exists(select from public.flyway_schema_history where not success or version is null or version::numeric>14)
+                  and exists(select from public.flyway_schema_history where version='15' and success)
+                  and not exists(select from public.flyway_schema_history where not success or version is null or version::numeric>15)
                 """,Boolean.class,cluster)) return false;
             for(String table:TABLES.split(",")) if(db.queryForObject("select exists(select from "+table+")",Boolean.class)) return false;
             if(!IdentityService.lockGithub(db,account,github)) return false;

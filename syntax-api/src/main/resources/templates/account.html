@@ -5,7 +5,7 @@
 <p th:text="${github != null ? 'GitHub 数字 ID：' + github : '已登录 · 使用 GitHub 登录可查看数字 ID'}"></p>
 <small th:if="${session.loginTime != null}" th:text="|本次登录（UTC） ${session.loginTime}|"></small>
 <h2 th:text="${status}"></h2>
-<p>官方服务 · DeepSeek Flash</p>
+<p>官方服务 · 模型供应商范围变化后，请在插件中重新授权</p>
 <p th:text="|今日剩余 ${summary.quota.remaining} 积分 / 每日 ${summary.dailyLimit} 积分 · 已用 ${summary.used} · 预留 ${summary.quota.reserved}|"></p>
 <small>每天北京时间 08:00（UTC 零点）重置。状态为当前估算，长文和追问还受单次预留、子额度与全站预算限制。限流时减少并发并稍后再试。服务不可用时可继续查看已有缓存，恢复后重新打开插件即可，无需重装。</small>
 <p><a href="/sample">在 Chrome 试读英文示例</a></p>

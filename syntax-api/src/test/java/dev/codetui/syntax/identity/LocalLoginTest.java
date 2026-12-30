@@ -84,7 +84,8 @@ class LocalLoginTest {
             assertEquals(status,admin("overview",null).statusCode());
             assertEquals(status,admin("requests",null).statusCode());
             assertEquals(status,admin("quota",null).statusCode());
-            for(String endpoint:List.of("quota","scope","models/deepseek-flash/check","models/deepseek-flash/trial"))
+            assertEquals(status,admin("routes",null).statusCode());
+            for(String endpoint:List.of("quota","scope","routes","profiles/check","profiles/trial","models/deepseek-flash/check","models/deepseek-flash/trial"))
                 assertEquals(status,admin(endpoint,"scope=PAUSED","Origin",base.toString(),"X-CSRF-TOKEN",s.get("csrfToken").asString()).statusCode());
             assertEquals(status,admin("profiles",null).statusCode());
             assertEquals(status,admin("models",null).statusCode());
@@ -173,6 +174,14 @@ class LocalLoginTest {
             var quota=json.readTree(admin("quota",null).body());
             assertEquals("PAUSED",quota.get("scope").asString());
             assertEquals("1.000001",quota.get("site").asString());
+            String routes="version=20261229&epoch=0&model=2&core=0&detail=0&chat=0&correction=0&confirm=ROUTE";
+            assertEquals(0,json.readTree(admin("routes",null).body()).at("/routes/model").asInt(-1));
+            assertEquals(409,admin("routes",routes,headers).statusCode());
+            assertEquals(400,admin("routes",routes+"&core=1",headers).statusCode());
+            assertEquals(403,admin("routes",routes,"Origin",base.toString()).statusCode());
+            var quote=json.readTree(admin("profiles/check","id=1&version=2",headers).body());
+            assertEquals(2,quote.get("model").asInt());
+            assertEquals(400,admin("profiles/trial","key="+quote.get("key").asString()+"&confirmMicros=1&text=Birds",headers).statusCode());
             String check="models/deepseek-flash/check", paid="models/deepseek-flash/trial";
             assertEquals(403,admin(check,"","Origin",base.toString()).statusCode());
             assertEquals(403,admin(paid,"","Origin",base.toString(),"X-CSRF-TOKEN",headers[3],"Authorization","Bearer fake").statusCode());
@@ -463,6 +472,8 @@ class LocalLoginTest {
         assertEquals("CHROME",rows.at("/items/0/client").asString());
         assertEquals("1",rows.at("/items/0/points").asString());
         assertEquals(2,rows.at("/items/0/attempts").size());
+        assertTrue(rows.at("/items/0").has("modelVersion") && rows.at("/items/0").has("priceVersion"));
+        assertEquals("0",rows.at("/items/0/attempts/1/cached").asString());
         assertEquals("UNKNOWN",rows.at("/items/0/attempts/0/meter").asString());
         assertEquals("0.000078",rows.at("/items/0/attempts/1/yuan").asString());
         var older=json.readTree(admin("requests",null,"X-Cursor",rows.get("next").asString()).body());
@@ -637,7 +648,7 @@ class LocalLoginTest {
         try(var pg=new PostgreSQLContainer("postgres:17-alpine").withDatabaseName("syntax_real").withUsername("syntax_real")) {
             pg.start();
             org.flywaydb.core.Flyway.configure().dataSource(pg.getJdbcUrl(),pg.getUsername(),pg.getPassword()).load().migrate();
-            pg.copyFileToContainer(org.testcontainers.utility.MountableFile.forClasspathResource("bootstrap-unused-v14.sql"),"/tmp/proof.sql");
+            pg.copyFileToContainer(org.testcontainers.utility.MountableFile.forClasspathResource("bootstrap-unused-v15.sql"),"/tmp/proof.sql");
             String[] cmd={"psql","-XqAtw","-v","ON_ERROR_STOP=1","-U","syntax_real","-d","syntax_real","-f","/tmp/proof.sql"};
             var occupied=pg.execInContainer("psql","-XqAtw","-v","ON_ERROR_STOP=1","-U","syntax_real","-d","syntax_real",
                     "-c","insert into model_draft(version,model,price_version,master_id,nonce,ciphertext,operator) values(1,'deepseek-flash',20261229,repeat('a',32)::bytea,repeat('b',12)::bytea,'sealed','fixture')",

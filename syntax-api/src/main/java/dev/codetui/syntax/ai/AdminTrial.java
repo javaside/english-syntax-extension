@@ -16,7 +16,8 @@ import static org.springframework.http.HttpStatus.*;
 
 @Service
 public final class AdminTrial {
-    public record Quote(UUID key,int model,long price,String policy,String epoch,long maxMicros) {}
+    public record Quote(UUID key,int id,int model,long price,String policy,String epoch,long maxMicros) {}
+    private final ManagedProfiles profiles;
     private final OfficialService official;
     private final ModelDrafts drafts;
     private final JdbcTemplate db;
@@ -26,8 +27,9 @@ public final class AdminTrial {
     private final Settlement settlement;
     private final Semaphore slot=new Semaphore(1);
     private final PortalFiles files=new PortalFiles(Path.of("").toAbsolutePath());
-    AdminTrial(OfficialService official,ModelDrafts drafts,JdbcTemplate db,TransactionTemplate tx,
+    AdminTrial(ManagedProfiles profiles,OfficialService official,ModelDrafts drafts,JdbcTemplate db,TransactionTemplate tx,
                Admission admission,Ledger ledger,Settlement settlement) {
+        this.profiles=profiles;
         this.official=official; this.drafts=drafts; this.db=db; this.tx=tx;
         this.admission=admission; this.ledger=ledger; this.settlement=settlement;
     }
@@ -37,10 +39,17 @@ public final class AdminTrial {
     }
     public Quote check() {
         int model=drafts.metadata().version();
-        if(!drafts.readable(model,VERSION) || !official.initialized() || !official.digestReady() || !admission.reachable()) throw stale();
+        if(model==0) throw stale();
+        return check(1,model);
+    }
+    public Quote check(int id,int model) {
+        var profile=profiles.enabled(id,model);
+        if(!official.initialized() || !official.digestReady() || !admission.reachable()) throw stale();
+        try(var ignored=profiles.pinned(id,model)) { /* verify key readability without network */ }
+        long maximum=profiles.price(model).micros(MAX_INPUT,profile.settings().maxOutput(),0);
         var quote=db.query("select version,scope_epoch from quota_active join quota_limits using(version) where paused and not emergency",
-                rs->rs.next()?new Quote(UUID.randomUUID(),model,VERSION,rs.getString(1),rs.getString(2),
-                        2*(MAX_INPUT*INPUT+MAX_OUTPUT*OUTPUT)/1_000_000):null);
+                rs->rs.next()?new Quote(UUID.randomUUID(),id,model,profile.priceVersion(),rs.getString(1),rs.getString(2),
+                        maximum*(profile.settings().stream()?2:1)):null);
         if(quote==null) throw stale();
         return quote;
     }
@@ -71,23 +80,24 @@ public final class AdminTrial {
         try {
             long started=System.nanoTime();
             if(text.length()>800 || text.isBlank()) throw new IllegalArgumentException();
-            var current=check();
-            if(q.model!=current.model || q.price!=VERSION || q.maxMicros!=current.maxMicros || !q.policy.equals(current.policy)
+            var current=check(q.id,q.model);
+            if(q.model!=current.model || q.price!=current.price || q.maxMicros!=current.maxMicros || !q.policy.equals(current.policy)
                     || !q.epoch.equals(current.epoch)) throw stale();
             String body=Job.JSON.readTree(worker(text,null)).get("job").toString();
             var job=Job.parse(Job.Client.ADMIN,"core",body);
-            try(var lease=admission.acquire(account,job,ip); var provider=drafts.pinned(q.model,q.price)) {
+            var profile=profiles.enabled(q.id,q.model);
+            try(var lease=admission.acquire(account,job,ip,profile); var provider=profiles.pinned(q.id,q.model)) {
                 var plan=provider.prepare(job.task(),new TemplateCatalog().render(job));
                 var b=plan.bounds();
-                if(b.version()!=VERSION || b.maxMicros()>q.maxMicros/2) throw stale();
-                var bounds=new Ledger.Bounds(Long.parseLong(q.policy),b.envelopeBytes(),b.output(),b.hidden(),b.maxMicros(),Long.valueOf(q.epoch));
+                if(b.version()!=q.price || b.maxMicros()>q.maxMicros/(profile.settings().stream()?2:1)) throw stale();
+                var bounds=b.bind(Long.parseLong(q.policy),Long.parseLong(q.epoch),q.model);
                 ready(session);
                 UUID id=ledger.trial(account,q.model,q.key,job,bounds);
                 var call=new Gateway.Call(id,event->{});
                 UUID attempt=claim(id,session,false);
                 var outcome=call.run(lease,plan.attempt(),false);
                 settlement.finish(attempt,outcome);
-                if(outcome.kind()==Settlement.Kind.CAPABILITY_REJECTED) {
+                if(profile.settings().stream() && outcome.kind()==Settlement.Kind.CAPABILITY_REJECTED) {
                     attempt=claim(id,session,true);
                     call=new Gateway.Call(id,event->{});
                     outcome=call.run(lease,plan.attempt(),true);
@@ -124,11 +134,12 @@ public final class AdminTrial {
         return tx.execute(s->{
             if(db.queryForList("select version from quota_active where version=? and scope_epoch=? and paused and not emergency for share",
                     Long.valueOf(q.policy),Long.valueOf(q.epoch)).isEmpty()) throw stale();
+            if(!official.lockOperator(account)) throw stale();
             db.execute("lock table model_draft in share mode");
-            if(drafts.metadata().version()!=q.model) throw stale();
+            if(profiles.enabled(q.id,q.model).priceVersion()!=q.price) throw stale();
             Long cost=db.queryForObject("""
                     select sum(a.charged) from quota_request r join quota_attempt a on a.request_id=r.id
-                    where r.id=? and r.account_id=? and r.idem_key=? and r.trial_model=? and r.status='USED'
+                    where r.id=? and r.account_id=? and r.idem_key=? and r.trial_model=? and r.model_version=r.trial_model and r.trial_valid and r.status='USED'
                     and exists(select from quota_attempt ok where ok.request_id=r.id and ok.outcome='USED')
                     """,Long.class,id,account,q.key,q.model);
             if(cost==null || cost>q.maxMicros) throw stale();

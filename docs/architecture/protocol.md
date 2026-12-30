@@ -1,6 +1,10 @@
 # 协议与数据模型参考
 
-### 本机管理配置（V14，尚未接入多模型路由）
+### 本机管理配置（V15）
+
+同一 READY 权限和 CSRF 表单：暂停后 POST `/api/admin/v1/profiles/check` 传 id、version，返回 `{key,id,model,price,policy,epoch,maxMicros}`，model 是全局模型版本，price 是价格版本；明确同意后 POST `/api/admin/v1/profiles/trial`，参数及结果同 W04，usage 新增 cached。GET `/api/admin/v1/routes` 返回 `{version,epoch,routes:{model,core,detail,chat,correction},selected}`，version 是预算版本，与 epoch 均为字符串；selected 含路由上的去重 Profile（含已被草稿覆盖的版本）。POST 同路径传 version、epoch、confirm=ROUTE 和五个平铺版本号，默认 model 必填正整数，四个覆盖项传 0 表示继承。成功 `{saved:true}`，冲突 409 只刷新，不自动重试。仍被引用的配置停用/删除返回 409 PROFILE_IN_USE。管理请求摘要增加可空 modelVersion、priceVersion 和每次尝试的 cached（字符串或 null）。
+
+设备授权页展示本次授权的供应商及主机；授权状态在发出 consent 前冻结，换码和刷新不扩权。学习入口及每次派发都校验完整供应商与地址集合，不匹配 403 ACCESS_REVOKED，须从插件重新授权。
 
 `GET /api/admin/v1/profiles` 返回 `{profiles,writable}`；同路径 POST JSON（CSRF、可信来源、管理员二验，最多 16 KiB）含 `action,id,version`，新建或未保存探测用 `0,0`。`save` 另传 `name,provider,model,baseUrl,timeoutMs,stream,thinking,maxOutput,concurrency,currency,exchangeRate,inputPrice,cachePrice,outputPrice`，价格与汇率是十进制字符串。`enable/disable/delete` 只有公共三项。写成功返回 `{id,version,state,settings,priceVersion,verified,headerCount}`，每次新版本须重新验证；冲突 409。`models/probe` 另传 `baseUrl`，只 GET 上游 `/models`，返回 `{models}` 或 `{connected:true}`，502 不妨碍手填模型。保存或探测可带只写 `apiKey,headers`（对象，整组替换），同地址可省略沿用，保存换供应商或更换地址必须提交密钥，缺省头清空。仅允许公网 HTTPS 域名默认端口，禁止重定向与任意请求头。旧 `/models` 仍只管理未升级的 DeepSeek 配置。
 

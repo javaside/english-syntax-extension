@@ -116,7 +116,7 @@ public class Settlement {
         }
         var u = o.usage;
         var cost = o.kind == Kind.NOT_SENT ? new PricePolicy.Cost(0,0) :
-                u == null ? null : policy.price(u.input,u.output,u.hidden);
+                u == null ? null : ledger.cost(policy,h.model(),h.tariff(),u.input,u.output,u.hidden,u.cached);
         if (cost != null && cost.micros() > h.micros()) {
             LOG.log(System.Logger.Level.ERROR,"Quota upper bound exceeded: {0}",id);
             cost = null;
@@ -128,8 +128,8 @@ public class Settlement {
             return;
         }
         if (!uncertain && u != null)
-            db.update("update quota_attempt set input_tokens=?,output_tokens=?,hidden_tokens=? where id=?",
-                    u.input,u.output,u.hidden,id);
+            db.update("update quota_attempt set input_tokens=?,output_tokens=?,hidden_tokens=?,cached_tokens=? where id=?",
+                    u.input,u.output,u.hidden,u.cached,id);
         long charge = uncertain ? h.micros() : cost.micros();
         ledger.post(h.id(),id,a.day,"SITE",SITE,pending ? 0 : -h.micros(),pending ? charge-h.micros() : charge);
         if (lookup && !pending && open && !expired && !uncertain) {

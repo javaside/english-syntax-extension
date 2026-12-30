@@ -39,7 +39,7 @@ processResources {
     from('../shared-fixtures/contracts.json') { into 'shared-prompts/v1' }
 }
 
-processTestResources { from('../deploy/bootstrap-unused-v14.sql') }
+processTestResources { from('../deploy/bootstrap-unused-v15.sql') }
 
 test {
     useJUnitPlatform()

@@ -25,6 +25,107 @@ class FirstLearningTest {
         assertEquals(0,data.get("reserved").asLong());
         assertTrue(data.has("resetAt") && data.has("policyVersion"));
     }
+    Job.Repair repair(String response) {
+        var result=JSON.readTree(response);
+        var id=UUID.fromString(result.get("requestId").asString());
+        return new Job.Repair(id,id,List.of(stack.a),result.get("text").asString(),List.of(stack.group("a",null,"missing")));
+    }
+    @Test void managedRouting() throws Exception {
+        try(var first=new TrialFixture();var second=new TrialFixture()) {
+            first.mode=second.mode="cached";
+            stack.managed=new PublicHttps(uri->URI.create("http://127.0.0.1:"+
+                    (uri.getHost().equals("one.example.org")?first:second).server.getAddress().getPort()+uri.getPath()));
+            var settings=Map.<String,Object>of("test.local",true,"local-console.github-id","42","models.master-key","ac".repeat(32));
+            stack.start(null,settings);
+            stack.setup();
+            stack.db.update("insert into identities select 'github','42',id from accounts where public_id=?",stack.account);
+            var service=stack.app.getBean(OfficialService.class);
+            var profiles=stack.app.getBean(ManagedProfiles.class);
+            var body=(tools.jackson.databind.node.ObjectNode)JSON.valueToTree(ManagedProfiles.LEGACY);
+            body.put("action","save").put("id",0).put("version",0).put("stream",false).put("maxOutput",512).put("cachePrice","1");
+            for(String name:List.of("one","two")) {
+                body.put("baseUrl","https://"+name+".example.org").put("model",name).put("apiKey","test-secret-"+name);
+                if(name.equals("two")) body.put("inputPrice","3");
+                profiles.change(JSON.writeValueAsBytes(body),"github:42");
+            }
+            assertTrue(service.save(0,2000000,10000,500,"60,60,60,4,4,4",stack.account,"42"));
+            var trial=stack.app.getBean(AdminTrial.class);
+            assertFalse(service.switchAccess(OfficialService.Access.TRIAL,20261229,0,1,stack.account,"42"));
+            for(int i=1;i<=2;i++) {
+                var quote=trial.check(i+1,i);
+                assertEquals(4000000000L+i,quote.price());
+                trial.run(stack.account,"127.0.0.1",quote,"Birds fly.",()->true);
+            }
+            assertTrue(service.switchAccess(OfficialService.Access.TRIAL,20261229,0,1,stack.account,"42"));
+            var routes=new OfficialService.Routes(1,0,2,2,2);
+            assertTrue(service.route(routes,20261229,1,stack.account,"42"));
+            assertFalse(service.route(routes,20261229,1,stack.account,"42"));
+            status("PAUSED",9997);
+            assertEquals(403,stack.post(core()).statusCode());
+            assertEquals(0,stack.db.queryForObject("select count(*) from quota_request where client='CHROME'",Integer.class));
+            assertEquals(1,first.keys.size());
+            stack.token=stack.issue();
+            var entered=new java.util.concurrent.CountDownLatch(1);
+            var release=new java.util.concurrent.CountDownLatch(1);
+            first.hook=()->{
+                entered.countDown();
+                try { release.await(8,java.util.concurrent.TimeUnit.SECONDS); }
+                catch(InterruptedException e) { throw new AssertionError(e); }
+            };
+            try(var pool=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+                var request=pool.submit(()->stack.post(core()));
+                assertTrue(entered.await(5,java.util.concurrent.TimeUnit.SECONDS));
+                assertEquals(429,stack.post(core()).statusCode());
+                assertTrue(service.route(new OfficialService.Routes(2,0,1,1,1),20261229,2,stack.account,"42"));
+                var other=stack.post(core());
+                assertEquals(200,other.statusCode());
+                release.countDown();
+                var old=request.get();
+                assertEquals(200,old.statusCode());
+                assertEquals(409,stack.post(repair(old.body())).statusCode());
+                assertEquals(200,stack.post(repair(other.body())).statusCode());
+            }
+            assertEquals(960,stack.db.queryForObject("select charged from quota_attempt a join quota_request r on r.id=a.request_id where r.client='CHROME' and model_version=1 and r.scope_epoch=2",Long.class));
+            assertTrue(service.route(routes,20261229,3,stack.account,"42"));
+            body.put("id",3).put("version",2).put("apiKey","replacement-secret").put("inputPrice","10");
+            profiles.change(JSON.writeValueAsBytes(body),"github:42");
+            for(String action:List.of("disable","delete")) assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                    ()->profiles.change(JSON.writeValueAsBytes(Map.of("action",action,"id",3,"version",3)),"github:42"));
+            stack.app.close();
+            stack.start(null,settings);
+            var analysis=new Job.Analysis(3,"a",List.of(new Job.Component(0,0,"PREDICATE","走")),"official");
+            var correction=new Job.Correction(stack.a,analysis,"check");
+            var range=new Job.Range(0,0);
+            for(var entry:Map.of("chat",new Job.Chat(stack.a,analysis,null,List.of(),"why?"),"correction",correction,
+                    "detail",new Job.Detail(stack.a,analysis,range),"sentence-details",new Job.SentenceDetails(stack.a,analysis,List.of(range))).entrySet()) {
+                var data=stack.body(entry.getValue());
+                if(entry.getKey().contains("detail")) data=data.replace("21","10");
+                var res=stack.send(stack.request(entry.getKey(),data,UUID.randomUUID(),false));
+                assertEquals(200,res.statusCode(),entry.getKey()+res.body());
+                if(entry.getKey().equals("correction")) {
+                    var result=JSON.readTree(res.body());
+                    var id=UUID.fromString(result.get("requestId").asString());
+                    assertEquals(200,stack.post(new Job.CorrectionRepair(id,id,correction,result.get("text").asString(),List.of(new Job.Issue("components[0]","bad")))).statusCode());
+                }
+            }
+            assertEquals(Collections.nCopies(2,"Bearer test-secret-one"),first.keys);
+            assertEquals(Collections.nCopies(8,"Bearer test-secret-two"),second.keys);
+            assertTrue(second.bodies.stream().allMatch(w->JSON.readTree(w).get("model").asString().equals("two")));
+            assertEquals(8,stack.db.queryForObject("select count(*) from quota_attempt a join quota_request r on a.request_id=r.id where r.model_version=2 and r.price_version=4000000002 and a.cached_tokens=200 and charged=1260",Integer.class));
+            second.omitUsage();
+            var chat=new Job.Chat(stack.a,analysis,null,List.of(),"why?");
+            assertEquals(503,stack.send(stack.request("chat",stack.body(chat),UUID.randomUUID(),false)).statusCode());
+            var unresolved=stack.db.queryForObject("select id from quota_attempt where reconciled_at is null and charged=micros and charged>0",UUID.class);
+            var live=stack.app.getBean(OfficialService.class);
+            assertFalse(live.route(new OfficialService.Routes(3,0,0,0,0),20261229,4,stack.account,"42"));
+            assertTrue(live.route(new OfficialService.Routes(1,0,0,0,0),20261229,4,stack.account,"42"));
+            stack.app.getBean(ManagedProfiles.class).change(JSON.writeValueAsBytes(Map.of("action","delete","id",3,"version",3)),"github:42");
+            stack.app.getBean(dev.codetui.syntax.quota.Settlement.class).verifyUsage(unresolved,new dev.codetui.syntax.quota.Settlement.Usage(500,20,0,200));
+            assertEquals(1260,stack.db.queryForObject("select charged from quota_attempt where id=?",Long.class,unresolved));
+            assertThrows(org.springframework.dao.DataAccessException.class,()->stack.db.update(
+                    "update quota_request set model_version=1,price_version=4000000001 where id=(select request_id from quota_attempt where id=?)",unresolved));
+        }
+    }
     @Test void paidTrialAndPinnedClient() throws Exception {
         try(var http=new TrialFixture()) {
             stack.transport=http;

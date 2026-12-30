@@ -25,7 +25,8 @@ class ManagedTest {
             db.update("insert into model_draft(version,model,price_version,master_id,nonce,ciphertext,operator) values(1,'deepseek-flash',20261229,?,?,?,'test')",drafts.masterId(),nonce,cipher);
             org.flywaydb.core.Flyway.configure().dataSource(data).load().migrate();
             assertTrue(drafts.readable(1,20261229));
-            var profiles=new ManagedProfiles(db,drafts,Optional.empty());
+            var profiles=new ManagedProfiles(db,drafts,Optional.empty(),new org.springframework.transaction.support.TransactionTemplate(
+                    new org.springframework.jdbc.datasource.DataSourceTransactionManager(data)));
             var edit=Job.JSON.readTree(Job.JSON.writeValueAsBytes(LEGACY)).deepCopy();
             var body=(tools.jackson.databind.node.ObjectNode)edit;
             body.put("action","save").put("id",1).put("version",1).put("inputPrice","3");

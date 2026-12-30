@@ -12,6 +12,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 @Controller
 class AccountController {
+    private static final tools.jackson.databind.json.JsonMapper JSON=tools.jackson.databind.json.JsonMapper.builder().build();
     private final DeviceSessionService devices;
     private final org.springframework.security.oauth2.server.authorization.OAuth2AuthorizationService grants;
     private final dev.codetui.syntax.ai.OfficialService service;
@@ -50,6 +51,14 @@ class AccountController {
         model.addAttribute("client", client);
         model.addAttribute("state", state);
         model.addAttribute("scopes", request.getScopes());
+        String suppliers=grant.getAttribute("supplierScope");
+        var recipients=new java.util.ArrayList<String>();
+        for(var pair:JSON.readTree(suppliers)) {
+            String provider=pair.get(0).asString();
+            String host=java.net.URI.create(pair.get(1).asString()).getHost();
+            recipients.add(host+" · "+("deepseek".equals(provider)?"DeepSeek":provider));
+        }
+        model.addAttribute("suppliers",recipients);
         return "consent";
     }
 

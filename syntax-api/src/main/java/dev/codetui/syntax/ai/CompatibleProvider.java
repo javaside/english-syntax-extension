@@ -68,8 +68,8 @@ final class CompatibleProvider implements Provider, AutoCloseable {
     }
     public void close() { if(http!=null) http.close(); }
 
-    static int minimumInput(Job.Task task,String prompt) {
-        return 1024+body(task,prompt,OfficialService.MAX_OUTPUT,true,ManagedProfiles.LEGACY).length;
+    static int minimumInput(Job.Task task,String prompt,Settings settings) {
+        return 1024+body(task,prompt,settings.maxOutput(),settings.stream(),settings).length;
     }
     private static byte[] body(Job.Task task,String prompt,int max,boolean stream,Settings s) {
         var data=JSON.createObjectNode().put("model",s==null?"local-fixture":s.model())

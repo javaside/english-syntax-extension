@@ -17,7 +17,8 @@ final class TokenStore implements OAuth2AuthorizationService {
     private final SortedSet<Pending> expiry = new TreeSet<>(Comparator.comparing(Pending::until)
             .thenComparing(Pending::hash));
     private final Clock clock;
-    TokenStore(DeviceSessionService devices) { clock = devices.clock(); }
+    private final DeviceSessionService devices;
+    TokenStore(DeviceSessionService devices) { this.devices=devices; clock = devices.clock(); }
 
     private String key(String value) {
         return HexFormat.of().formatHex(DeviceSessionService.digest(value));
@@ -46,7 +47,9 @@ final class TokenStore implements OAuth2AuthorizationService {
             String hash = key(state);
             if (byHash.containsKey(hash)) throw invalid();
             if (byId.size() >= CAPACITY) throw new OAuth2AuthenticationException("temporarily_unavailable");
-            add(new Pending(hash, grant, now.plusSeconds(300)));
+            // Snapshot before showing consent; never expand a code at redemption or refresh.
+            var scoped=OAuth2Authorization.from(grant).attribute("supplierScope",devices.supplierScope()).build();
+            add(new Pending(hash, scoped, now.plusSeconds(300)));
             return;
         }
         if (previous == null) throw invalid();

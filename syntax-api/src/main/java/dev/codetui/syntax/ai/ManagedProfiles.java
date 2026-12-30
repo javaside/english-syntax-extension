@@ -16,6 +16,7 @@ import static org.springframework.http.HttpStatus.*;
 /** Append only. A version identifies settings, destination and price as well as credentials. */
 @Service
 public final class ManagedProfiles {
+    private final org.springframework.transaction.support.TransactionTemplate tx;
     static final String MODEL_ID="[A-Za-z0-9][A-Za-z0-9._:/-]{0,159}";
     private static final Set<String> HEADERS=Set.of("openai-organization","openai-project","x-tenant","x-tenant-id",
             "x-project-id","x-organization-id","x-title","x-client-id","x-region");
@@ -23,7 +24,9 @@ public final class ManagedProfiles {
     private final ModelDrafts drafts;
     private final PublicHttps net;
     private final SecureRandom random=new SecureRandom();
-    ManagedProfiles(JdbcTemplate db,ModelDrafts drafts,Optional<PublicHttps> transport) {
+    ManagedProfiles(JdbcTemplate db,ModelDrafts drafts,Optional<PublicHttps> transport,
+                    org.springframework.transaction.support.TransactionTemplate tx) {
+        this.tx=tx;
         this.db=db;
         this.drafts=drafts;
         net=transport.orElseGet(PublicHttps::new);
@@ -116,7 +119,26 @@ public final class ManagedProfiles {
         return row.view(-1);
     }
     CompatibleProvider pinned(int id,int version) {
-        var row=current(id,version);
+        return provider(current(id,version));
+    }
+    // Only the already-selected version may survive a newer draft. A retired lineage cannot.
+    private Row selected(int version) {
+        return rows("model_draft"+JOIN+"where d.version=? and d.state='ENABLED' and v.model_version is not null "
+                +"and exists(select from model_latest l where l.profile_id=d.profile_id and l.state='ENABLED')",version)
+                .stream().findFirst().orElseThrow(ManagedProfiles::conflict);
+    }
+    Profile published(int version) { return selected(version).view(-1); }
+    CompatibleProvider serving(int version) { return provider(selected(version)); }
+    boolean usable(int version,boolean latest) {
+        try {
+            var row=selected(version);
+            if(latest) current(row.id,version);
+            open(row);
+            return drafts.available();
+        } catch(ResponseStatusException unavailable) { return false; }
+    }
+    private CompatibleProvider provider(Row row) {
+        int version=row.version;
         if(!row.state.equals("ENABLED")) throw conflict();
         if(!drafts.available()) throw unavailable();
         if(row.settings==null) return drafts.pinned(version,row.price);
@@ -162,6 +184,13 @@ public final class ManagedProfiles {
         JsonNode n;
         try { n=JSON.readTree(body); } catch(tools.jackson.core.JacksonException bad) { throw new IllegalArgumentException(); }
         String action=text(n,"action");
+        // Network probes must not occupy a JDBC transaction while waiting on the provider.
+        return switch(action) {
+            case "models","probe" -> apply(n,action,operator);
+            default -> tx.execute(status->apply(n,action,operator));
+        };
+    }
+    private Object apply(JsonNode n,String action,String operator) {
         int id=number(n,"id",0,Integer.MAX_VALUE),version=number(n,"version",0,Integer.MAX_VALUE);
         check((id==0)==(version==0));
         // Read high-water mark BEFORE optimistic check. Any intervening append loses the PK race.
@@ -190,6 +219,10 @@ public final class ManagedProfiles {
                 check(old!=null && n.size()==3);
                 state=switch(action) { case "enable" -> "ENABLED"; case "disable" -> "DISABLED"; default -> "DELETED"; };
                 if(state.equals(old.state)) throw conflict();
+                // Same lock order as publication; recheck after waiting for any in-flight switch.
+                db.execute("lock table quota_active in share row exclusive mode");
+                if(db.queryForObject("select exists(select from routed_models where profile_id=?)",Boolean.class,id))
+                    throw new ResponseStatusException(CONFLICT,"PROFILE_IN_USE");
             }
             default -> throw new IllegalArgumentException();
         }
