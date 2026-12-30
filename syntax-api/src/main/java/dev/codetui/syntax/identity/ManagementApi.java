@@ -29,8 +29,10 @@ class ManagementApi {
     private final dev.codetui.syntax.ai.AdminTrial trials;
     private final PortalFiles files=new PortalFiles(Path.of("").toAbsolutePath());
 
-    ManagementApi(LocalManagement management,LoginController login,GithubLogin github,OfficialService official,Admission admission,
+    private final LocalKeyBootstrap bootstrap;
+    ManagementApi(LocalKeyBootstrap bootstrap,LocalManagement management,LoginController login,GithubLogin github,OfficialService official,Admission admission,
                   dev.codetui.syntax.ai.ModelDrafts drafts,dev.codetui.syntax.ai.AdminTrial trials) {
+        this.bootstrap=bootstrap;
         this.trials=trials;
         this.drafts=drafts;
         this.management=management;
@@ -64,7 +66,7 @@ class ManagementApi {
                     .requestMatchers(HttpMethod.GET,API+"requests",API+"models",API+"quota").permitAll()
                     .requestMatchers(HttpMethod.PUT,API+"quota").permitAll()
                     .requestMatchers(HttpMethod.POST,API+"scope",API+"models/deepseek-flash/check",API+"models/deepseek-flash/trial").permitAll()
-                    .requestMatchers(HttpMethod.POST,API+"models",API+"models/deepseek-flash/rotate").permitAll()
+                    .requestMatchers(HttpMethod.POST,API+"models",API+"models/initialize",API+"models/deepseek-flash/rotate").permitAll()
                     .anyRequest().denyAll()).build();
     }
 
@@ -107,7 +109,7 @@ class ManagementApi {
     ResponseEntity<?> models(HttpServletRequest r,Principal principal) {
         return modelRequest(r,principal,false);
     }
-    @PostMapping(value={API+"models",API+"models/deepseek-flash/rotate"},consumes=FORM)
+    @PostMapping(value={API+"models",API+"models/initialize",API+"models/deepseek-flash/rotate"},consumes=FORM)
     ResponseEntity<?> save(HttpServletRequest r,Principal principal) {
         return modelRequest(r,principal,true);
     }
@@ -117,8 +119,20 @@ class ManagementApi {
         synchronized(session) {
             var state=stage(session,principal);
             if(state!=Stage.READY) return ResponseEntity.status(state.status).body(Map.of("stage",state));
-            if(!write) return ResponseEntity.ok(drafts.metadata());
             var fields=r.getParameterMap();
+            boolean digest=official.digestReady();
+            if(!write || (API+"models/initialize").equals(r.getRequestURI())) {
+                if(write && (fields.size()!=1 || !java.util.Arrays.equals(fields.get("confirm"),new String[]{"UNUSED-INSTALLATION"})))
+                    return ResponseEntity.badRequest().body(Map.of("error","CONFIRM_REQUIRED"));
+                var meta=drafts.metadata();
+                boolean eligible=!digest && !meta.writable() && meta.version()==0 && r.getLocalPort()==18765
+                        && bootstrap.check(java.util.UUID.fromString(principal.getName()),management.allowed,
+                            ()->management.unlocked(session),write);
+                if(!write) return ResponseEntity.ok(meta.permissions(digest,eligible));
+                return eligible ? ResponseEntity.ok(Map.of("restart",true)) :
+                        ResponseEntity.status(409).body(Map.of("error","INITIALIZATION_DENIED"));
+            }
+            if(!digest) return ResponseEntity.status(503).body(Map.of("error","MASTER_UNAVAILABLE"));
             if(!fields.keySet().equals(java.util.Set.of("provider","model","version","apiKey"))
                     || fields.values().stream().anyMatch(values->values.length!=1))
                 return ResponseEntity.badRequest().body(Map.of("error","INVALID_MODEL"));

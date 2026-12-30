@@ -21,7 +21,7 @@ const overviewSchema = z.object({
 })
 const catalogSchema = z.strictObject({
   provider:z.literal('deepseek'),model:z.literal('deepseek-flash'),version:z.int().nonnegative(),
-  updatedAt:z.iso.datetime().nullable(),writable:z.boolean(),priceVersion:z.int(),
+  updatedAt:z.iso.datetime().nullable(),writable:z.boolean(),canInitialize:z.boolean().optional(),priceVersion:z.int(),
   inputRate:z.number().positive(),outputRate:z.number().positive(),maxInput:z.int(),maxOutput:z.int()
 })
 export type Catalog = z.infer<typeof catalogSchema>

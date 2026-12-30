@@ -36,6 +36,11 @@ external = any(k.upper().replace('_','') in {'MODELSMASTERKEY','QUOTADIGESTKEY',
                'JDKJAVAOPTIONS','JAVAOPTIONS'} for k in os.environ)
 evidence = sys.stdin.read()
 if sys.argv[1:] in (['preflight'],['bootstrap','UNUSED-INSTALLATION']):
+    for name in files:
+        meta = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        if (not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1 or meta.st_uid != os.getuid()
+                or stat.S_IMODE(meta.st_mode) != 0o600):
+            sys.exit(2)
     if external or files - {'db','cache.conf','idea.properties','github.properties','github','challenge'}:
         sys.exit('存在密钥、历史标记或未知配置；请恢复原件，不可重新发放。')
     if sys.argv[1]=='preflight':

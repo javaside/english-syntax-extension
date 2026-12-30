@@ -1,4 +1,7 @@
-// Invoked exclusively by portalBrowser after Spring has bound the fixed port.
+// Only the isolated fixture can acknowledge 'bound'. Never navigate to the real stack.
+const base=process.argv[2]
+assert.match(base,/^http:\/\/127\.0\.0\.1:\d+$/)
+assert.notEqual(new URL(base).port,'18765')
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { chromium } from 'playwright'
@@ -38,7 +41,7 @@ try {
     await show('尚未设置模型')
     await check(200)
   }
-  await page.goto('http://127.0.0.1:18765/manage/')
+  await page.goto(base+'/manage/')
   await show(login)
   await check(401)
   await page.context().clearCookies()
@@ -54,6 +57,10 @@ try {
   await click(login)
   await show('当前账号无管理权限')
   assert.equal(loginPosts,2)
+  for(const path of ['/','/account']) {
+    const html=await page.evaluate(async path=>(await fetch(path)).text(),path)
+    assert.doesNotMatch(html,/\/manage|\/console|管理后台|密钥|终端|环境变量/)
+  }
   await check(403)
   await click('退出')
   await show(login)
@@ -155,7 +162,7 @@ try {
   await page.reload()
   await page.locator('h2 span').getByText('仅本人试用').waitFor()
   console.error('W04 custom English → settled core → still paused → confirmed trial')
-  await page.goto('http://127.0.0.1:18765/manage')
+  await page.goto(base+'/manage')
   await page.getByRole('link',{name:'最近调用'}).click()
   await show('网页试解析 · CORE')
   await click('查看详情')

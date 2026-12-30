@@ -24,7 +24,7 @@
 
 ## 二、本机安装与管理
 
-当前开发环境：demo（`syntaxofficiallocal_pg`）和 local（`syntaxreallocal_postgres`）是独立卷，共用入口端口不代表共用账号、配置或账本。不要迁移 demo 密钥。旧 local 卷若只登录过、从未配置或使用模型、策略、账本，未发主密钥或正式摘要密钥，即使曾生成后删除**从未使用的临时 digest**，也可按[升级步骤](../architecture/build-test-release.md)备份、迁移到 V13、停应用并保留原 PG，执行 `bash deploy/real-local.sh bootstrap-unused`，核实后输入 `UNUSED-INSTALLATION`。不手写 SQL，不删除现有文件或标记；历史不清、密钥丢失或已有数据必须停止并恢复配套原件。
+当前开发环境：demo（`syntaxofficiallocal_pg`）和 local（`syntaxreallocal_postgres`）是独立卷，共用入口端口不代表共用账号、配置或账本。不要迁移 demo 密钥。旧 local 卷若只登录过、从未配置或使用模型、策略、账本，未发主密钥或正式摘要密钥，即使曾生成后删除**从未使用的临时 digest**，也可按[升级步骤](../architecture/build-test-release.md)备份、迁移到 V13，关闭其他数据库客户端。授权 GitHub 管理员从首页或账号页进入管理后台，二次验证后打开「模型管理」，核实风险、勾选并确认初始化。成功后分开备份密钥和数据库，在 IDEA 重启服务一次，重新登录验证后填写 API Key。无法保存时表单禁用。普通账号不显示后台或部署提示。不手写 SQL，不删除现有文件或标记；历史不清、密钥丢失或已有数据必须停止并恢复配套原件。
 
 当前运营入口 `/manage`：保存模型草稿，首次保存预算仍暂停；后续调整保留原状态和范围，不重置用量或扩大权限。试解析与仅本人试用分别确认，不能以保存代替开通。
 

@@ -39,8 +39,6 @@ class LocalManagement {
     boolean ownTrial(Map<String,Object> row,Principal principal) {
         return UUID.fromString(principal.getName()).equals(row.get("trial_account")) && allowed.equals(row.get("trial_github"));
     }
-    boolean localSetup() { return local; }
-    boolean bootstrap() { return local && allowed.isEmpty(); }
 
     boolean trusted(HttpServletRequest r) {
         String host="127.0.0.1:"+r.getLocalPort();

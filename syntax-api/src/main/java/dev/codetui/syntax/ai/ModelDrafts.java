@@ -29,10 +29,15 @@ public final class ModelDrafts {
     }
 
     public record Metadata(String provider,String model,long priceVersion,long inputRate,long outputRate,
-                           int maxInput,int maxOutput,int version,String updatedAt,boolean writable) {}
+                           int maxInput,int maxOutput,int version,String updatedAt,boolean writable,boolean canInitialize) {
+        public Metadata permissions(boolean digest,boolean initialize) {
+            return new Metadata(provider,model,priceVersion,inputRate,outputRate,maxInput,maxOutput,version,updatedAt,
+                    writable && digest,initialize && !writable && !digest && version==0);
+        }
+    }
     private Metadata describe(int version,Instant time,boolean writable) {
         return new Metadata("deepseek",MODEL,VERSION,INPUT/1_000_000,OUTPUT/1_000_000,MAX_INPUT,MAX_OUTPUT,
-                version,time==null?null:time.toString(),writable);
+                version,time==null?null:time.toString(),writable,false);
     }
     public Metadata metadata() {
         return db.query("select version,created_at,master_id,price_version from model_draft order by version desc limit 1",

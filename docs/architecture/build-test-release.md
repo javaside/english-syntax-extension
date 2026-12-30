@@ -28,14 +28,14 @@ bash deploy/real-local.sh stop       # 仅停 syntaxreallocal，保留卷
 
 ### W01 同源管理端联调
 
-独立前端与隔离验收（仓库根，Node 22.20+、JDK 21、Docker、空闲 18765；首次下载依赖去掉 `--offline`）：
+独立前端与隔离验收（仓库根，Node 22.20+、JDK 21、Docker、动态回环端口；首次下载依赖去掉 `--offline`）：
 
 ```bash
 (cd syntax-portal && npm ci && npm test && npm run build && npx playwright install chromium)
 env -i PATH="$PATH" HOME="$HOME" JAVA_HOME="${JAVA_HOME:-}" ./gradlew --offline -p syntax-api -PisolatedTests test bootJar portalBrowser
 ```
 
-`portal.yml` 单独安装、测试、类型检查并构建，再运行浏览器验收。`PortalBrowser` 先检查端口，再在新目录用独立 PostgreSQL、Redis 和回环 GitHub 测试上游启动 Spring；只有绑定成功才执行 `syntax-portal/browser.mjs`，不要单独启动该脚本。Chromium 核对匿名 401、登录前清除 Cookie 后回到登录页且不重放、手动重新登录、普通账号及未验证管理员 403、验证后 200、锁定和模拟时钟推进 300 秒后 403、重新验证、断网恢复及退出 401。W04 又检查紧急全停与解除、网页拒绝错误结果、英文试解析、账本余额和仅本人启用，只请求回环模拟模型。W05 再进入最近调用展开网页试解析，检查服务端校验状态、估算和正文脱敏，再经测试设备调用 Chrome 网关，核对缺用量时未扣分与全站上界；LocalLoginTest 另验 Chrome 账本、同时间分页、补账和跨权限拒绝。后端测试前必须先构建门户；可信本机运行也需 PATH 中的 Node 22.20+ 和同提交的 `syntax-portal/dist/worker.mjs`（不对浏览器提供，不进 bootJar）。端口占用请中止，不操作现有服务。
+`portal.yml` 单独安装、测试、类型检查并构建，再运行浏览器验收。`PortalBrowser` 使用随机回环端口（拒绝 18765，模拟 GitHub 仅重定向到测试实例），在新目录用独立 PostgreSQL、Redis 和回环 GitHub 测试上游启动 Spring；只有绑定成功才执行 `syntax-portal/browser.mjs`，不要单独启动该脚本。Chromium 核对匿名 401、登录前清除 Cookie 后回到登录页且不重放、手动重新登录、普通账号及未验证管理员 403、验证后 200、锁定和模拟时钟推进 300 秒后 403、重新验证、断网恢复及退出 401。W04 又检查紧急全停与解除、网页拒绝错误结果、英文试解析、账本余额和仅本人启用，只请求回环模拟模型。W05 再进入最近调用展开网页试解析，检查服务端校验状态、估算和正文脱敏，再经测试设备调用 Chrome 网关，核对缺用量时未扣分与全站上界；LocalLoginTest 另验 Chrome 账本、同时间分页、补账和跨权限拒绝。后端测试前必须先构建门户；可信本机运行也需 PATH 中的 Node 22.20+ 和同提交的 `syntax-portal/dist/worker.mjs`（不对浏览器提供，不进 bootJar）。端口占用请中止，不操作现有服务。
 
 W02：上述浏览器流程还从概览进入 `/manage/models`，新增、替换测试密钥、刷新并检查待验证状态。完整后端用 `-PisolatedTests test bootJar`；`python3 -I deploy/real-local-test.py` 仅在沙箱验证生成与保护，不启动真实 infra。
 
@@ -50,7 +50,7 @@ W02：上述浏览器流程还从概览进入 `/manage/models`，新增、替换
 ### W03 本机升级与首次预算（可信 Mac，禁止反代）
 
 1. 旧版先暂停、停应用，分别备份数据库及私有配置。不得并行运行或将旧程序接入新库。新安装由 `infra` 在生成主密钥时同时生成独立的 `.real-local/ledger-digest`（32 随机字节，600）和 `keys-issued` 标记。旧的 `quota.digest-key`（Base64）优先，保留原注入与备份，不切换、不重发；`up` 透传 QUOTA_DIGEST_KEY、MODELS_MASTER_KEY、LOCAL_CONSOLE_GITHUB_ID。缺密钥不妨碍登录和暂停。
-2. **仅限原 local PG 卷、从未配置或使用模型、策略、账本，未发主密钥或正式摘要密钥**：允许曾生成但从未使用且已删除的临时 digest；绝不能为过检查而删除文件。核查历史运行配置、IDEA、外部秘密管理器与备份。无法排除正式发放、丢失、轮换或恢复过旧快照时必须停止并恢复原件。用原 infra 和新版 local 启动一次完成 Flyway V13，关闭 Java 及其他数据库连接，保持原 PG 运行。仓库根交互执行 `bash deploy/real-local.sh bootstrap-unused`，核对后输入 `UNUSED-INSTALLATION`。不启动或清理任何容器。仅限原本机 Docker Desktop、固定卷、空闲端口；非标准配置、现存密钥或标记拒绝。SQL 锁表检查迁移、空草稿、验证及账本，先消耗数据库一次性许可，再独占写文件。中断后禁止清除标记重试。空库无法证明历史上未发过外置密钥，人工确认必不可少。
+2. **仅限原 local PG 卷、从未配置或使用模型、策略、账本，未发主密钥或正式摘要密钥**：允许曾生成但从未使用且已删除的临时 digest；绝不能为过检查而删除文件。核查历史运行配置、IDEA、外部秘密管理器与备份。无法排除正式发放、丢失、轮换或恢复过旧快照时必须停止并恢复原件。用原 infra 和新版 local 启动一次完成 Flyway V13。首选关闭其他数据库连接，在 127.0.0.1:18765 由授权管理员二验后进入模型页，勾选风险确认，点「确认初始化」。服务只认可原 Docker Desktop 固定卷、端口和与 JDBC 一致的 PG 集群编号；排除本应用连接池后有其他客户端则拒绝。成功后备份并重启 Java 一次。结果不明请停止核查，不重试。另有离线方式（不可重复执行）：关闭 Java 及其他数据库连接，保持原 PG 运行。仓库根交互执行 `bash deploy/real-local.sh bootstrap-unused`，核对后输入 `UNUSED-INSTALLATION`。不启动或清理任何容器。仅限原本机 Docker Desktop、固定卷、空闲端口；非标准配置、现存密钥或标记拒绝。SQL 锁表检查迁移、空草稿、验证及账本，先消耗数据库一次性许可，再独占写文件。中断后禁止清除标记重试。空库无法证明历史上未发过外置密钥，人工确认必不可少。
 3. 安全备份后重启新版，从 `/account` 核对管理员数字 ID。`/manage/models` 保存草稿 → `/manage/quota` 保存日积分、追问、人民币预算和六窗，首次保持暂停。`/manage/test` 先免费检查，部署者明确接受上限后才试解析；验证通过后再单独确认仅本人试用。调整对新请求立即生效；暂停不撤回已派发请求。只在可信机器与浏览器使用，操作后锁定并退出。
 
 `bash -n deploy/real-local.sh && python3 -I deploy/real-local-test.py` 用隔离伪终端检查权限与一次性口令的独立生成和轮换。`./gradlew --offline -p syntax-api test --tests '*LocalLoginTest'` 用随机端口启动正式 Spring、独立 PostgreSQL 和仅测试的回环 GitHub，验证上游 S256、取消/失败/过期、网页跳转及两种客户端的授权确认、换票与 `/api/v1/me`，不访问真实 GitHub。

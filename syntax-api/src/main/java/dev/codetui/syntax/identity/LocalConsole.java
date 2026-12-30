@@ -54,9 +54,9 @@ class LocalConsole {
                 .authorizeHttpRequests(a->a.anyRequest().authenticated()).build();
     }
 
-    boolean listed(String github) { return management.listed(github); }
-    boolean localSetup() { return management.localSetup(); }
-    boolean bootstrap() { return management.bootstrap(); }
+    boolean operator(HttpServletRequest r,Principal user) {
+        return management.trusted(r) && management.authorized(r.getSession(),user);
+    }
 
     // Avoid sendError dispatch to the stateless fallback (which would replace 403 with 401).
     @ExceptionHandler(ResponseStatusException.class)

@@ -33,6 +33,7 @@ class LocalLoginTest {
     ConfigurableApplicationContext app;
     URI base;
     String fake;
+    boolean browserCallback;
     HttpClient browser;
     volatile Instant now = Instant.now();
     final org.testcontainers.containers.GenericContainer<?> redis = new org.testcontainers.containers.GenericContainer<>("redis:8-alpine").withExposedPorts(6379);
@@ -59,8 +60,7 @@ class LocalLoginTest {
             request(begin(),null);
             assertReaderHome("/account");
             var page=request("/account",null).body();
-            assertTrue(page.contains("Spring 本机配置或 IDEA 环境变量") && page.contains("不会自动授权"));
-            assertTrue(page.contains("<h2>首次配置本机服务</h2>"));
+            assertFalse(page.matches("(?s).*(管理后台|首次配置|环境变量|密钥|/manage).*"));
             assertFalse(page.contains("/console"));
             assertEquals(403,request("/console",null).statusCode());
         } finally { base=saved; }
@@ -87,6 +87,7 @@ class LocalLoginTest {
             for(String endpoint:List.of("quota","scope","models/deepseek-flash/check","models/deepseek-flash/trial"))
                 assertEquals(status,admin(endpoint,"scope=PAUSED","Origin",base.toString(),"X-CSRF-TOKEN",s.get("csrfToken").asString()).statusCode());
             assertEquals(status,admin("models",null).statusCode());
+            assertEquals(status,admin("models/initialize","confirm=UNUSED-INSTALLATION","Origin",base.toString(),"X-CSRF-TOKEN",s.get("csrfToken").asString()).statusCode());
             assertEquals(status,admin("models",DRAFT,"Origin",base.toString(),"X-CSRF-TOKEN",s.get("csrfToken").asString()).statusCode());
         }
         return s.get("csrfToken").asString();
@@ -124,6 +125,7 @@ class LocalLoginTest {
             }
             var list=admin("models",null);
             assertEquals(2,json.readTree(list.body()).get("version").asInt());
+            assertFalse(json.readTree(list.body()).get("canInitialize").asBoolean());
             assertFalse(list.body().matches("(?s).*(only|cipher|nonce|apiKey|operator).*"));
             assertEquals(2,sql.queryForObject("select count(distinct nonce) from drafts.model_draft where position('only'::bytea in ciphertext)=0",Integer.class));
             assertEquals(0,sql.queryForObject("select count(*) from drafts.quota_attempt",Integer.class));
@@ -191,6 +193,14 @@ class LocalLoginTest {
             issue(code);
             assertEquals(200,admin("verify","code="+code,"Origin",base.toString(),"X-CSRF-TOKEN",token).statusCode());
             assertFalse(json.readTree(admin("models",null).body()).get("writable").asBoolean());
+            assertFalse(json.readTree(admin("models",null).body()).get("canInitialize").asBoolean());
+            String init="models/initialize", confirm="confirm=UNUSED-INSTALLATION";
+            String[] headers={"Origin",base.toString(),"X-CSRF-TOKEN",stage(200,"READY")};
+            assertEquals(403,admin(init,confirm,"Origin",base.toString()).statusCode());
+            assertEquals(403,admin(init,confirm,"Origin","http://localhost:"+base.getPort(),"X-CSRF-TOKEN",headers[3]).statusCode());
+            assertEquals(400,admin(init,confirm+"&path=bad",headers).statusCode());
+            assertEquals(400,admin(init,"confirm=yes",headers).statusCode());
+            assertEquals(409,admin(init,confirm,headers).statusCode());
             assertEquals(503,admin("models",DRAFT,"Origin",base.toString(),"X-CSRF-TOKEN",stage(200,"READY")).statusCode());
             var result=json.readTree(admin("overview",null).body());
             assertEquals("PAUSED",result.get("scope").asString());
@@ -342,7 +352,9 @@ class LocalLoginTest {
         try {
             fresh(); subject=43; request(begin(),null);
             var reader=request("/account",null).body();
-            assertTrue(reader.contains("已暂停") && reader.contains("核对 GitHub 数字 ID"));
+            assertReaderHome("/account");
+            assertTrue(reader.contains("已暂停"));
+            assertFalse(reader.matches("(?s).*(管理入口|终端|密钥|/manage).*"));
             assertFalse(reader.contains("数字 ID：42") || reader.contains("名单"));
             assertFalse(reader.contains("运营者") || reader.contains("real-local") || reader.contains("/console"));
         } finally { subject=42; browser=operatorBrowser; }
@@ -553,7 +565,7 @@ class LocalLoginTest {
             var p = params(req.getRequestURI().getRawQuery());
             String code = UUID.randomUUID().toString();
             codes.put(code, p.get("code_challenge"));
-            req.getResponseHeaders().set("Location", CALLBACK + "?code=" + code + "&state=" + enc(p.get("state")));
+            req.getResponseHeaders().set("Location", (browserCallback ? base.resolve("/login/github/callback").toString() : CALLBACK) + "?code=" + code + "&state=" + enc(p.get("state")));
             req.sendResponseHeaders(302, -1);
             req.close();
         });
@@ -607,6 +619,25 @@ class LocalLoginTest {
                     "-c","insert into usage_archive values(current_date,'SITE',0,1,now())","-f","/tmp/proof.sql");
             assertEquals(0,archived.getExitCode(),archived.getStderr());
             assertEquals("",archived.getStdout());
+            flyway.clean();
+            flyway.migrate();
+            var data=new org.springframework.jdbc.datasource.DriverManagerDataSource(pg.getJdbcUrl(),pg.getUsername(),pg.getPassword());
+            var jdbc=new org.springframework.jdbc.core.JdbcTemplate(data);
+            var cluster=jdbc.queryForObject("select system_identifier from pg_control_system()",String.class);
+            var owner=UUID.randomUUID();
+            jdbc.update("insert into accounts(public_id) values(?)",owner);
+            jdbc.update("insert into identities(provider,subject,account_id) select 'github','42',id from accounts");
+            var tx=new org.springframework.transaction.support.TransactionTemplate(new org.springframework.jdbc.datasource.DataSourceTransactionManager(data));
+            assertFalse(LocalKeyBootstrap.prove(jdbc,tx,Set.of(),"0",owner,"42",()->true,true));
+            assertFalse(LocalKeyBootstrap.prove(jdbc,tx,Set.of(),cluster,owner,"43",()->true,true));
+            try(var foreign=data.getConnection()) {
+                assertFalse(LocalKeyBootstrap.prove(jdbc,tx,Set.of(),cluster,owner,"42",()->true,true));
+            }
+            assertFalse(LocalKeyBootstrap.prove(jdbc,tx,Set.of(),cluster,owner,"42",()->false,true));
+            assertTrue(LocalKeyBootstrap.prove(jdbc,tx,Set.of(),cluster,owner,"42",()->true,false));
+            assertTrue(LocalKeyBootstrap.prove(jdbc,tx,Set.of(),cluster,owner,"42",()->true,true));
+            assertFalse(LocalKeyBootstrap.prove(jdbc,tx,Set.of(),cluster,owner,"42",()->true,true));
+            assertEquals("",pg.execInContainer(cmd).getStdout());
             flyway.clean();
             flyway.migrate();
             var first=pg.execInContainer(cmd);

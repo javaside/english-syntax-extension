@@ -53,20 +53,23 @@ class AccountController {
         return "consent";
     }
 
-    @GetMapping("/") String home(Principal user, Model model) {
+    private void navigation(Principal user,HttpServletRequest request,Model model) {
+        model.addAttribute("operator",user!=null && console.filter(c->c.operator(request,user)).isPresent());
+    }
+
+    @GetMapping("/") String home(Principal user,HttpServletRequest request,Model model) {
+        navigation(user,request,model);
         model.addAttribute("signedIn",user!=null);
         return "home";
     }
     @GetMapping("/sample") String sample() { return "sample"; }
 
     @GetMapping("/account")
-    String page(Principal user, HttpSession session, Model model) {
+    String page(Principal user,HttpSession session,HttpServletRequest request,Model model) {
+        navigation(user,request,model);
         UUID id = account(user);
         String github=LoginController.githubId(session,id);
         model.addAttribute("github",github);
-        model.addAttribute("operator",console.filter(c->c.listed(github)).isPresent());
-        model.addAttribute("bootstrap",github!=null && console.filter(LocalConsole::bootstrap).isPresent());
-        model.addAttribute("localSetup",github!=null && console.filter(LocalConsole::localSetup).isPresent());
         var summary=service.summary(id);
         model.addAttribute("summary",summary);
         model.addAttribute("status",switch(summary.quota().serviceStatus()) {
