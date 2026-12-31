@@ -58,8 +58,14 @@ public final class Admission {
 
     public Lease check(Principal actor, Job job) { return checkProfile(actor,job,null); }
     public Lease checkProfile(Principal actor, Job job,dev.codetui.syntax.ai.ManagedProfiles.Profile profile) {
+        return prepareCheck(actor,job,profile).get();
+    }
+    // Read JDBC policy before taking a queued probe turn. Use immediately or discard.
+    public java.util.function.Supplier<Lease> prepareCheck(Principal actor, Job job,dev.codetui.syntax.ai.ManagedProfiles.Profile profile) {
         if (!(RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes attrs)) throw paused();
-        return acquire(actor.accountId(),job,attrs.getRequest().getRemoteAddr(),profile);
+        var source=attrs.getRequest().getRemoteAddr();
+        var windows=current();
+        return ()->acquire(actor.accountId(),job,source,profile,windows);
     }
 
     public static boolean valid(String value) {
@@ -83,7 +89,9 @@ public final class Admission {
     }
     public Lease acquire(UUID account,Job job,String source) { return acquire(account,job,source,null); }
     public Lease acquire(UUID account,Job job,String source,dev.codetui.syntax.ai.ManagedProfiles.Profile profile) {
-        var limits=current();
+        return acquire(account,job,source,profile,current());
+    }
+    private Lease acquire(UUID account,Job job,String source,dev.codetui.syntax.ai.ManagedProfiles.Profile profile,List<String> limits) {
         if (source == null || source.isBlank() || job == null || !valid(String.join(",",limits))) throw paused();
         var keys = new ArrayList<String>();
         for (String prefix : List.of("{ai}:rate:","{ai}:live:")) {
@@ -102,8 +110,8 @@ public final class Admission {
         Long accepted;
         try { accepted = redis.execute(TAKE,keys,args.toArray()); }
         catch (RuntimeException unavailable) { throw paused(); }
-        if (accepted == null) throw paused();
-        if (accepted != 1) throw new ResponseStatusException(TOO_MANY_REQUESTS,"RATE_LIMITED");
+        if (Long.valueOf(0).equals(accepted)) throw new ResponseStatusException(TOO_MANY_REQUESTS,"RATE_LIMITED");
+        if (!Long.valueOf(1).equals(accepted)) throw paused();
         var lease = new Lease(keys.subList(3,keys.size()),id,deadline);
         if (deadline - System.nanoTime() <= 0) {
             lease.close();

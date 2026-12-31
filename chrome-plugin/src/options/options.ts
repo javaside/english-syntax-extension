@@ -376,8 +376,16 @@ export async function createOptionsPage(
     label.append(clear, "退出时清除此官方账号的本机分析缓存（默认保留）");
     heading.textContent = "伴读设置";
     intro.hidden = true;
+    const customPrefetchHint = prefetchHint.textContent;
+    const customStreamHint = streamHint.textContent;
     const showForm = (show: boolean) => {
       warning.hidden = profileSection.hidden = ttsSection.hidden = !show;
+      prefetchHint.textContent = show
+        ? customPrefetchHint
+        : "开启后，每句解析完成时会自动生成并保存全部成分详解，额外消耗积分。下次点击「开始学习」生效。";
+      streamHint.textContent = show
+        ? customStreamHint
+        : "开启后，句子成分会逐个显示，不必等整段解析完。若显示异常，可关闭此选项。";
     };
     showForm(false);
     const link = (path: string, text: string) => {
@@ -398,10 +406,11 @@ export async function createOptionsPage(
       element(
         "p",
         undefined,
-        "手动开始后，待解析文本及必要上下文会发送至官方服务器和授权页列明的模型供应商，使用每日共享积分。预载详解会额外消耗积分。官方服务不支持模型诊断解释和云朗读。登录凭据保存在本机扩展存储中，并非加密保险箱。",
+        "手动开始后，待解析文本及必要上下文会发送至官方服务器和平台选用的第三方 AI 服务。请在官网账号页查看数据处理范围。个人积分大于 0 时可发起请求，已发请求按实际用量扣分，余额可能为负。每天 UTC 00:00 重置，负数不结转。平台总预算和追问额度另有限制，预载详解会额外消耗积分。官方服务不支持模型诊断解释和云朗读。登录凭据保存在本机扩展存储中，并非加密保险箱。",
       ),
     );
-    actions.append(sample, link("/account", "查看用量与设备"));
+    const accountLink = link("/account", "查看用量与设备");
+    actions.append(sample, accountLink);
     panel.append(
       element("h2", "options-page__section-title", "学习服务"),
       status,
@@ -413,6 +422,7 @@ export async function createOptionsPage(
     function present(result: OfficialStatus) {
       const custom = result.mode === "custom" && result.customSelected === true;
       const info = learningStatus(result);
+      accountLink.textContent = info.accountAction ?? "查看用量与设备";
       showForm(custom);
       const active = !custom && info.available;
       sample.className = active ? "options-page__primary" : "";
@@ -453,7 +463,7 @@ export async function createOptionsPage(
         field.disabled =
           busy || !displayed || (displayed.mode === "official" && !displayed.accountId);
     };
-    const run = async (action: AccountAction) => {
+    const run = async (action: AccountAction, afterIncompleteLogin = false) => {
       const current = ++revision;
       const expected = displayed?.generation;
       controls(true);
@@ -480,8 +490,16 @@ export async function createOptionsPage(
           cacheStats.textContent = "统计暂不可用";
         });
         present(result);
+        if (afterIncompleteLogin && result.mode === "custom" && result.generation === expected)
+          status.textContent += "官方登录未完成。如需使用官方服务，请重新登录。";
       } catch {
         if (current !== revision) return;
+        if (action === "login" && displayed?.mode === "custom") {
+          // 取消授权可能没有换代通知；只重读状态，不重放账号操作。
+          mutating = false;
+          void run("status", true);
+          return;
+        }
         displayed = undefined;
         showForm(false);
         buttons.get("status")!.hidden = false;

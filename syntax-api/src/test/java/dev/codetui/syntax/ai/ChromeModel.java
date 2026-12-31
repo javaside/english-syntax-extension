@@ -10,6 +10,21 @@ import static dev.codetui.syntax.ai.Job.*;
 public final class ChromeModel implements AutoCloseable, ModelDrafts.Transport {
     public final CopyOnWriteArrayList<Task> calls = new CopyOnWriteArrayList<>();
     private final HttpServer http;
+    private final java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+    private final java.util.concurrent.CountDownLatch held = new java.util.concurrent.CountDownLatch(1);
+    private final java.util.concurrent.atomic.AtomicBoolean armed = new java.util.concurrent.atomic.AtomicBoolean();
+
+    public void holdNext() { armed.set(true); }
+    public void release() { release.countDown(); }
+    public boolean holding() { return held.getCount()==0 && release.getCount()==1; }
+
+    // Read under the queue's own monitor: next() alone misses deferred tickets.
+    public int waiting(Gateway gateway) {
+        var queue = (LearningQueue) org.springframework.test.util.ReflectionTestUtils.getField(gateway,"queue");
+        synchronized(queue) {
+            return (int) org.springframework.test.util.ReflectionTestUtils.getField(queue,"size");
+        }
+    }
     public CompatibleProvider create(String key) {
         if (!"sk-fixture-only-0123456789".equals(key)) throw new AssertionError("Unexpected fixture");
         return CompatibleProvider.flash(http.getAddress().getPort(),key);
@@ -38,7 +53,17 @@ public final class ChromeModel implements AutoCloseable, ModelDrafts.Transport {
                 Task task = prompt.contains("Numbered sentence requests:") ? Task.CORE :
                         prompt.contains("为什么用 fixed") ? Task.CHAT : Task.DETAIL;
                 calls.add(task);
-                if (!prompt.contains("The young engineer fixed the broken printer this morning.")) {
+                if (armed.compareAndSet(true,false)) {
+                    held.countDown();
+                    try {
+                        if (!release.await(30,java.util.concurrent.TimeUnit.SECONDS)) {
+                            x.sendResponseHeaders(504,-1); return;
+                        }
+                    } catch (InterruptedException e) { Thread.currentThread().interrupt(); return; }
+                }
+                // Quick activation uses the fixed verification sentence, never the reader's page.
+                if (!(task == Task.CORE && prompt.contains("Birds fly."))
+                        && !prompt.contains("The young engineer fixed the broken printer this morning.")) {
                     x.sendResponseHeaders(400,-1); return;
                 }
                 var answer = new StringBuilder();

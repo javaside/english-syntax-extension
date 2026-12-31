@@ -1,8 +1,8 @@
 """Exercise only the interactive commands in an empty sandbox, never the real checkout."""
-import hashlib, os, pathlib, pty, re, select, shutil, tempfile
+import os, pathlib, pty, re, select, shutil, tempfile, sys
 
 idea = pathlib.Path('.run/Syntax_Server.run.xml').read_text()
-local = pathlib.Path('syntax-api/src/main/resources/application-local.properties').read_text()
+local = pathlib.Path(sys.argv[1] if len(sys.argv)==2 else 'syntax-api/src/main/resources/application-local.properties').read_text()
 assert 'local-console.directory=../.real-local' in idea
 for text in (idea, local):
     assert re.findall(r'\.real-local/([\w.-]+\.properties)', text) == ['idea.properties', 'github.properties']
@@ -13,7 +13,6 @@ with tempfile.TemporaryDirectory(dir='.') as root:
     script = folder / 'real-local.sh'
     shutil.copyfile('deploy/real-local.sh', script)
     private = folder.parent / '.real-local'
-    challenge = private / 'challenge'
 
     def run(command):
         pid, fd = pty.fork()
@@ -35,29 +34,14 @@ with tempfile.TemporaryDirectory(dir='.') as root:
 
     for command in ('init', 'official'):
         assert run(command)[0] != 0 and not private.exists()
-    previous = None
-    for _ in range(2):
-        status, output = run('code')
-        assert status == 0 and list(private.iterdir()) == [challenge]
-        assert private.stat().st_mode & 0o777 == 0o700
-        assert challenge.stat().st_mode & 0o777 == 0o600
-        code = re.search(rb'[0-9a-f]{24}', output)[0]
-        assert code != previous
-        previous = code
-        data = challenge.read_bytes()
-        assert code not in data and data.endswith(hashlib.sha256(code).hexdigest().encode())
-    challenge.chmod(0o644)
-    assert run('code')[0] != 0 and challenge.read_bytes() == data
-    challenge.unlink()
-    challenge.symlink_to(script.resolve())
-    assert run('code')[0] != 0 and challenge.is_symlink()
+    assert run('code')[0] != 0 and not private.exists()
+    private.mkdir(mode=0o700)
     import subprocess
     helper = pathlib.Path('deploy/local-master.py').resolve()
     def generate(volumes='\n'):
         r=subprocess.run(['python3','-I',helper],cwd=root,input=volumes.encode(),capture_output=True,env={'PATH':os.environ['PATH']})
         assert not r.stdout and not re.search(rb'[a-f0-9]{64}',r.stderr)
         return r.returncode
-    challenge.unlink()
     master=private/'model-master'
     assert generate('syntaxreallocal_postgres\n')==0 and not master.exists()
     (private/'idea.properties').touch()
@@ -91,8 +75,12 @@ with tempfile.TemporaryDirectory(dir='.') as root:
     config.write_text('quota.digest-key=fixture\n')
     assert bootstrap(b'EMPTY\n')!=0 and not master.exists() and config.read_text()=='quota.digest-key=fixture\n'
     config.unlink()
+    obsolete=private/'challenge'
+    obsolete.touch(mode=0o600)
+    assert bootstrap(b'EMPTY\n')!=0 and not master.exists()
+    obsolete.unlink()
     assert bootstrap(b'EMPTY\n','NEVER-ISSUED')!=0 and not master.exists()
     assert bootstrap(b'EMPTY\n')==0 and master.exists() and digest.exists()
     master.unlink()
     assert bootstrap(b'EMPTY\n')!=0 and not master.exists()
-print('Sandbox configuration, permissions and terminal code passed')
+print('Sandbox configuration, permissions and retired command rejection passed')

@@ -269,6 +269,13 @@ class EnglishSyntaxConfigurable(
     super.disposeUIResources()
   }
 
+  private enum class ServiceOperation(val failure: String) {
+    READ("无法读取学习服务，请点击“重新检查”。"),
+    LOGIN("登录未完成，请检查网络后重试，并在浏览器中完成授权。"),
+    LOGOUT("退出未完成，请在官网账号页撤销此设备授权，再重试退出。"),
+    SWITCH("切换未完成，请重新打开设置，确认当前学习服务后再试。"),
+  }
+
   override fun createPanel() = panel {
     customVisible = false
     val auth = repository.officialAuth
@@ -280,7 +287,8 @@ class EnglishSyntaxConfigurable(
     var displayedGeneration = auth?.generation
     val primary = javax.swing.JButton().apply { isVisible = false }
     var renderLinks: (ServiceView?) -> Unit = {}
-    fun perform(login: Boolean = false, action: suspend () -> Unit = {}) {
+    fun perform(operation: ServiceOperation = ServiceOperation.READ, action: suspend () -> Unit = {}) {
+      val login = operation == ServiceOperation.LOGIN
       val revision = ++statusRevision
       val expected = displayedGeneration
       val job = kotlinx.coroutines.Job()
@@ -303,7 +311,7 @@ class EnglishSyntaxConfigurable(
             } catch (e: RemoteRevokeError) {
               warning = e.message.orEmpty()
             } catch (_: Exception) {
-              warning = "操作未完成，请检查网络、回环端口和密码保险箱。退出失败请在账号页撤权。"
+              warning = operation.failure
             }
             generation = auth?.generation
             val state = repository.serviceView()
@@ -313,7 +321,7 @@ class EnglishSyntaxConfigurable(
             state
           }
         } catch (_: Exception) {
-          ServiceView(ServiceAction.RECHECK, "无法读取服务，请检查密码保险箱后重试。", false)
+          ServiceView(ServiceAction.RECHECK, ServiceOperation.READ.failure, false)
         } finally { job.complete() }
         javax.swing.SwingUtilities.invokeLater {
           if (revision != statusRevision) return@invokeLater
@@ -335,17 +343,18 @@ class EnglishSyntaxConfigurable(
     fun browse(path: String) { auth?.let { com.intellij.ide.BrowserUtil.browse(it.origin + path) } }
     primary.addActionListener {
       when (view?.primary) {
-        ServiceAction.LOGIN, ServiceAction.REAUTHORIZE -> perform(login = true) { auth!!.login() }
+        ServiceAction.LOGIN, ServiceAction.REAUTHORIZE -> perform(ServiceOperation.LOGIN) { auth!!.login() }
         ServiceAction.SAMPLE -> browse("/sample")
-        ServiceAction.OFFICIAL -> perform { auth!!.select(true) }
-        ServiceAction.CUSTOM -> perform { repository.selectCustom() }
+        ServiceAction.OFFICIAL -> perform(ServiceOperation.SWITCH) { auth!!.select(true) }
+        ServiceAction.CUSTOM -> perform(ServiceOperation.SWITCH) { repository.selectCustom() }
         else -> perform()
       }
     }
     group("账号与学习服务（立即生效）") {
       row { cell(status) }
       if (auth != null) {
-        row { label("登录授权学习与查询额度，不自动扫描。解析时文本及必要上下文发往官方及授权页所列供应商。") }
+        row { label("登录后可查询积分，不自动扫描。个人积分大于 0 才能发起新请求；追问和全站用量另有限额。") }
+        row { label("使用官方服务解析时，文本及必要上下文会发给平台和合作方。数据处理详情见官网账号页。") }
         row { label("每日积分与 Chrome 共享；官方仅本地朗读。退出保留缓存，清除请在退出前单独操作。") }
       }
       row { cell(primary) }
@@ -354,9 +363,9 @@ class EnglishSyntaxConfigurable(
       if (auth != null) {
         val account = row {
           link("账号与用量") { browse("/account") }
-          link("退出账号") { perform { auth.logout(displayedGeneration) } }
+          link("退出账号") { perform(ServiceOperation.LOGOUT) { auth.logout(displayedGeneration) } }
         }.visible(false)
-        val custom = row { link("自行配置模型") { perform { auth.select(false) } } }.visible(false)
+        val custom = row { link("自行配置模型") { perform(ServiceOperation.SWITCH) { auth.select(false) } } }.visible(false)
         renderLinks = { state ->
           account.visible(state?.account == true)
           custom.visible(state?.custom == false)

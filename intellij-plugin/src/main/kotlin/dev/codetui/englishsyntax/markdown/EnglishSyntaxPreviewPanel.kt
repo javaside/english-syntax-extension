@@ -291,6 +291,13 @@ class EnglishSyntaxPreviewPanel(
    * bundle 尚未注入时（冷启动第一次按键）先记下意图，由 [injectWebResources] 末尾补发一次
    * ——否则 `window.__englishSyntaxParseHoveredBlock` 还不存在，这一次按键静默丢失。
    */
+  internal fun captureHover(): () -> Unit {
+    if (!injected) return ::requestParseHoveredBlock
+    val id = java.util.UUID.randomUUID()
+    execute("window.__englishSyntaxCaptureHover?.('$id');")
+    return { execute("window.__englishSyntaxConsumeHover?.('$id');") }
+  }
+
   fun requestParseHoveredBlock() {
     if (disposed) return
     if (!injected) {
@@ -362,6 +369,7 @@ class EnglishSyntaxPreviewPanel(
   /** Kotlin→JS 下发模型消息。已释放后再发送必须抛错——调用方依赖这个信号清理会话。 */
   fun send(hostJson: JsonObject) {
     check(!disposed) { "Panel is disposed" }
+    if (hostJson["type"] == JsonPrimitive("RESTORE_ALL")) pendingParseHovered = false
     transport.post("window.__englishSyntaxMessage(${Json.encodeToString(JsonObject.serializer(), hostJson)});")
   }
 

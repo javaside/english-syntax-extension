@@ -176,7 +176,10 @@ class GatewayTest {
             assertTrue(fake.cancelled.await(4,TimeUnit.SECONDS));
             var error = JSON.readTree(response.get(2,TimeUnit.SECONDS).body());
             assertEquals("UPSTREAM_ERROR",error.path("code").asString());
-            assertEquals(3,error.size());
+            assertEquals("RELEASED",error.path("billing").asString());
+            assertEquals(db.queryForObject("select id from quota_request where idem_key=?",UUID.class,key).toString(),error.path("requestId").asString());
+            assertTrue(error.path("dispatched").asBoolean());
+            assertEquals(5,error.size());
             assertTrue(fake.worker.isAlive());
             assertEquals(0L,app.getBean(org.springframework.data.redis.core.StringRedisTemplate.class)
                     .opsForZSet().size("{ai}:live:account:"+account));
@@ -230,7 +233,10 @@ class GatewayTest {
                 if(i==0) assertEquals(" \n",events.get(i).path("data").path("content").stringValue());
                 assertEquals(events.getFirst().get("requestId"),events.get(i).get("requestId"));
             }
-            if(fail) assertTrue(events.getLast().get("data").get("dispatched").asBoolean());
+            if(fail) {
+                assertTrue(events.getLast().get("data").get("dispatched").asBoolean());
+                assertFalse(events.getLast().get("data").has("billing"));
+            }
             else assertEquals(0,events.getLast().get("data").size());
             var state = JSON.readTree(send(req).body());
             assertEquals(3,state.size()); assertEquals(events.getFirst().get("requestId"),state.get("requestId"));
@@ -279,6 +285,8 @@ class GatewayTest {
                 }
                 assertEquals(revoke?"ACCESS_REVOKED":"QUOTA_PAUSED",error.get("code").asString());
                 assertTrue(error.get("dispatched").asBoolean());
+                assertEquals("RELEASED",error.path("billing").asString());
+                assertEquals(db.queryForObject("select id from quota_request where idem_key=?",UUID.class,key).toString(),error.path("requestId").asString());
                 assertEquals(1,fake.calls.size());
                 assertEquals(revoke?"ACCESS":"POLICY",db.queryForList("select * from quota_attempt where request_id=(select id from quota_request where idem_key=?)",key).getFirst().get("fallback_denied"));
                 assertTrue(db.queryForObject("select status='RELEASED' and usage=0 from quota_request where idem_key=?",Boolean.class,key));
@@ -287,6 +295,106 @@ class GatewayTest {
             gate.countDown(); fake.beforeReject=null;
             if(!revoke) db.update("update quota_bucket set used=? where kind='SITE'",used);
         }
+    }
+    LearningQueue learningQueue() throws Exception {
+        var field=Gateway.class.getDeclaredField("queue");
+        field.setAccessible(true);
+        return (LearningQueue)field.get(app.getBean(Gateway.class));
+    }
+    @Test void backlogSkipsDirectAdmissionAndDisconnectAfterPreparationCostsNoRate() throws Exception {
+        var gateway=app.getBean(Gateway.class);
+        var actor=app.getBean(DeviceSessionService.class).require(token,"learning");
+        var job=Job.parse(Client.CHROME,"core",body(new Core(List.of(a))));
+        var queue=learningQueue();
+        var connection=new Gateway.Connection() {
+            int beats;
+            public void heartbeat() { if(++beats==2) throw new CancellationException(); }
+            public void accept(Gateway.Event event) { fail(); }
+            public void reject(int status,Gateway.Event event) { fail(); }
+        };
+        var context=new org.springframework.web.context.request.ServletRequestAttributes(new org.springframework.mock.web.MockHttpServletRequest());
+        org.springframework.web.context.request.RequestContextHolder.setRequestAttributes(context);
+        try {
+            Runnable waiting;
+            try(var earlier=queue.join(account,false)) {
+                waiting=gateway.start(actor,randomUUID(),job,connection);
+                assertNotNull(waiting);
+                assertEquals(0,connection.beats);
+                assertSame(earlier,queue.next());
+            }
+            assertThrows(CancellationException.class,waiting::run);
+            assertNull(queue.next());
+            assertEquals(0L,app.getBean(org.springframework.data.redis.core.StringRedisTemplate.class)
+                    .opsForZSet().size("{ai}:rate:account:"+account));
+            assertTrue(fake.calls.isEmpty());
+        } finally {
+            org.springframework.web.context.request.RequestContextHolder.resetRequestAttributes();
+            context.requestCompleted();
+        }
+    }
+    @Test void unmeasuredReservationKeepsNullAndQueueTimeCannotBeNegative() {
+        var actor=app.getBean(DeviceSessionService.class).require(token,"learning");
+        var job=Job.parse(Client.CHROME,"core",body(new Core(List.of(a))));
+        var ledger=app.getBean(dev.codetui.syntax.quota.Ledger.class);
+        assertThrows(org.springframework.dao.DataIntegrityViolationException.class,
+                ()->ledger.reserve(actor,randomUUID(),job,id->{
+                    assertNull(db.queryForObject("select queue_ms from quota_request where id=?",Long.class,id));
+                    db.update("update quota_request set queue_ms=-1 where id=?",id);
+                }));
+    }
+    @Test void sameKeyWaitersShareOneDispatchAfterSlotRelease() throws Exception {
+        var z=app.getBean(org.springframework.data.redis.core.StringRedisTemplate.class).opsForZSet();
+        var live="{ai}:live:account:"+account;
+        for(int i=0;i<20;i++) z.add(live,"busy"+i,System.currentTimeMillis()+60000);
+        var key=randomUUID();
+        var req=request("core",body(new Core(List.of(a))),key,false);
+        try(var first=http.send(req,HttpResponse.BodyHandlers.ofInputStream()).body();
+            var second=http.send(req,HttpResponse.BodyHandlers.ofInputStream()).body()) {
+            assertEquals(' ',first.read());
+            assertEquals(' ',second.read());
+            assertEquals(0,db.queryForObject("select count(*) from quota_request where idem_key=?",Integer.class,key));
+            z.removeRange(live,0,-1);
+            var one=JSON.readTree(first.readAllBytes());
+            var two=JSON.readTree(second.readAllBytes());
+            assertEquals(one.get("requestId"),two.get("requestId"));
+            assertTrue(one.has("text") && two.has("status") || two.has("text") && one.has("status"));
+            assertEquals(1,fake.calls.size());
+            assertEquals(3L,db.queryForObject("select sum(usage) from quota_request where idem_key=?",Long.class,key));
+            assertTrue(db.queryForObject("select queue_ms from quota_request where idem_key=?",Long.class,key)>0);
+        } finally {
+            z.removeRange(live,0,-1);
+        }
+    }
+    @Test void queuedDisconnectAndRecheckDoNotReserveOrReplay() throws Exception {
+        var z=app.getBean(org.springframework.data.redis.core.StringRedisTemplate.class).opsForZSet();
+        var live="{ai}:live:account:"+account;
+        var key=randomUUID();
+        var req=request("core",body(new Core(List.of(a))),key,true);
+        UUID id=success(send(request("core",body(new Core(List.of(a))),key,false)));
+        for(int i=0;i<20;i++) z.add(live,"busy"+i,System.currentTimeMillis()+60000);
+        try {
+            assertEquals(id.toString(),JSON.readTree(send(req).body()).get("requestId").asString());
+            assertEquals(0L,db.queryForObject("select queue_ms from quota_request where id=?",Long.class,id));
+            try(var in=http.send(request("core",body(new Core(List.of(a))),randomUUID(),true),HttpResponse.BodyHandlers.ofInputStream()).body()) {
+                assertEquals(':',in.read());
+            }
+            var pending=http.send(request("core",body(new Core(List.of(a))),randomUUID(),false),HttpResponse.BodyHandlers.ofInputStream());
+            try(var in=pending.body()) {
+                assertEquals(' ',in.read());
+                db.update("update quota_bucket set used=10000000 where owner=? and kind='ACCOUNT'",account);
+                var failure=JSON.readTree(in.readAllBytes());
+                assertEquals("QUOTA_EXHAUSTED",failure.get("code").asString());
+                assertFalse(failure.get("dispatched").asBoolean());
+            }
+            assertEquals(429,post(new Core(List.of(a))).statusCode());
+            // Closing the HTTP stream does not synchronously remove its server-side ticket.
+            var queue=learningQueue();
+            for(int i=0;i<150 && queue.hasWaiters();i++) Thread.sleep(20);
+            assertFalse(queue.hasWaiters());
+            assertEquals(1L,z.size("{ai}:rate:account:"+account));
+            assertEquals(1,db.queryForObject("select count(*) from quota_request where account_id=?",Integer.class,account));
+            assertEquals(1,fake.calls.size());
+        } finally { z.removeRange(live,0,-1); }
     }
     @Test void gates() throws Exception {
         var data = body(new Core(List.of(a)));

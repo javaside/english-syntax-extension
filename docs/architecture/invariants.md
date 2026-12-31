@@ -1,6 +1,16 @@
 # 不变量与陷阱
 
-- V15 设备授权绑定供应商与完整基址，不能只显示主机或把换源报成试用账号错误。`DeviceGrantTest` 核对冻结路径及转义，`FirstLearningTest.managedRouting` 核对旧设备拒绝、重新授权后的派发，双端 OfficialAuth 测试守住缓存分区。
+- 模型并发由服务端控制，不把管理员的并发数写进插件。等待者先于新请求参与调度；只等未派发的准入，不重放已调用供应商的请求。`LearningQueueTest`、`GatewayTest`、`deploy/m0.mjs` 双用户场景验证公平性、取消和每人一次结算。
+
+- 平台供应商、模型名、接收地址和定价仅用于管理与服务端处理，普通用户页面和授权快照不读取或下发这些配置。授权前说明发送内容、第三方处理、服务商可能变更及撤销方式；自配用户仍可查看自己的配置。`DeviceGrantTest`、`LocalLoginTest` 检查返回正文而非仅检查是否可见。
+
+- 插件设备令牌不等于网页会话，不经 URL 传递。匿名 GET `/account` 需跳转 `/login/page`，常规登录成功回账号页，避免插件打开空白错误页。API 不跳网页，网页会话也不能读取设备额度接口。`LocalLoginTest.accountLinkWithoutBrowserSessionReturnsAfterLogin` 和 `syntax-portal/browser.mjs` 覆盖。
+
+- Chrome 平台详解预览不是最终结果。临时结构解析或显示异常只能停掉本轮预览，不能中断接收或再派发；取消、模型错误与最终校验仍有效（`analysis-service.test.ts`）。流中断保留已验证的请求号前八位；只有明确未派发的对应 400/413 响应才提示请求格式或长度问题（`official-client.test.ts`）。
+
+- 受管 SSE 的协议结束与 HTTP 尾块到达不是同一时刻。完整正文、stop、用量、`[DONE]` 都通过校验后，主动取消连接导致的清理 I/O 异常不能把成功改成 `PLATFORM_ERROR / RESPONSE`；仅收到用量不能算成功。`ManagedTest.completeEventsBeforeHttpTrailer` 阻塞尾块复现，`ProviderTest` 守住截断失败。
+
+- 设备登录与模型发布独立。平台同意 `PLATFORM_V1` 不绑定供应商、模型或基址；旧设备的明确范围不能静默扩大，超出时只暂停派发，账号页一次确认，不换设备、不续期、不复活已撤销凭据。`DeviceGrantTest`、`FirstLearningTest` 和双端授权测试守住边界。
 - 受管 API Key 和头值至少 16 字符。单字母会命中正常 JSON 的 `translation` 等字段，不能靠跳过回显检查解决。`ManagedTest` 覆盖短值、继承、替换及跨帧回显；`FirstLearningTest` 覆盖真实网关拒绝回显，试调和普通派发均保留原值子串拦截。
 
 - `Ledger` 在同日首次认领时，仅压力分级扣除当前请求已锁定的预留，否则刚好用满预算会误拒 503 SITE_BUDGET。全桶硬上限仍含本次；新预留、跨日与降级不得扣除。`LedgerTest.sameDayExactHoldCanDispatchOnlyOnce`、`AdminTest.thresholds` 覆盖等额、其他请求触发九成与越限。

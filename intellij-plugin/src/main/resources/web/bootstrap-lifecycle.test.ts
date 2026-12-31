@@ -267,6 +267,29 @@ describe("bootstrap-entry 按段解析", () => {
   const label = (): string =>
     document.querySelector(".english-syntax-status-label")?.textContent ?? "";
 
+  it("异步绑定只消费按键时的悬停目标一次，已脱离 DOM 的目标作废", async () => {
+    const first = document.createElement("p");
+    first.textContent = "First.";
+    const next = document.createElement("p");
+    next.textContent = "Next.";
+    document.body.append(first, next);
+    initialize()("pv-delay", 0, false);
+    await flush();
+    posted.length = 0;
+    const api = window as unknown as {
+      __englishSyntaxCaptureHover: (id: string, target: Element) => void;
+      __englishSyntaxConsumeHover: (id: string) => void;
+    };
+    api.__englishSyntaxCaptureHover("a", first);
+    api.__englishSyntaxCaptureHover("b", next);
+    next.remove();
+    api.__englishSyntaxConsumeHover("b");
+    api.__englishSyntaxConsumeHover("a");
+    api.__englishSyntaxConsumeHover("a");
+    await flush();
+    expect(posted.filter((m) => m.type === "PARSE_BLOCK").map((m) => m.text)).toEqual(["First."]);
+  });
+
   it("只发一条单块 PARSE_BLOCK，且不上报整篇", async () => {
     const para = document.createElement("p");
     // 故意很短：显式手势不受自动扫描的 20 字符门槛限制。

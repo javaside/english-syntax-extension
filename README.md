@@ -15,7 +15,7 @@
 
 ▶ 静图不过瘾？[完整操作演示视频（抖音）](https://www.douyin.com/video/7682734620672118031)。
 
-**[产品路线图 ROADMAP](ROADMAP.md) · [首段学习与验收](docs/product/first-learning.md) · [本机管理员登录与二次验证](docs/product/admin-web.md#本机管理员登录与二次验证) · [开发环境](docs/architecture/build-test-release.md)**
+**[产品路线图 ROADMAP](ROADMAP.md) · [首段学习与验收](docs/product/first-learning.md) · [本机管理员登录](docs/product/admin-web.md#本机管理员登录) · [开发环境](docs/architecture/build-test-release.md)**
 
 仓库包含两个学习客户端和可选的纯 Java 后端 `syntax-api/`。独立 Web 工程 `syntax-portal/` 提供本机管理登录、模型配置、积分预算、试解析及调用记录。见 [本机安装与管理](docs/product/first-learning.md#二本机安装与管理) 和 [验收记录](docs/product/m0.md)。官方服务处于开发验收阶段，不代表已在公开下载包中开放。以下自配用法仍可独立使用：
 

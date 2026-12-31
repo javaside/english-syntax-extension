@@ -97,7 +97,7 @@ test("official SSE, switchDuringStream, buffered second account and no custom fa
     await grant(true);
     const options = await h.context.newPage();
     await options.goto(h.optionsUrl);
-    await expect(options.getByText(/今日额度不足.*重置/)).toBeVisible();
+    await expect(options.getByText(/个人积分不足.*今日剩余 0 积分.*重置/)).toBeVisible();
     await expect(options.locator("form:visible")).toHaveCount(0);
     Object.assign(fake.quota, { remaining: 78, serviceStatus: "AVAILABLE" });
     await options.locator("#official-status").click();

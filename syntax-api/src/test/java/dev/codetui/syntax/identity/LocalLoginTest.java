@@ -41,9 +41,8 @@ class LocalLoginTest {
     volatile int subject = 42;
 
     String csrf(String page) { return "_csrf=" + enc(field(page,"_csrf")); }
-    void issue(String code) throws Exception {
-        java.nio.file.Files.writeString(privateDir.resolve("challenge"),
-                now.getEpochSecond()+":"+HexFormat.of().formatHex(digest(code)));
+    String generation() throws Exception {
+        return json.readTree(admin("session",null).body()).get("grantId").asString();
     }
     private void assertReaderHome(String link) throws Exception {
         var page = request("/",null);
@@ -51,6 +50,17 @@ class LocalLoginTest {
         assertTrue(page.body().contains("href=\"" + link + "\""));
         assertFalse(page.body().contains("/manage"));
         assertFalse(page.body().contains("管理后台"));
+    }
+
+    @Test void accountLinkWithoutBrowserSessionReturnsAfterLogin() throws Exception {
+        var guest=request("/account",null);
+        assertEquals(302,guest.statusCode());
+        assertEquals("/login/page",guest.headers().firstValue("Location").orElseThrow());
+        assertEquals(200,request("/login/page",null).statusCode());
+        var signedIn=request(begin(),null);
+        assertEquals("/account",signedIn.headers().firstValue("Location").orElseThrow());
+        assertEquals(200,request("/account",null).statusCode());
+        assertEquals(401,request("/api/v1/quota",null).statusCode());
     }
 
     @Test void bootstrapIsNotSelfEnrollment() throws Exception {
@@ -81,6 +91,7 @@ class LocalLoginTest {
         assertEquals(stage,s.path("stage").asString());
         assertFalse(s.has("github") || s.has("account"));
         if(status!=200) {
+            assertEquals(status,admin("activity","","Origin",base.toString(),"X-CSRF-TOKEN",s.get("csrfToken").asString()).statusCode());
             assertEquals(status,admin("overview",null).statusCode());
             assertEquals(status,admin("requests",null).statusCode());
             assertEquals(status,admin("quota",null).statusCode());
@@ -140,9 +151,6 @@ class LocalLoginTest {
                 "models.master-key","ab".repeat(32));
         try(var server=boot(true,"42",0,null,settings)) {
             request(begin(),null);
-            String token=stage(403,"VERIFY_REQUIRED"), code="0123456789abcdef01234567";
-            issue(code);
-            assertEquals(200,admin("verify","code="+code,"Origin",base.toString(),"X-CSRF-TOKEN",token).statusCode());
             String[] headers={"Origin",base.toString(),"X-CSRF-TOKEN",stage(200,"READY")};
             assertEquals(403,admin("models",DRAFT,"Origin",base.toString()).statusCode());
             assertEquals(403,admin("models",DRAFT,"Origin","https://example.org","X-CSRF-TOKEN",headers[3]).statusCode());
@@ -236,10 +244,7 @@ class LocalLoginTest {
                 "spring.flyway.default-schema","blank","official.enabled","false","official.api-key","",
                 "quota.digest-key","","quota.limits",""))) {
             request(begin(),null);
-            String token=stage(403,"VERIFY_REQUIRED");
-            String code="0123456789abcdef01234567";
-            issue(code);
-            assertEquals(200,admin("verify","code="+code,"Origin",base.toString(),"X-CSRF-TOKEN",token).statusCode());
+            stage(200,"READY");
             assertFalse(json.readTree(admin("models",null).body()).get("writable").asBoolean());
             assertFalse(json.readTree(admin("models",null).body()).get("canInitialize").asBoolean());
             String init="models/initialize", confirm="confirm=UNUSED-INSTALLATION";
@@ -281,6 +286,22 @@ class LocalLoginTest {
         assertTrue(request("/manage/../source.js",null).statusCode()>=400);
         assertTrue(request("/manage/assets/test.js.map",null).statusCode()>=400);
     }
+    @Test void managementPollsPreserveBindingButCannotRenewRotatedGrant() throws Exception {
+        request(begin(),null);
+        String first=generation();
+        String token=stage(200,"READY");
+        assertEquals("/login/page",location(request("/login/bind","_csrf="+enc(token))));
+        String callback=begin();
+        var poll=admin("session",null);
+        assertEquals("/login/page",location(request(callback,null)));
+        assertEquals(403,poll.statusCode());
+        assertEquals(403,request("/console",null).statusCode());
+        String logout=stage(403,"FORBIDDEN");
+        assertEquals(200,admin("logout","","Origin",base.toString(),"X-CSRF-TOKEN",logout).statusCode());
+        request(begin(),null);
+        assertNotEquals(first,generation());
+    }
+
     @Test void manageMatrix() throws Exception {
         String guest=stage(401,"SIGN_IN_REQUIRED");
         String origin=base.toString();
@@ -294,20 +315,16 @@ class LocalLoginTest {
             var callback=URI.create(location(request(url,null)));
             assertEquals("/manage",location(request(callback.getPath()+"?"+callback.getRawQuery(),null)));
             String reader=stage(403,"FORBIDDEN");
-            assertEquals(403,admin("verify","code=x","Origin",origin,"X-CSRF-TOKEN",reader).statusCode());
+            assertEquals(403,admin("scope","scope=PAUSED","Origin",origin,"X-CSRF-TOKEN",reader).statusCode());
             assertEquals(200,admin("logout","","Origin",origin,"X-CSRF-TOKEN",reader).statusCode());
         } finally { subject=42; }
         request(begin(),null);
-        String token=stage(403,"VERIFY_REQUIRED");
-        String code="0123456789abcdef01234567", form="code="+code;
-        issue(code);
-        assertEquals(403,admin("verify",form,"Origin",origin).statusCode());
-        assertEquals(403,admin("verify",form,"Origin",origin+"1","X-CSRF-TOKEN",token).statusCode());
-        assertEquals(403,admin("verify",form,"Origin",origin,"X-CSRF-TOKEN",token,"Forwarded","for=example").statusCode());
-        assertEquals(403,admin("verify?code=x",form,"Origin",origin,"X-CSRF-TOKEN",token).statusCode());
-        assertEquals(200,admin("verify",form,"Origin",origin,"X-CSRF-TOKEN",token).statusCode());
         String ready=stage(200,"READY");
-        assertEquals(403,admin("lock","","Origin",origin,"X-CSRF-TOKEN",token).statusCode());
+        String first=generation();
+        for(String removed:List.of("verify","lock","unlock"))
+            assertEquals(403,admin(removed,"","Origin",origin,"X-CSRF-TOKEN",ready).statusCode());
+        assertEquals(403,admin("activity","","Origin",origin,"X-CSRF-TOKEN",ready,"Forwarded","for=example").statusCode());
+        assertEquals(403,admin("activity?x=y","","Origin",origin,"X-CSRF-TOKEN",ready).statusCode());
         assertEquals(403,admin("overview",null,"Authorization","Bearer learning").statusCode());
         assertEquals(403,admin("overview",null,"X-Forwarded-Host","example").statusCode());
         assertEquals(403,admin("overview",null,"Origin","https://example.org").statusCode());
@@ -315,21 +332,58 @@ class LocalLoginTest {
         assertEquals(200,overview.statusCode());
         assertFalse(overview.body().contains("dummy-secret"));
         assertEquals("NOT_RUN",json.readTree(overview.body()).at("/checks/trial").asString());
-        assertTrue(request("/console",null).body().contains("/sample"));
-        assertEquals(200,admin("lock","","Origin",origin,"X-CSRF-TOKEN",ready).statusCode());
-        stage(403,"VERIFY_REQUIRED");
-        assertEquals(403,admin("verify",form,"Origin",origin,"X-CSRF-TOKEN",ready).statusCode());
-        issue(code);
-        assertEquals(200,admin("verify",form,"Origin",origin,"X-CSRF-TOKEN",ready).statusCode());
-        now=now.plusSeconds(300);
-        String expired=stage(403,"VERIFY_REQUIRED");
-        assertEquals(200,admin("logout","","Origin",origin,"X-CSRF-TOKEN",expired).statusCode());
+        assertEquals("/manage",location(request("/console",null)));
+        assertEquals(first,generation());
+        assertEquals(200,admin("logout","","Origin",origin,"X-CSRF-TOKEN",ready).statusCode());
         stage(401,"SIGN_IN_REQUIRED");
+        assertTrue(request("/console",null).statusCode()>=400);
+        stage(401,"SIGN_IN_REQUIRED");
+        request(begin(),null);
+        assertNotEquals(first,generation());
+        now=now.plusSeconds(1799);
+        String active=stage(200,"READY");
+        String[] headers={"Origin",origin,"X-CSRF-TOKEN",active};
+        assertEquals(403,admin("activity","","Origin",origin).statusCode());
+        assertEquals(403,admin("activity","","Origin",origin+"1","X-CSRF-TOKEN",active).statusCode());
+        assertEquals(403,admin("activity","","Origin",origin,"X-CSRF-TOKEN",ready).statusCode());
+        assertEquals(403,admin("activity","time=123",headers).statusCode());
+        assertEquals(200,admin("overview",null).statusCode());
+        now=now.plusSeconds(1);
+        assertEquals(401,admin("activity","",headers).statusCode());
+        stage(401,"SIGN_IN_REQUIRED");
+        request(begin(),null);
+        headers[3]=stage(200,"READY");
+        for(int i=0;i<16;i++) {
+            now=now.plusSeconds(1799);
+            assertEquals(200,admin("activity","",headers).statusCode());
+        }
+        now=now.plusSeconds(15);
+        assertEquals(200,admin("activity","",headers).statusCode());
+        now=now.plusSeconds(1);
+        String login=stage(401,"SIGN_IN_REQUIRED");
+        assertEquals(403,admin("activity","",headers).statusCode());
+        stage(401,"SIGN_IN_REQUIRED");
+        assertEquals(302,admin("login","_csrf="+enc(login),"Origin",origin).statusCode());
+    }
+
+    @Test void accountDisableRevokesManagementOnBothSurfaces() throws Exception {
+        request(begin(),null);
+        String token=stage(200,"READY");
+        var db=app.getBean(org.springframework.jdbc.core.JdbcTemplate.class);
+        var id=app.getBean(IdentityService.class).owner("github","42");
+        assertEquals(1,db.update("update accounts set disabled=true where public_id=?",id));
+        try {
+            stage(403,"FORBIDDEN");
+            assertEquals(403,request("/console",null).statusCode());
+            assertEquals(403,admin("activity","","Origin",base.toString(),"X-CSRF-TOKEN",token).statusCode());
+        } finally { db.update("update accounts set disabled=false where public_id=?",id); }
     }
 
     @Test void operatorSeesManagementOnlyOnAccountPage() throws Exception {
         request(begin(),null);
-        assertTrue(request("/account",null).body().contains("href=\"/manage\""));
+        var account=request("/account",null).body();
+        assertEquals(1,account.split("href=\"/manage\"",-1).length-1);
+        assertFalse(account.contains("/console"));
         assertReaderHome("/account");
     }
 
@@ -346,27 +400,15 @@ class LocalLoginTest {
         request(begin(),null);
         var account=request("/account",null).body();
         assertTrue(account.contains("GitHub 数字 ID：42") && account.contains("尚未开通"));
-        String locked=request("/console",null).body();
-        assertFalse(locked.contains("name=\"site\""));
-        String token=csrf(locked);
+        var redirect=request("/console",null);
+        assertEquals("/manage",location(redirect));
+        assertTrue(redirect.body().isBlank());
+        assertEquals(403,request("/console?next=https://example.org",null).statusCode());
+        String token=csrf(account);
         String setup="&action=budget&site=1.25&points=900&chat=400&version=0&confirm=yes";
-        assertEquals(403,request("/console",token+setup).statusCode());
-        String code="0123456789abcdef01234567";
-        String verify=token+"&action=verify&code="+code;
-        issue(code);
-        assertEquals(403,request("/console","action=verify&code="+code).statusCode());
-        assertEquals(403,request("/console",verify+"0").statusCode());
-        assertEquals(403,request("/console",verify).statusCode());
-        issue(code);
-        now=now.plusSeconds(121);
-        assertEquals(403,request("/console",verify).statusCode());
-        issue(code);
-        var ok=request("/console",verify);
-        assertEquals(302,ok.statusCode());
-        var panel=request("/console",null).body();
-        assertFalse(panel.contains(code) || panel.contains("dummy-secret"));
-        assertTrue(!panel.contains("name=\"site\"") && panel.contains("/manage/quota"));
-        token=csrf(panel);
+        assertEquals(403,request("/console","action=pause").statusCode());
+        for(String removed:List.of("verify","lock","unlock"))
+            assertEquals(403,request("/console",token+"&action="+removed).statusCode());
         assertTrue(request("/admin/usage",null).statusCode()>=400);
         var foreign=HttpRequest.newBuilder(base.resolve("/console")).header("Origin","http://127.0.0.1:1")
                 .header("Content-Type","application/x-www-form-urlencoded").POST(HttpRequest.BodyPublishers.ofString(token+setup));
@@ -392,8 +434,8 @@ class LocalLoginTest {
         String trial="scope=TRIAL&confirm=TRIAL&version=20261229&epoch=0&model=1";
         assertEquals(409,admin("scope",trial,headers).statusCode());
         sql.update("insert into model_verified(model_version,price_version) values(1,20261229)");
-        assertEquals(409,admin("scope",trial.replace("TRIAL","OPEN"),headers).statusCode());
-        assertEquals(200,admin("scope",trial,headers).statusCode());
+        assertEquals(200,admin("scope",trial.replace("TRIAL","OPEN"),headers).statusCode());
+        assertEquals(200,admin("scope",trial.replace("epoch=0","epoch=1"),headers).statusCode());
         assertEquals(409,admin("scope",trial.replace("TRIAL","OPEN"),headers).statusCode());
         assertTrue(request("/account",null).body().contains("服务可用"));
         var summary=json.readTree(admin("overview",null).body());
@@ -407,7 +449,8 @@ class LocalLoginTest {
             fresh(); subject=43; request(begin(),null);
             var reader=request("/account",null).body();
             assertReaderHome("/account");
-            assertTrue(reader.contains("已暂停"));
+            assertTrue(reader.contains("当前账号尚未开通学习服务"));
+            assertFalse(reader.contains("试用账号") || reader.contains("全站预算"));
             assertFalse(reader.matches("(?s).*(管理入口|终端|密钥|/manage).*"));
             assertFalse(reader.contains("数字 ID：42") || reader.contains("名单"));
             assertFalse(reader.contains("运营者") || reader.contains("real-local") || reader.contains("/console"));
@@ -427,10 +470,9 @@ class LocalLoginTest {
             denied(()->next.reserve(owner,UUID.randomUUID(),job));
             denied(()->next.reserve(other,UUID.randomUUID(),job));
             fresh(); subject=43; request(begin(),null);
-            String csrf=stage(403,"VERIFY_REQUIRED");
-            issue(code);
-            assertEquals(200,admin("verify","code="+code,"Origin",base.toString(),"X-CSRF-TOKEN",csrf).statusCode());
+            stage(200,"READY");
             assertEquals("TRIAL_UNAVAILABLE",json.readTree(admin("overview",null).body()).get("scope").asString());
+            assertEquals("TRIAL",json.readTree(admin("quota",null).body()).get("savedScope").asString());
         } finally { base=saved; subject=42; browser=operatorBrowser; }
         assertEquals(200,admin("quota",budget.replace("version=0","version=20261229"),headers).statusCode());
         assertEquals(owner.accountId(),sql.queryForObject("select trial_account from quota_active",UUID.class));
@@ -459,19 +501,29 @@ class LocalLoginTest {
         assertEquals(1,sql.queryForObject("select count(*) from quota_attempt",Integer.class));
         sql.update("update identities set account_id=(select id from accounts where public_id=?) where subject='42'",owner.accountId());
         now=now.plusSeconds(1);
-        var trace=ledger.reserve(owner,UUID.randomUUID(),job);
+        long policy=sql.queryForObject("select version from quota_active",Long.class);
+        var bounds=new Ledger.Bounds(policy,128,128,0,1250000,null,1,20261229L);
+        var trace=ledger.reserve(owner,UUID.randomUUID(),job,bounds,id->{});
+        sql.update("update quota_request set queue_ms=37 where id=?",trace);
         var first=ledger.claim(trace);
         settlement.finish(first,new Settlement.Outcome(Settlement.Kind.CAPABILITY_REJECTED,null,false));
+        now=now.plusMillis(250);
         settlement.finish(ledger.claimFallback(trace),new Settlement.Outcome(Settlement.Kind.CANCELLED,
                 new Settlement.Usage(31,2,0),true));
-        var history=request("/console",null).body();
         String shortId=trace.toString().substring(0,8);
-        assertEquals(2,history.split(shortId,-1).length-1);
-        assertTrue(history.contains("流式被拒") && history.contains("降级") && history.contains("取消"));
-        assertTrue(history.contains("CHROME") && history.contains("CORE") && history.contains("31 / 2 / 0"));
-        assertTrue(history.contains("费用未知，按上界预留（非实扣）") && history.contains("估算 0.000078"));
-        assertFalse(history.contains(trace.toString()) || history.contains(first.toString()) || history.contains(owner.accountId().toString()));
-        assertFalse(history.contains(pending.toString().substring(0,8)) || request("/account",null).body().contains(shortId));
+        assertFalse(request("/account",null).body().contains(shortId));
+        var history=admin("requests",null);
+        assertEquals(200,history.statusCode());
+        for(String secret:List.of(trace.toString(),first.toString(),owner.accountId().toString(),"dummy-secret","sk-","0123456789abcdef","apiKey"))
+            assertFalse(history.body().contains(secret));
+        var calls=json.readTree(history.body()).get("items");
+        assertEquals(3,calls.size());
+        String pendingNumber=pending.toString().substring(0,8);
+        var released=calls.get(1).get("number").asString().equals(pendingNumber)?calls.get(1):calls.get(2);
+        assertEquals(pendingNumber,released.get("number").asString());
+        assertEquals(0,released.get("attempts").size());
+        assertTrue(released.get("model").isNull() && released.get("provider").isNull());
+        assertTrue(released.get("elapsedMs").isNull());
         assertEquals(403,admin("requests",null,"Authorization","Bearer learning").statusCode());
         assertEquals(400,admin("requests",null,"X-Cursor","bad").statusCode());
         assertEquals(400,admin("requests",null,"X-Limit","51").statusCode());
@@ -481,7 +533,23 @@ class LocalLoginTest {
             assertFalse(page.body().contains(secret));
         var rows=json.readTree(page.body());
         assertEquals(1,rows.get("items").size());
-        assertEquals("CHROME",rows.at("/items/0/client").asString());
+        var latest=rows.at("/items/0");
+        assertEquals(shortId,latest.get("number").asString());
+        assertTrue(latest.get("userRef").asString().matches("[0-9a-f]{12}"));
+        assertEquals(released.get("userRef"),latest.get("userRef"));
+        assertEquals("deepseek-flash",latest.get("model").asString());
+        assertEquals("deepseek",latest.get("provider").asString());
+        assertTrue(released.get("queueMs").isNull());
+        assertEquals(37L,latest.get("queueMs").asLong());
+        assertEquals(250L,latest.get("elapsedMs").asLong());
+        assertEquals("CHROME",latest.get("client").asString());
+        assertEquals("CORE",latest.get("task").asString());
+        assertEquals(1,latest.at("/attempts/0/ordinal").asInt());
+        assertTrue(latest.at("/attempts/0/result").asString().contains("流式被拒"));
+        assertEquals(2,latest.at("/attempts/1/ordinal").asInt());
+        assertTrue(latest.at("/attempts/1/result").asString().contains("取消"));
+        assertEquals("31 / 2 / 0",latest.at("/attempts/1/tokens").asString());
+        assertEquals("ESTIMATE",latest.at("/attempts/1/meter").asString());
         assertEquals("1",rows.at("/items/0/points").asString());
         assertEquals(2,rows.at("/items/0/attempts").size());
         assertTrue(rows.at("/items/0").has("modelVersion") && rows.at("/items/0").has("priceVersion"));
@@ -501,20 +569,26 @@ class LocalLoginTest {
         var corrected=json.readTree(admin("requests",null).body());
         assertEquals("0.000088",corrected.at("/items/0/site").asString());
         assertEquals("1",corrected.at("/items/0/points").asString());
-        var verified=request("/console",null).body();
-        assertTrue(verified.contains("流式被拒") && verified.contains("5 / 0 / 0") && verified.contains("估算 0.00001"));
+        var verified=corrected.at("/items/0/attempts/0");
+        assertTrue(verified.get("result").asString().contains("流式被拒"));
+        assertEquals("5 / 0 / 0",verified.get("tokens").asString());
+        assertEquals("ESTIMATE",verified.get("meter").asString());
+        assertEquals("0.000010",verified.get("yuan").asString());
         sql.update("update quota_attempt set reason=null,input_tokens=null,output_tokens=null,hidden_tokens=null where id=?",first);
-        var legacy=request("/console",null).body();
-        assertTrue(legacy.contains("无明细") && legacy.contains("估算 0.00001"));
+        var legacy=json.readTree(admin("requests",null).body()).at("/items/0/attempts/0");
+        assertTrue(legacy.get("tokens").isNull());
+        assertEquals("原因未知，请核对供应商记录",legacy.get("result").asString());
+        assertEquals("ESTIMATE",legacy.get("meter").asString());
+        assertEquals("0.000010",legacy.get("yuan").asString());
         sql.update("update quota_attempt set dispatched_at=now()-interval '49 hours' where request_id=?",trace);
-        assertFalse(request("/console",null).body().contains(shortId));
         sql.update("update quota_request set created_at=now()-interval '49 hours' where id=?",trace);
         assertFalse(admin("requests",null).body().contains(shortId));
         var stale=ledger.reserve(owner,UUID.randomUUID(),job);
         var oldRetry=ledger.reserve(owner,UUID.randomUUID(),job);
         settlement.finish(ledger.claim(oldRetry),new Settlement.Outcome(Settlement.Kind.CAPABILITY_REJECTED,
                 new Settlement.Usage(1,0,0),false));
-        assertEquals(302,request("/console",token+"&action=pause").statusCode());
+        assertEquals(403,request("/console",token+"&action=pause").statusCode());
+        assertEquals(200,admin("scope","scope=PAUSED",headers).statusCode());
         var paused=json.readTree(admin("quota",null).body());
         String version=paused.get("version").asString();
         String open="scope=OPEN&confirm=OPEN&model=1&version="+version+"&epoch=";
@@ -523,7 +597,7 @@ class LocalLoginTest {
         denied(()->ledger.claimFallback(oldRetry));
         assertTrue(request("/account",null).body().contains("服务可用"));
         denied(()->ledger.claim(stale));
-        assertTrue(request("/console",null).body().contains("暂停新请求"));
+        assertEquals("OPEN",json.readTree(admin("quota",null).body()).get("scope").asString());
         String used=json.readTree(admin("quota",null).body()).get("used").asString();
         int attempts=sql.queryForObject("select count(*) from quota_attempt",Integer.class);
         assertEquals(200,admin("quota",budget.replace("900","800").replace("1.25",used).replace("version=0","version="+version),headers).statusCode());
@@ -534,17 +608,24 @@ class LocalLoginTest {
                 ()->ledger.reserve(owner,UUID.randomUUID(),job)).getReason());
         assertEquals(attempts,sql.queryForObject("select count(*) from quota_attempt",Integer.class));
         assertEquals(3,sql.queryForObject("select count(*) from quota_policy",Integer.class));
-        assertEquals(302,request("/console",token+"&action=pause").statusCode());
+        assertEquals(403,request("/console",token+"&action=pause").statusCode());
+        assertEquals(200,admin("scope","scope=PAUSED",headers).statusCode());
         account=request("/account",null).body();
         assertTrue(account.contains("已暂停") && account.contains("800"));
-        assertEquals(7,sql.queryForObject("select count(*) from admin_audit where operator='github:42'",Integer.class));
+        assertEquals(8,sql.queryForObject("select count(*) from admin_audit where operator='github:42'",Integer.class));
         assertEquals(0,sql.queryForObject("select count(*) from quota_attempt a join quota_request r on r.id=a.request_id where r.account_id=?",Integer.class,other.accountId()));
         assertEquals(200,admin(ROTATE,DRAFT.replace("=0&","=1&"),headers).statusCode());
-        assertFalse(json.readTree(admin("quota",null).body()).get("verified").asBoolean());
-        now=now.plusSeconds(301);
-        assertFalse(request("/console",null).body().contains(oldRetry.toString().substring(0,8)));
+        var pinned=json.readTree(admin("quota",null).body());
+        assertEquals(1,pinned.get("model").asInt());
+        assertTrue(pinned.get("verified").asBoolean());
+        assertEquals("OPEN",pinned.get("savedScope").asString());
+        now=now.plusSeconds(1800);
+        assertEquals("/manage",location(request("/console",null)));
+        var expired=admin("requests",null);
+        assertEquals(401,expired.statusCode());
+        assertFalse(expired.body().contains(oldRetry.toString().substring(0,8)));
         assertEquals(403,request("/console",token+setup).statusCode());
-        assertEquals(403,request("/console",csrf(request("/console",null).body())+"&action=verify&code="+code).statusCode());
+        stage(401,"SIGN_IN_REQUIRED");
     }
 
     void denied(Runnable action) {
@@ -562,6 +643,8 @@ class LocalLoginTest {
         return token;
     }
 
+    boolean firstSave;
+    java.util.function.Consumer<org.springframework.context.support.GenericApplicationContext> customize;
     Object transport; // Test-only ModelDrafts.Transport (package-private in ai).
     ConfigurableApplicationContext boot(boolean configured) {
         return boot(configured,"42");
@@ -595,6 +678,11 @@ class LocalLoginTest {
                 props.put("login.github.authorize", fake + "/authorize");
                 props.put("login.github.token", fake + "/token");
                 props.put("login.github.user", fake + "/user");
+            }
+            if(firstSave) {
+                props.remove("models.master-key");
+                props.remove("quota.digest-key");
+                customize.accept((org.springframework.context.support.GenericApplicationContext)ctx);
             }
             props.putAll(overrides);
             ctx.getEnvironment().getPropertySources().addFirst(new MapPropertySource("fixture", props));
@@ -750,7 +838,9 @@ class LocalLoginTest {
         String consent = location(request(path, null));
         String page = request(consent, null).body();
         assertTrue(page.contains("确认设备授权"));
-        assertTrue(page.contains("GitHub 数字 ID：42") && page.contains("DeepSeek"));
+        assertTrue(page.contains("GitHub 数字 ID：42") && page.contains("同意平台处理并授权此设备"));
+        assertTrue(page.contains("第三方 AI 服务商处理") && page.contains("服务商可能变更"));
+        assertFalse(page.matches("(?is).*(deepseek|供应商|接收地址|baseUrl|api[-_ ]?key).*"));
         String redirect = location(request("/oauth2/authorize", "client_id=" + client + "&scope=learning&scope=quota.read"
                 + "&state=" + enc(field(page, "state")) + "&_csrf=" + enc(field(page, "_csrf"))));
         assertTrue(redirect.startsWith(callback + "?"));

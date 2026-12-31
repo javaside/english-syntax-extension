@@ -101,7 +101,7 @@ class RecoveryTest {
         var req = reserve(); var first = ledger.claim(req);
         denied(409,()->ledger.claimFallback(req));
         settlement.finish(first,rejected);
-        assertEquals(1,siteCharged()); assertEquals(15,ledger.quota(actor).reserved());
+        assertEquals(1,siteCharged()); assertEquals(0,ledger.quota(actor).reserved());
         try(var pool = Executors.newVirtualThreadPerTaskExecutor()) {
             var gate = new CyclicBarrier(8);
             List<Future<?>> results = new ArrayList<>();
@@ -118,6 +118,18 @@ class RecoveryTest {
         }
         assertEquals(1,db.queryForObject("select count(*) from quota_entry where request_id=? and kind='ACCOUNT' and used_delta>0",Integer.class,req));
         assertEquals(497,ledger.quota(actor).remaining()); assertEquals(6,siteCharged());
+    }
+    @Test void legacyConsentCheckedAtReserveAndBothDispatches() {
+        db.update("update devices set supplier_scope=(select value from supplier_scope) where id=?",actor.deviceId());
+        var pending=reserve();
+        var retry=reserve();
+        settlement.finish(ledger.claim(retry),rejected);
+        db.update("update devices set supplier_scope='[]' where id=?",actor.deviceId());
+        assertEquals("CONSENT_REQUIRED",assertThrows(ResponseStatusException.class,this::reserve).getReason());
+        assertEquals("CONSENT_REQUIRED",assertThrows(ResponseStatusException.class,()->ledger.claim(pending)).getReason());
+        assertEquals("CONSENT_REQUIRED",assertThrows(ResponseStatusException.class,()->ledger.claimFallback(retry)).getReason());
+        assertEquals(0,ledger.quota(actor).reserved());
+        assertEquals(1,siteCharged());
     }
     @Test void stopRevokeAndIndependentBudget() {
         var req = reserve(); settlement.finish(ledger.claim(req),rejected);
@@ -142,7 +154,7 @@ class RecoveryTest {
     @Test void cancelledUsageVerifiedBeforeDeadline() {
         var id = ledger.claim(reserve());
         settlement.finish(id,new Outcome(Kind.CANCELLED,null,true));
-        assertEquals(15,ledger.quota(actor).reserved());
+        assertEquals(0,ledger.quota(actor).reserved());
         assertEquals(maxCost,siteCharged());
         now=now.plusSeconds(899);
         var reads = new AtomicInteger();
@@ -173,7 +185,7 @@ class RecoveryTest {
         settlement.finish(failure,new Outcome(Kind.PLATFORM_ERROR,null,true));
         settlement.finish(failure,cancel);
         assertEquals(1,db.queryForObject("select count(*) from quota_entry where request_id=? and kind='ACCOUNT' and used_delta=3",Integer.class,req));
-        assertEquals(15,ledger.quota(actor).reserved());
+        assertEquals(0,ledger.quota(actor).reserved());
         now=now.plusSeconds(1);
         settlement.finish(late,cancel); recovery.reconcile(now);
         assertEquals(0,ledger.quota(actor).reserved());
@@ -194,7 +206,7 @@ class RecoveryTest {
         recovery.reconcile(now);
         assertEquals(1,calls.get());
         assertEquals(5,siteCharged());
-        assertEquals(15,ledger.quota(actor).reserved());
+        assertEquals(0,ledger.quota(actor).reserved());
         assertEquals(500,ledger.quota(actor).remaining()+ledger.quota(actor).reserved());
         denied(409,()->ledger.claim(request));
         now=now.plusSeconds(50); recovery.reconcile(now);
@@ -252,7 +264,7 @@ class RecoveryTest {
         settlement.finish(first,new Outcome(Kind.CAPABILITY_REJECTED,null,false));
         var second=ledger.claimFallback(req);
         settlement.finish(first,rejected);
-        assertEquals(15,ledger.quota(actor).reserved());
+        assertEquals(0,ledger.quota(actor).reserved());
         settlement.finish(second,used);
         assertEquals(497,ledger.quota(actor).remaining());
         assertEquals(6,siteCharged());
@@ -267,7 +279,7 @@ class RecoveryTest {
     @Test @Timeout(10) void scheduledRecoveryWithoutCaller() throws Exception {
         var req=reserve(); ledger.claim(req);
         now=now.plusSeconds(900);
-        while (ledger.quota(actor).reserved()!=0) Thread.sleep(50);
+        while (!"RELEASED".equals(db.queryForObject("select status from quota_request where id=?",String.class,req))) Thread.sleep(50);
         assertEquals(maxCost,siteCharged());
     }
     @Test void globalLimitAndMissingConfiguration() {

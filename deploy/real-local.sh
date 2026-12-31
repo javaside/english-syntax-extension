@@ -24,8 +24,8 @@ with socket.socket() as s: s.bind(("127.0.0.1",18765))'
     [[ -d .real-local && -f .real-local/db && -f .real-local/cache.conf ]] || exit 2
     python3 -I deploy/local-master.py preflight </dev/null
     ;;
-  configure|infra|stop|code) ;;
-  *) echo 'bash deploy/real-local.sh configure | code | infra | up | stop | bootstrap-unused' >&2; exit 2 ;;
+  configure|infra|stop) ;;
+  *) echo 'bash deploy/real-local.sh configure | infra | up | stop | bootstrap-unused' >&2; exit 2 ;;
 esac
 
 private=.real-local
@@ -34,28 +34,6 @@ if [[ $1 != web-proof ]]; then
   mkdir -p "$private"
   [[ -O $private ]] || exit 2
   chmod 700 "$private"
-fi
-if [[ $1 == code ]]; then
-  [[ -t 0 && -t 1 && -t 2 ]] || exit 2
-  exec python3 -I -c '
-import fcntl, hashlib, os, secrets, sys, tempfile, time
-from pathlib import Path
-root=Path(".real-local")
-lock=os.open(root,os.O_RDONLY)
-fcntl.flock(lock,fcntl.LOCK_EX)
-challenge=root/"challenge"
-if challenge.is_symlink() or challenge.exists() and (not challenge.is_file() or challenge.stat().st_uid!=os.getuid() or challenge.stat().st_nlink!=1 or challenge.stat().st_mode & 0o077):
-    sys.exit("请先检查私有目录内文件的权限和类型。")
-def save(path,value):
-    fd,name=tempfile.mkstemp(dir=root)
-    try:
-        with os.fdopen(fd,"w") as stream: stream.write(value)
-        os.replace(name,path)
-    finally:
-        if os.path.exists(name): os.unlink(name)
-code=secrets.token_hex(12)
-save(challenge,str(int(time.time()))+":"+hashlib.sha256(code.encode()).hexdigest())
-with open("/dev/tty","w") as tty: print("两分钟内仅可尝试一次，请勿分享：",code,file=tty)'
 fi
 for file in github db cache.conf idea.properties github.properties; do
   path=$private/$file

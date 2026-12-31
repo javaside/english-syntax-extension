@@ -138,7 +138,7 @@ export async function createPopupPage(
   const viewingCache = () => !!account && status.state !== "stopped" && status.cacheOnly === true;
   if (official && info) {
     gear.setAttribute("aria-label", "打开伴读设置");
-    const link = element("a", undefined, "用量与设备");
+    const link = element("a", undefined, info.accountAction ?? "用量与设备");
     link.href = official.origin + "/account";
     link.target = "_blank";
     link.rel = "noopener noreferrer";
@@ -273,7 +273,7 @@ export async function createPopupPage(
       try {
         const next = await dependencies.sendCommand(
           type,
-          account && type === "START_SESSION" && (cacheOnly || viewingCache())
+          account?.mode === "official" && type === "START_SESSION" && (cacheOnly || viewingCache())
             ? { ...context, cacheOnly: true }
             : context,
         );

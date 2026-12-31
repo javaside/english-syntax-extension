@@ -1,5 +1,10 @@
 import type { ConfigRepository } from "./config-repository";
 import type { OfficialStatus } from "../shared/protocol";
+import { quotaLimit, requiresConsent } from "../shared/learning-status";
+
+export class QuotaExhausted extends Error {}
+
+export class ConsentRequired extends Error {}
 
 interface BrowserPort {
   launch(url: string): Promise<string | undefined>;
@@ -56,7 +61,40 @@ export class OfficialAuth {
     );
     return result;
   }
+  // Consent gates learning only. Quota checks and revocation still use the same grant.
+  private consent?: "pending" | "clear";
+  private quotaFlight?: Promise<OfficialStatus>;
+  blockLearning(token: string) {
+    if (this.cached?.value === token) this.consent = "pending";
+  }
+  private exhausted?: { reason: string; resetAt: number };
+  // QUOTA_EXHAUSTED 也可能只是追问子限。下一次学习前合并复查，不重放被拒的请求。
+  recheckQuota(token: string) {
+    if (this.cached?.value === token && this.consent === "clear" && !this.exhausted)
+      this.consent = undefined;
+  }
+  private checkQuota() {
+    if (this.exhausted)
+      throw new QuotaExhausted(`${this.exhausted.reason}，请等待重置，本机缓存仍可用`);
+  }
+  private async learningAccess(rejected?: string) {
+    const gen = this.generation;
+    if (!this.consent || (this.exhausted && Date.now() >= this.exhausted.resetAt)) {
+      const status = await this.status();
+      if (status.state === "expired") throw new ExpiredGrant();
+      check(gen === this.generation && status.state === "signedIn" && status.mode === "official");
+    }
+    if (this.consent === "pending") throw new ConsentRequired();
+    this.checkQuota();
+    const token = await this.access(rejected);
+    check(gen === this.generation && this.consent === "clear");
+    this.checkQuota();
+    return token;
+  }
   private invalidate() {
+    this.exhausted = undefined;
+    this.consent = undefined;
+    this.quotaFlight = undefined;
     this.cached = undefined;
     this.flight = undefined;
     return ++this.generation;
@@ -77,7 +115,6 @@ export class OfficialAuth {
         accountId: g.accountId,
         refresh: g.refresh,
         expired: "expired" in g && g.expired === true,
-        supplierChanged: "supplierChanged" in g && g.supplierChanged === true,
       };
     return undefined;
   }
@@ -111,7 +148,12 @@ export class OfficialAuth {
     });
     return (await result.json()) as Record<string, unknown>;
   }
-  private async exchange(gen: number, fields: Record<string, string>, knownAccount?: string) {
+  private async exchange(
+    gen: number,
+    fields: Record<string, string>,
+    knownAccount?: string,
+    beforeCommit?: () => Promise<void>,
+  ) {
     const started = Date.now();
     const response = await this.request(gen, "/oauth2/token", {
       method: "POST",
@@ -134,24 +176,26 @@ export class OfficialAuth {
     );
     const accountId = knownAccount ?? (await this.get(gen, "/api/v1/me", value)).accountId;
     check(uuid(accountId));
-    await this.commit(gen, () =>
-      this.repo.writeGrant({ origin: this.build.origin, accountId, refresh }),
-    );
+    await this.commit(gen, async () => {
+      if (beforeCommit) await beforeCommit();
+      check(gen === this.generation);
+      await this.repo.writeGrant({ origin: this.build.origin, accountId, refresh });
+    });
     check(gen === this.generation);
     this.cached = { value, expires: started + ttl * 1000 - 30000 };
     return { accountId, value };
   }
   private authorizing?: number;
-  async login(): Promise<string> {
+  async login(beforeCommit?: () => Promise<void>): Promise<string> {
     const gen = this.invalidate();
     this.authorizing = gen;
     try {
-      return await this.authorize(gen);
+      return await this.authorize(gen, beforeCommit);
     } finally {
       if (this.authorizing === gen) this.authorizing = undefined;
     }
   }
-  private async authorize(gen: number) {
+  private async authorize(gen: number, beforeCommit?: () => Promise<void>) {
     await this.permit(gen);
     const state = random(),
       verifier = random();
@@ -185,12 +229,17 @@ export class OfficialAuth {
         code &&
         !params.has("error"),
     );
-    const { accountId } = await this.exchange(gen, {
-      grant_type: "authorization_code",
-      redirect_uri,
-      code_verifier: verifier,
-      code,
-    });
+    const { accountId } = await this.exchange(
+      gen,
+      {
+        grant_type: "authorization_code",
+        redirect_uri,
+        code_verifier: verifier,
+        code,
+      },
+      undefined,
+      beforeCommit,
+    );
     await this.commit(gen, () => this.repo.setServiceMode("official"));
     check(gen === this.generation);
     this.logoutBlocked = false;
@@ -210,7 +259,8 @@ export class OfficialAuth {
     check(!this.logoutBlocked && gen === this.generation && this.authorizing !== gen);
     return grant?.accountId;
   }
-  access(rejected?: string): Promise<string> {
+  access(rejected?: string, purpose?: "learning"): Promise<string> {
+    if (purpose === "learning") return this.learningAccess(rejected);
     if (rejected && this.cached?.value === rejected) this.cached = undefined;
     if (this.flight) return this.flight;
     const gen = this.generation;
@@ -228,7 +278,6 @@ export class OfficialAuth {
     // Consume before dispatch. A lost rotation (including SW termination) requires login, never replay.
     const grant = await this.commit(gen, async () => {
       const grant = await this.grant();
-      if (grant?.supplierChanged) throw new ExpiredGrant();
       check(grant?.refresh);
       await this.repo.writeGrant({
         origin: this.build.origin,
@@ -280,6 +329,16 @@ export class OfficialAuth {
     }
   }
   async status(): Promise<OfficialStatus> {
+    if (!this.quotaFlight) {
+      const pending = this.readStatus().finally(() => {
+        if (this.quotaFlight === pending) this.quotaFlight = undefined;
+      });
+      this.quotaFlight = pending;
+    }
+    // Popup redaction must not mutate the options page's copy.
+    return { ...(await this.quotaFlight) };
+  }
+  private async readStatus(): Promise<OfficialStatus> {
     const gen = this.generation;
     await this.flight?.catch(() => undefined);
     const mode = await this.mode(),
@@ -303,8 +362,6 @@ export class OfficialAuth {
       customSelected,
     };
     if (mode === "official") {
-      if (grant.supplierChanged)
-        return { ...summary, serviceStatus: "PAUSED", limitReason: "SUPPLIER_CHANGED" };
       try {
         const access = await this.access();
         const { remaining, resetAt, serviceStatus, limitReason } = await this.get(
@@ -328,36 +385,25 @@ export class OfficialAuth {
           limitReason === "SITE" ||
           limitReason === "PERSONAL" ||
           limitReason === "SCOPE" ||
-          limitReason === "SUPPLIER_CHANGED" ||
+          requiresConsent(limitReason) ||
           limitReason === "COOLDOWN"
         )
           summary.limitReason = limitReason;
-        if (serviceStatus === "PAUSED" && limitReason === "SUPPLIER_CHANGED") {
-          // Keep the current refresh token for explicit revocation only, never replay a rotation.
-          await this.commit(gen, async () => {
-            const current = await this.grant();
-            check(
-              current?.refresh && current.accountId === grant.accountId && gen === this.generation,
-            );
-            this.cached = undefined;
-            await this.repo.writeGrant({
-              origin: this.build.origin,
-              accountId: current.accountId,
-              refresh: current.refresh,
-              supplierChanged: true,
-            });
-          });
-        }
+        check(gen === this.generation);
+        const pending = serviceStatus === "PAUSED" && requiresConsent(limitReason);
+        if (pending) this.consent = "pending";
         if (
           typeof remaining === "number" &&
           Number.isSafeInteger(remaining) &&
-          remaining >= 0 &&
           typeof resetAt === "string" &&
           Number.isFinite(Date.parse(resetAt))
         ) {
           summary.remaining = remaining;
           summary.resetAt = new Date(resetAt).toISOString();
-        } else summary.state = "offline";
+          const reason = quotaLimit(summary);
+          this.exhausted = reason ? { reason, resetAt: Date.parse(resetAt) } : undefined;
+          if (!pending) this.consent = "clear";
+        } else if (!pending) summary.state = "offline";
       } catch (error) {
         summary.state =
           error instanceof ExpiredGrant

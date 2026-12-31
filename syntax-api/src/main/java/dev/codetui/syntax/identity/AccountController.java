@@ -12,7 +12,6 @@ import org.springframework.web.server.ResponseStatusException;
 
 @Controller
 class AccountController {
-    private static final tools.jackson.databind.json.JsonMapper JSON=tools.jackson.databind.json.JsonMapper.builder().build();
     private final DeviceSessionService devices;
     private final org.springframework.security.oauth2.server.authorization.OAuth2AuthorizationService grants;
     private final dev.codetui.syntax.ai.OfficialService service;
@@ -51,14 +50,8 @@ class AccountController {
         model.addAttribute("client", client);
         model.addAttribute("state", state);
         model.addAttribute("scopes", request.getScopes());
-        String suppliers=grant.getAttribute("supplierScope");
-        var recipients=new java.util.ArrayList<String>();
-        for(var pair:JSON.readTree(suppliers)) {
-            String provider=pair.get(0).asString();
-            String base=dev.codetui.syntax.ai.ManagedProfiles.publicBase(pair.get(1).asString());
-            recipients.add(base+" · "+("deepseek".equals(provider)?"DeepSeek":provider));
-        }
-        model.addAttribute("suppliers",recipients);
+        if(!DeviceSessionService.PLATFORM.equals(grant.getAttribute("supplierScope")))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         return "consent";
     }
 
@@ -78,16 +71,25 @@ class AccountController {
         model.addAttribute("summary",summary);
         model.addAttribute("status",switch(summary.quota().serviceStatus()) {
             case AVAILABLE -> "服务可用 · 请在插件中开始解析";
-            case NOT_CONFIGURED -> "服务尚未开通，请联系运营者，无需重复登录";
+            case NOT_CONFIGURED -> "学习服务尚未开通，无需重复登录";
             case PAUSED -> switch(summary.quota().limitReason()) {
-                case "SCOPE" -> "服务对此账号已暂停，尚未开通，请核对试用账号或联系管理员";
-                case "COOLDOWN" -> "连续中断，账号已暂停，请一小时后再试";
+                case "SCOPE" -> "当前账号尚未开通学习服务，请确认登录的账号或联系管理员";
+                case "COOLDOWN" -> "学习服务已暂停，请一小时后再试";
                 case null, default -> "服务已暂停或暂不可用，请稍后刷新，无需重新登录";
             };
-            case EXHAUSTED -> ("SITE".equals(summary.quota().limitReason()) ? "全站预算" : "个人积分")+"不足以预留一次解析，请等待重置或联系管理员";
+            case EXHAUSTED -> "SITE".equals(summary.quota().limitReason())
+                    ? "平台今日剩余额度不足，请稍后再试"
+                    : "今日积分已用完，请等待积分重置";
         });
         model.addAttribute("devices", devices.devices(id));
         return "account";
+    }
+
+    @PostMapping("/account/consent")
+    String consent(Principal user,@RequestParam("deviceId") UUID device,@RequestParam("accept") String accept) {
+        if(!"platform".equals(accept)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        if(!devices.consent(account(user),device)) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        return "redirect:/account";
     }
 
     @PostMapping("/account/revoke")

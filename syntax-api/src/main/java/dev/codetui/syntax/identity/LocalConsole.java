@@ -1,49 +1,24 @@
 package dev.codetui.syntax.identity;
 
-import dev.codetui.syntax.ai.OfficialService;
-import dev.codetui.syntax.quota.Admission;
-import dev.codetui.syntax.security.DeviceSessionService;
 import jakarta.servlet.http.*;
-import java.io.IOException;
-import java.math.BigDecimal;
-import java.nio.file.*;
-import java.security.*;
-import java.time.*;
-import java.util.*;
+import java.security.Principal;
 import org.springframework.context.annotation.*;
 import org.springframework.core.annotation.Order;
-import org.springframework.core.env.Environment;
-import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.http.HttpMethod;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.web.SecurityFilterChain;
-import org.springframework.security.web.csrf.HttpSessionCsrfTokenRepository;
 import org.springframework.stereotype.Controller;
-import org.springframework.transaction.support.TransactionTemplate;
-import org.springframework.ui.Model;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
-import static java.nio.charset.StandardCharsets.US_ASCII;
-import static org.springframework.http.HttpStatus.*;
 
 @Controller
 @Profile("local")
 @RequestMapping("/console")
 class LocalConsole {
-    private final String allowed;
     private final LocalManagement management;
-    private final Clock clock;
-    private final JdbcTemplate db;
-    private final OfficialService service;
-    private final Admission admission;
 
-    LocalConsole(LocalManagement management, Optional<Clock> clock, JdbcTemplate db,
-                 OfficialService service, Admission admission) {
+    LocalConsole(LocalManagement management) {
         this.management=management;
-        allowed=management.allowed;
-        this.clock=clock.orElseGet(Clock::systemUTC);
-        this.db=db;
-        this.service=service;
-        this.admission=admission;
     }
 
     @Bean @Order(3)
@@ -51,7 +26,8 @@ class LocalConsole {
         return http.securityMatcher("/console").logout(l->l.disable()).requestCache(c->c.disable())
                 .exceptionHandling(e->e.authenticationEntryPoint((r,s,f)->s.setStatus(403))
                         .accessDeniedHandler((r,s,f)->s.setStatus(403)))
-                .authorizeHttpRequests(a->a.anyRequest().authenticated()).build();
+                .authorizeHttpRequests(a->a.requestMatchers(HttpMethod.GET,"/console").authenticated()
+                        .anyRequest().denyAll()).build();
     }
 
     boolean operator(HttpServletRequest r,Principal user) {
@@ -62,57 +38,14 @@ class LocalConsole {
     @ExceptionHandler(ResponseStatusException.class)
     void deny(HttpServletResponse response) { response.setStatus(403); }
 
-    private static String yuan(long micros) { return BigDecimal.valueOf(micros,6).stripTrailingZeros().toPlainString(); }
-    @GetMapping String page(HttpServletRequest r, Principal principal, Model model) {
+    @GetMapping void page(HttpServletRequest r, Principal principal, HttpServletResponse response) {
         HttpSession session=r.getSession();
         synchronized(session) {
             management.operator(r,principal);
-            if(!management.unlocked(session)) return "unlock";
-            model.addAttribute("notice",session.getAttribute("consoleNotice"));
-            session.removeAttribute("consoleNotice");
-            var values=management.snapshot();
-            model.addAttribute("scope",values.get("trial_account")==null ? "已向所有授权账号开放" :
-                    management.ownTrial(values,principal)
-                            ? "仅本人试用" : "试用身份已变化，请暂停后重新确认");
-            model.addAllAttributes(values);
-            long version=(long)values.get("version");
-            if(version!=0) model.addAttribute("budget",yuan((long)values.get("site_limit")));
-            model.addAttribute("spent",yuan((long)values.get("used")));
-            model.addAttribute("held",yuan((long)values.get("reserved")));
-
-            model.addAttribute("compatible",version==0 || service.initialized());
-            model.addAttribute("redis",admission.reachable());
-            model.addAttribute("attempts",recentAttempts());
-            return "console";
+            management.current(session); // Invalidate expired grants without refreshing activity.
+            response.setStatus(HttpServletResponse.SC_FOUND);
+            response.setHeader("Location","/manage");
         }
-    }
-
-    record Dispatch(String time,String source,String number,String result,String units,String cost) {}
-
-    private List<Dispatch> recentAttempts() {
-        return db.query("""
-                select a.dispatched_at,r.task,r.client,left(r.id::text,8) as request_no,
-                       left(a.id::text,8) as attempt_no,a.ordinal,a.reason,a.fallback_denied,
-                       a.outcome,a.input_tokens,a.output_tokens,a.hidden_tokens,a.micros,a.charged,a.reconciled_at
-                from quota_attempt a join quota_request r on r.id=a.request_id
-                where a.dispatched_at>?
-                order by a.dispatched_at desc,a.request_id,a.ordinal desc limit 30
-                """,(r,i)-> {
-            String source=label(dev.codetui.syntax.ai.Job.Client.values(),r.getString("client"))+" · "
-                    +label(dev.codetui.syntax.ai.Job.Task.values(),r.getString("task"));
-            String number=r.getString("request_no")+"… / "+(r.getInt("ordinal")==1?"首派 ":"降级 ")+r.getString("attempt_no")+"…";
-            String result=diagnosis(r.getString("reason"),r.getString("outcome"));
-            result+=switch(r.getString("fallback_denied")) {
-                case "ACCESS" -> "；降级未派发，请重新授权设备";
-                case "POLICY" -> "；降级未派发，请检查预算、暂停状态及试用范围";
-                case null, default -> "";
-            };
-            String units=r.getObject("input_tokens")==null ? "无明细" :
-                    r.getLong("input_tokens")+" / "+r.getLong("output_tokens")+" / "+r.getLong("hidden_tokens");
-            String cost=r.getTimestamp("reconciled_at")==null || r.getObject("charged")==null
-                    ? "费用未知，按上界预留（非实扣） "+yuan(r.getLong("micros")) : "估算 "+yuan(r.getLong("charged"));
-            return new Dispatch(r.getTimestamp("dispatched_at").toInstant().toString(),source,number,result,units,cost);
-        },java.sql.Timestamp.from(clock.instant().minus(Duration.ofHours(48))));
     }
 
     static String label(Enum<?>[] values,String raw) {
@@ -148,37 +81,5 @@ class LocalConsole {
             case FILTER -> "内容被过滤，请检查输入";
             case UNKNOWN -> "结果未知，请核对供应商记录";
         };
-    }
-
-    private static String field(HttpServletRequest r,String name) {
-        var values=r.getParameterValues(name);
-        return values!=null && values.length==1 ? values[0] : "";
-    }
-    @PostMapping(consumes="application/x-www-form-urlencoded")
-    String act(HttpServletRequest r,HttpServletResponse response,Principal principal,Model model) {
-        HttpSession session=r.getSession();
-        synchronized(session) {
-            management.operator(r,principal);
-            String action=field(r,"action");
-            if(action.equals("verify")) {
-                if(!management.verify(r,response)) return problem(response,model,403,"口令错误、已用或过期，请重新生成。");
-                session.setAttribute("consoleNotice","已验证，5 分钟后自动锁定。");
-                return "redirect:/console";
-            }
-            if(!management.unlocked(session)) return problem(response,model,403,"控制台已锁定，请重新验证。");
-            if(action.equals("lock")) {
-                management.lock(session);
-                return "redirect:/account";
-            }
-            if(!action.equals("pause") || !service.switchAccess(OfficialService.Access.PAUSED,0,0,0,
-                    UUID.fromString(principal.getName()),allowed)) return problem(response,model,403,"请使用管理后台。");
-            session.setAttribute("consoleNotice","已暂停新派发。");
-            return "redirect:/console";
-        }
-    }
-    private String problem(HttpServletResponse response,Model model,int status,String reason) {
-        response.setStatus(status);
-        model.addAttribute("problem",reason);
-        return "unlock";
     }
 }

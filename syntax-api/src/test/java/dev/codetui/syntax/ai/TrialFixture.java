@@ -63,11 +63,16 @@ public final class TrialFixture implements AutoCloseable, ModelDrafts.Transport 
             return URI.create("http://127.0.0.1:"+target.getAddress().getPort()+uri.getPath());
         });
     }
+    public int calls() { return keys.size(); }
+    public boolean firstPassed() {
+        return keys.equals(List.of("Bearer sk-browser-fixture-01234567891")) && bodies.getFirst().contains("Birds fly.");
+    }
     public boolean secondPassed() {
         return keys.equals(List.of("Bearer sk-browser-fixture-01234567892")) && bodies.getFirst().contains("fixture-b");
     }
     public CompatibleProvider create(String key) { return CompatibleProvider.flash(server.getAddress().getPort(),key); }
     public void close() { server.stop(0); }
+    public void restore(Runnable onRequest) { mode="ok"; hook=onRequest; }
     public void omitUsage() { mode="no-usage"; }
     public boolean browserPassed() {
         return keys.equals(Collections.nCopies(2,"Bearer sk-browser-fixture-01234567891"))

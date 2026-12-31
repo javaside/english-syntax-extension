@@ -862,4 +862,17 @@ w.__englishSyntaxMessage = handleHostMessage;
 w.__englishSyntaxSetTheme = setDarkMode;
 // 快捷键按段解析：Kotlin 的 Action 通道与本页 keydown 兼底通道共用这个入口。
 w.__englishSyntaxParseHoveredBlock = parseHoveredBlock;
+// Binding may finish out of order or never finish. Never retarget a stale gesture to the live cursor.
+const hoverTargets = new Map<string, WeakRef<Element> | null>();
+w.__englishSyntaxCaptureHover = (id: string, target = deepestHovered(document)) => {
+  if (hoverTargets.size >= 16) hoverTargets.delete(hoverTargets.keys().next().value!);
+  hoverTargets.set(id, target === null ? null : new WeakRef(target));
+};
+w.__englishSyntaxConsumeHover = (id: string) => {
+  const ref = hoverTargets.get(id);
+  hoverTargets.delete(id);
+  const element = ref?.deref();
+  if (ref === null) parseHoveredBlock(null);
+  else if (element?.isConnected && element.ownerDocument === document) parseHoveredBlock(element);
+};
 w.__englishSyntaxSetHotkey = setHotkey;

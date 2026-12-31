@@ -8,7 +8,7 @@ Chrome `official.spec.ts` 用回环假服务切换 EXHAUSTED → AVAILABLE，多
 
 根目录 `env -i PATH="$PATH" HOME="$HOME" JAVA_HOME="${JAVA_HOME:-}" bash deploy/local-clients.sh --m0`。要求本地 Node 22、Chrome npm 依赖和 Playwright Chromium、JDK 21、Gradle 离线依赖、本机 Docker socket 和 Testcontainers 镜像。复用 `git archive HEAD` 的 Chrome 本机构建（未提交客户端改动不生效），后端和脚本用当前目录。`--m0` 排除工作树私有配置，默认取 HEAD 的基线，也可通过 `M0_INIT` 传入绝对路径的受信隔离 Gradle init 脚本。Spring 必须先绑定测试端口 127.0.0.1:28765，冲突即失败，不停止已有服务。测试在临时构建目录启动，不读仓库 `.real-local`；PG、Redis、模拟 GitHub、模拟 Flash SSE、英文页均独立动态端口。结束删除临时构建，不覆盖 `build/local-clients`。全量后端可用同一净环境执行 `./gradlew --offline -p syntax-api -PisolatedTests test bootJar`。
 
-先执行 `(cd syntax-portal && npm test && npm run build)`。`ChromeLearning` 使用测试类路径、隔离复制的门户 dist 和 `LocalLoginTest` 夹具；不预置模型或验证证据，Vue 二次验证后保存草稿、配置预算、逐版本试解析、发布默认并启用仅本人试用。网页一笔加插件三笔均在最近调用展开核对，第二账号仅缓存、零新增；`deploy/m0.mjs` 在两个新 profile 用 CDP 点击 `chrome.action.openPopup()` 的原生弹窗，普通标签打开同 URL 会被 `sender.tab` 门拒绝。只把 `launchWebAuthFlow` 的窗口换成可操作标签，原样交还 Spring 同意页 POST 的 Chromium 回调 Location；不替换 fetch、不写授权。真实过滤链、PKCE、设备令牌、控制台二次验证、仅本人策略、网关、账本和 Flash 客户端都在链上。取消与允许均等待 learningReady 对齐，在重开弹窗前检查活动窗口、标签、原文档和请求清单；模拟上游核验 deepseek-flash 与 thinking.type=disabled，再对照控制台和 PG 结算。未覆盖原生身份窗口、系统 Alt+T、真实 GitHub/供应商与账单。
+先执行 `(cd syntax-portal && npm test && npm run build)`。`ChromeLearning` 使用测试类路径、隔离复制的门户 dist 和 `LocalLoginTest` 夹具；不预置模型或验证证据，Vue 白名单登录后保存草稿、配置预算、逐版本试解析、发布默认并启用仅本人试用。网页一笔加插件三笔均在最近调用展开核对，第二账号仅缓存、零新增；`deploy/m0.mjs` 在两个新 profile 用 CDP 点击 `chrome.action.openPopup()` 的原生弹窗，普通标签打开同 URL 会被 `sender.tab` 门拒绝。只把 `launchWebAuthFlow` 的窗口换成可操作标签，原样交还 Spring 同意页 POST 的 Chromium 回调 Location；不替换 fetch、不写授权。真实过滤链、PKCE、设备令牌、控制台白名单登录、仅本人策略、网关、账本和 Flash 客户端都在链上。取消与允许均等待 learningReady 对齐，在重开弹窗前检查活动窗口、标签、原文档和请求清单；模拟上游核验 deepseek-flash 与 thinking.type=disabled，再对照控制台和 PG 结算。未覆盖原生身份窗口、系统 Alt+T、真实 GitHub/供应商与账单。
 
 ## 在 IDEA 导入后端
 
@@ -37,7 +37,7 @@ bash deploy/real-local.sh stop       # 仅停 syntaxreallocal，保留卷
 env -i PATH="$PATH" HOME="$HOME" JAVA_HOME="${JAVA_HOME:-}" ./gradlew --offline -p syntax-api -PisolatedTests test bootJar portalBrowser
 ```
 
-`portal.yml` 单独安装、测试、类型检查并构建，再运行浏览器验收。`PortalBrowser` 使用随机回环端口（拒绝 18765，模拟 GitHub 仅重定向到测试实例），在新目录用独立 PostgreSQL、Redis 和回环 GitHub 测试上游启动 Spring；只有绑定成功才执行 `syntax-portal/browser.mjs`，不要单独启动该脚本。Chromium 核对匿名 401、登录前清除 Cookie 后回到登录页且不重放、手动重新登录、普通账号及未验证管理员 403、验证后 200、锁定和模拟时钟推进 300 秒后 403、重新验证、断网恢复及退出 401。W04 又检查紧急全停与解除、网页拒绝错误结果、英文试解析、账本余额和仅本人启用，只请求回环模拟模型。W05 再进入最近调用展开网页试解析，检查服务端校验状态、估算和正文脱敏，再经测试设备调用 Chrome 网关，核对缺用量时未扣分与全站上界；LocalLoginTest 另验 Chrome 账本、同时间分页、补账和跨权限拒绝。后端测试前必须先构建门户；可信本机运行也需 PATH 中的 Node 22.20+ 和同提交的 `syntax-portal/dist/worker.mjs`（不对浏览器提供，不进 bootJar）。端口占用请中止，不操作现有服务。
+`portal.yml` 单独安装、测试、类型检查并构建，再运行浏览器验收。`PortalBrowser` 使用随机回环端口（拒绝 18765，模拟 GitHub 仅重定向到测试实例），在新目录用独立 PostgreSQL、Redis 和回环 GitHub 测试上游启动 Spring；只有绑定成功才执行 `syntax-portal/browser.mjs`，不要单独启动该脚本。Chromium 核对匿名 401、登录前清除 Cookie 后回到登录页且不重放、手动重新登录、普通账号 403、白名单 GitHub 登录直接 200 READY、断网恢复及退出 401。W04 又检查紧急全停与解除、网页拒绝错误结果、英文试解析、账本余额和仅本人启用，只请求回环模拟模型。W05 再进入最近调用展开网页试解析，检查服务端校验状态、估算和正文脱敏，再经测试设备调用 Chrome 网关，核对缺用量时未扣分与全站上界；LocalLoginTest 另验 Chrome 账本、同时间分页、补账和跨权限拒绝。后端测试前必须先构建门户；可信本机运行也需 PATH 中的 Node 22.20+ 和同提交的 `syntax-portal/dist/worker.mjs`（不对浏览器提供，不进 bootJar）。端口占用请中止，不操作现有服务。
 
 W02：上述浏览器流程还从概览进入 `/manage/models`，新增、替换测试密钥、刷新并检查待验证状态。完整后端用 `-PisolatedTests test bootJar`；`python3 -I deploy/real-local-test.py` 仅在沙箱验证生成与保护，不启动真实 infra。
 
@@ -47,15 +47,15 @@ W02：上述浏览器流程还从概览进入 `/manage/models`，新增、替换
 
 在可信 Mac 从根执行 `bash deploy/real-local.sh configure`、`bash deploy/real-local.sh infra`，`./gradlew --offline -p syntax-api bootJar`。由部署者在 Java 进程环境注入 `LOCAL_CONSOLE_GITHUB_ID`（指定 GitHub 数字 ID），从根运行 `java -jar syntax-api/build/libs/syntax-api.jar --spring.profiles.active=local --spring.config.location=classpath:/` 或用共享 Syntax Server 启动项（工作目录 `syntax-api`，同样注入 ID）；也可在上述环境用 `bash deploy/real-local.sh up`。数据库启动失败先核对 19766、infra 生成配置路径、卷和密码是否配套；不要清卷。Redis 19767 不通时概览报告缺项。
 
-另开终端 `cd syntax-portal && npm ci && npm run build`，源码变更后重新构建网页和服务端 worker。Vite base `/manage/`；浏览 `http://127.0.0.1:18765/manage`，登录后从根执行 `bash deploy/real-local.sh code`。`PortalFiles` 每次只读可信 `syntax-portal/dist/index.html` 和 assets 下带八字符 hash 的 js/css/woff2/png/webp/svg，禁止链接、源码映射和子目录；不要向 dist 放私有内容或开放写权限。不启动 Vite 代理。无构建时入口 404，可直接联调 [JSON](protocol.md)。`LocalLoginTest` 覆盖权限矩阵、真实插件票据拒绝、空库、读故障与路径边界；全量门禁见上方 M0 隔离联调。口令 120 秒内一次有效，错误需重新生成；授权 300 秒不续期。
+另开终端 `cd syntax-portal && npm ci && npm run build`，源码变更后重新构建网页和服务端 worker。Vite base `/manage/`；浏览 `http://127.0.0.1:18765/manage`，用白名单 GitHub 账号登录即进入 `READY`。`PortalFiles` 每次只读可信 `syntax-portal/dist/index.html` 和 assets 下带八字符 hash 的 js/css/woff2/png/webp/svg，禁止链接、源码映射和子目录；不要向 dist 放私有内容或开放写权限。不启动 Vite 代理。无构建时入口 404，可直接联调 [JSON](protocol.md)。`LocalLoginTest` 覆盖权限矩阵、真实插件票据拒绝、空库、读故障与路径边界；全量门禁见上方 M0 隔离联调。输入、按键、点击等真实操作重置空闲计时，后台轮询或切换标签页不续期。空闲满 30 分钟、登录满 8 小时或主动退出后须重新登录。
 
 ### W03 本机升级与首次预算（可信 Mac，禁止反代）
 
 1. 旧版先暂停、停应用，分别备份数据库及私有配置。不得并行运行或将旧程序接入新库。新安装由 `infra` 在生成主密钥时同时生成独立的 `.real-local/ledger-digest`（32 随机字节，600）和 `keys-issued` 标记。旧的 `quota.digest-key`（Base64）优先，保留原注入与备份，不切换、不重发；`up` 透传 QUOTA_DIGEST_KEY、MODELS_MASTER_KEY、LOCAL_CONSOLE_GITHUB_ID。缺密钥不妨碍登录和暂停。
-2. **仅限原 local PG 卷、从未配置或使用模型、策略、账本，未发主密钥或正式摘要密钥**：允许曾生成但从未使用且已删除的临时 digest；绝不能为过检查而删除文件。核查历史运行配置、IDEA、外部秘密管理器与备份。无法排除正式发放、丢失、轮换或恢复过旧快照时必须停止并恢复原件。用原 infra 和新版 local 启动一次完成 Flyway V15（不与旧版混跑）。首选关闭其他数据库连接，在 127.0.0.1:18765 由授权管理员二验后进入模型页，勾选风险确认，点「确认初始化」。服务只认可原 Docker Desktop 固定卷、端口和与 JDBC 一致的 PG 集群编号；排除本应用连接池后有其他客户端则拒绝。成功后备份并重启 Java 一次。结果不明请停止核查，不重试。另有离线方式（不可重复执行）：关闭 Java 及其他数据库连接，保持原 PG 运行。仓库根交互执行 `bash deploy/real-local.sh bootstrap-unused`，核对后输入 `UNUSED-INSTALLATION`。不启动或清理任何容器。仅限原本机 Docker Desktop、固定卷、空闲端口；非标准配置、现存密钥或标记拒绝。SQL 锁表检查迁移、空草稿、验证及账本，先消耗数据库一次性许可，再独占写文件。中断后禁止清除标记重试。空库无法证明历史上未发过外置密钥，人工确认必不可少。
-3. 安全备份后重启新版，从 `/account` 核对管理员数字 ID。`/manage/models` 保存草稿 → `/manage/quota` 保存日积分、追问、人民币预算和六窗，首次保持暂停。`/manage/test` 先免费检查，部署者明确接受上限后才试解析；验证通过后再单独确认仅本人试用。调整对新请求立即生效；暂停不撤回已派发请求。只在可信机器与浏览器使用，操作后锁定并退出。
+2. **仅限原 local PG 卷、从未配置或使用模型、策略、账本，未发主密钥或正式摘要密钥**：允许曾生成但从未使用且已删除的临时 digest；绝不能为过检查而删除文件。核查历史运行配置、IDEA、外部秘密管理器与备份。无法排除正式发放、丢失、轮换或恢复过旧快照时必须停止并恢复原件。用原 infra 和新版 local 启动一次完成 Flyway V18（不与旧版混跑）。首选关闭其他数据库连接，在 127.0.0.1:18765 由白名单管理员用 GitHub 登录后进入模型页，填模型、API Key 和价格，点「保存并启用」或「仅保存」，核对账户及备份，勾选后点「确认保存模型」。服务只认可原 Docker Desktop 固定卷、端口和与 JDBC 一致的 PG 集群编号；排除本应用连接池后有其他客户端则拒绝。新版无需重启，成功后分开备份密钥与数据库；若仅有「确认初始化」，先在 IDEA 重启新版 Java 再刷新。结果不明请停止核查，不重试。另有离线方式（不可重复执行）：关闭 Java 及其他数据库连接，保持原 PG 运行。仓库根交互执行 `bash deploy/real-local.sh bootstrap-unused`，核对后输入 `UNUSED-INSTALLATION`。不启动或清理任何容器。仅限原本机 Docker Desktop、固定卷、空闲端口；非标准配置、现存密钥或标记拒绝。SQL 锁表检查迁移、空草稿、验证及账本，先消耗数据库一次性许可，再独占写文件。中断后禁止清除标记重试。空库无法证明历史上未发过外置密钥，人工确认必不可少。
+3. 离线发放后启动新版；网页首存成功则不重启。从 `/account` 核对管理员数字 ID。`/manage/models` 已有配置直接点「启用」，新建用「保存并启用」。在同页核对接收方、验证费用上界、每日预算和范围，确认后才发模型请求，验证成功自动设为默认并启用。独立的 `/manage/quota` 与 `/manage/test` 是可选高级入口。调整对新请求立即生效；暂停不撤回已派发请求。只在可信机器与浏览器使用，操作后退出。
 
-`bash -n deploy/real-local.sh && python3 -I deploy/real-local-test.py` 用隔离伪终端检查权限与一次性口令的独立生成和轮换。`./gradlew --offline -p syntax-api test --tests '*LocalLoginTest'` 用随机端口启动正式 Spring、独立 PostgreSQL 和仅测试的回环 GitHub，验证上游 S256、取消/失败/过期、网页跳转及两种客户端的授权确认、换票与 `/api/v1/me`，不访问真实 GitHub。
+`bash -n deploy/real-local.sh && python3 -I deploy/real-local-test.py` 在沙箱检查本机启动脚本、配置权限和密钥保护。`./gradlew --offline -p syntax-api test --tests '*LocalLoginTest'` 用随机端口启动正式 Spring、独立 PostgreSQL 和仅测试的回环 GitHub，验证上游 S256、取消/失败/过期、网页跳转及两种客户端的授权确认、换票与 `/api/v1/me`，不访问真实 GitHub。
 
 ## 官方入口：仅本地演练，不是生产安装脚本
 

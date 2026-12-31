@@ -34,8 +34,10 @@ public class LoginController {
 
     private final Clock clock;
 
+    private final Optional<LocalManagement> localManagement;
     LoginController(IdentityService identities, MailSender mail, LoginLimits limits, GithubLogin github,
-                    Optional<Clock> clock) {
+                    Optional<Clock> clock, Optional<LocalManagement> localManagement) {
+        this.localManagement = localManagement;
         this.clock = clock.orElseGet(Clock::systemUTC);
         this.identities = identities;
         this.mail = mail;
@@ -170,6 +172,7 @@ public class LoginController {
         if (rejectExpiredBinding(request, response)) return;
         var session = request.getSession();
         session.removeAttribute("pending");
+        boolean signingIn = session.getAttribute("binding") == null;
         if (session.getAttribute("binding") instanceof Binding b) {
             User user = b.user();
             if (!provider.equals(b.expected())
@@ -203,6 +206,8 @@ public class LoginController {
         request.changeSessionId();
         new HttpSessionCsrfTokenRepository().saveToken(null, request, response);
         session.setAttribute("loginTime", clock.instant());
+        if (signingIn && "github".equals(provider) && session.getAttribute("user") instanceof User user)
+            localManagement.ifPresent(local -> local.signedIn(session, user.account()));
         if (session.getAttribute("resume") instanceof String location) {
             session.removeAttribute("resume");
             response.setStatus(302);

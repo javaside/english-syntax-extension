@@ -2,6 +2,8 @@ package dev.codetui.englishsyntax.model
 
 import dev.codetui.englishsyntax.analysis.RepairErrorGroup
 import dev.codetui.englishsyntax.domain.*
+import dev.codetui.englishsyntax.settings.CONSENT_HINT
+import dev.codetui.englishsyntax.settings.requiresConsent
 import dev.codetui.englishsyntax.settings.JsonSchemaSupport
 import dev.codetui.englishsyntax.settings.ModelProfile
 import kotlinx.coroutines.*
@@ -46,11 +48,18 @@ internal fun repairJob(original: String, previous: OfficialResult, payload: Json
   payload.forEach { (key, value) -> put(key, value) }
 }, false)
 
-private fun failure(status: Int = 0, code: String? = null): ExtensionFailure = when {
-  status == 401 || status == 403 -> ExtensionFailure(ErrorCode.AUTH_FAILED, "请重新登录官方账号", false)
+private fun failure(status: Int = 0, code: String? = null, undispatched: Boolean = false): ExtensionFailure = when {
+  (undispatched || status == 403) && requiresConsent(code) -> ExtensionFailure(ErrorCode.CONFIG_MISSING, CONSENT_HINT, false)
+  undispatched && code == "ACCESS_REVOKED" -> ExtensionFailure(ErrorCode.AUTH_FAILED, "官方账号授权已撤销，请重新登录", false)
+  undispatched && code == "QUEUE_BUSY" -> ExtensionFailure(ErrorCode.RATE_LIMITED, "官方服务队列繁忙，请稍后手动重试", false)
+  undispatched && code == "RATE_LIMITED" -> ExtensionFailure(ErrorCode.RATE_LIMITED, "请求过于频繁，请稍后手动重试", false)
+  undispatched && code in setOf("AI_PAUSED", "QUOTA_PAUSED", "ACCOUNT_PAUSED") ->
+    ExtensionFailure(ErrorCode.CONFIG_MISSING, "官方服务未开通或已暂停，请在学习服务设置中查看状态", false)
+  status == 401 || status == 403 || (undispatched && code == "UNAUTHORIZED") -> ExtensionFailure(ErrorCode.AUTH_FAILED, "请重新登录官方账号", false)
   status == 429 || code == "QUOTA_EXHAUSTED" -> ExtensionFailure(ErrorCode.RATE_LIMITED, "官方额度不足或请求受限，请查看剩余积分及重置时间", false)
   code == "UNSUPPORTED_TEMPLATE" -> ExtensionFailure(ErrorCode.CONFIG_MISSING, "请升级插件后重试", false)
-  status == 413 -> ExtensionFailure(ErrorCode.SENTENCE_TOO_LONG, "官方请求过长，请缩短输入", false)
+  status == 413 || (undispatched && code == "INPUT_TOO_LARGE") -> ExtensionFailure(ErrorCode.SENTENCE_TOO_LONG, "官方请求过长，请缩短输入", false)
+  undispatched -> ExtensionFailure(ErrorCode.NETWORK_ERROR, "官方服务未派发请求，请检查服务状态后手动重试", false)
   else -> ExtensionFailure(ErrorCode.NETWORK_ERROR, "官方请求中断，可能已扣费，请确认余额后手动重试", false)
 }
 
@@ -160,12 +169,13 @@ class OfficialClient internal constructor(
           val next = event.id()
           check(id == null || id == next)
           id = next
-          check((event["seq"] ?: event["sequence"]) == JsonPrimitive(seq++))
+          check((event["seq"] ?: event["sequence"]) == JsonPrimitive(seq))
           val data = event.getValue("data").jsonObject
           when (event.string("type")) {
             "done" -> { check(text.isNotEmpty()); return OfficialResult(next, text.toString()) }
-            "error" -> throw failure(status, data.string("code"))
-            "delta" -> { val part = data.string("content"); text.append(part); delta(part) }
+            // Heartbeats commit HTTP 200 but do not consume sequence numbers.
+            "error" -> throw failure(status, data.string("code"), seq == 0 && data["dispatched"] == JsonPrimitive(false))
+            "delta" -> { val part = data.string("content"); text.append(part); delta(part); seq++ }
             else -> throw failure()
           }
         }
@@ -173,11 +183,12 @@ class OfficialClient internal constructor(
     }
     check(!sse)
     val result = Json.parseToJsonElement(decode()).jsonObject
-    if (status == 503 && result["code"] == JsonPrimitive("AI_PAUSED") && result["dispatched"] == JsonPrimitive(false)) {
-      throw ExtensionFailure(ErrorCode.CONFIG_MISSING, "官方服务未开通或已暂停，请在学习服务设置中查看状态", false)
+    guard()
+    val undispatched = result["dispatched"] == JsonPrimitive(false)
+    if (status == 401 && mayRefresh && undispatched) return null
+    if (undispatched || status != 200 || "text" !in result || "status" in result) {
+      throw failure(status, result["code"]?.jsonPrimitive?.content, undispatched)
     }
-    if (status == 401 && mayRefresh && result["dispatched"] == JsonPrimitive(false)) return null
-    if (status != 200 || "text" !in result || "status" in result) throw failure(status, result["code"]?.jsonPrimitive?.content)
     return OfficialResult(result.id(), result.string("text").also { check(it.isNotEmpty()) })
   }
 }

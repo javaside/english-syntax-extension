@@ -162,7 +162,6 @@ export class ConfigRepository {
       accountId: string;
       refresh: string | null;
       expired?: true;
-      supplierChanged?: true;
     } | null,
   ) {
     // Popup and options may read the preference owner, never the grant.

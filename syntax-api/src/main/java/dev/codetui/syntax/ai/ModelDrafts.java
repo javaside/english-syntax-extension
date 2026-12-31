@@ -15,17 +15,15 @@ import static java.nio.charset.StandardCharsets.US_ASCII;
 @Service
 public final class ModelDrafts {
     private final JdbcTemplate db;
-    private final SecretKey master;
-    private final byte[] masterId;
+    private final ModelMaster keys;
     private final SecureRandom random=new SecureRandom();
 
     interface Transport { CompatibleProvider create(String key); }
     private final Transport transport;
-    ModelDrafts(Environment env,JdbcTemplate db,Optional<Transport> fixture) throws NoSuchAlgorithmException {
+    ModelDrafts(ModelMaster keys,JdbcTemplate db,Optional<Transport> fixture) {
         transport=fixture.orElse(CompatibleProvider::flash);
         this.db=db;
-        master=ModelMaster.load(env);
-        masterId=master==null ? null : MessageDigest.getInstance("SHA-256").digest(master.getEncoded());
+        this.keys=keys;
     }
 
     public record Metadata(String provider,String model,long priceVersion,long inputRate,long outputRate,
@@ -43,21 +41,31 @@ public final class ModelDrafts {
         if(db.queryForObject("select exists(select from model_latest where profile_id=1 and settings is not null)",Boolean.class))
             return describe(0,null,false);
         return db.query("select version,created_at,master_id,price_version from model_latest where settings is null",
-                rs->rs.next()?describe(rs.getInt(1),rs.getTimestamp(2).toInstant(),master!=null &&
-                        MessageDigest.isEqual(masterId,rs.getBytes(3)) && rs.getLong(4)==VERSION):describe(0,null,master!=null));
+                rs->rs.next()?describe(rs.getInt(1),rs.getTimestamp(2).toInstant(),keys.master()!=null &&
+                        MessageDigest.isEqual(masterId(),rs.getBytes(3)) && rs.getLong(4)==VERSION):describe(0,null,keys.master()!=null));
     }
 
     private byte[] crypt(int mode,int version,byte[] nonce,byte[] payload) throws GeneralSecurityException {
         return crypt(mode,("syntax:model:v1:deepseek:"+MODEL+":"+VERSION+":"+version).getBytes(US_ASCII),nonce,payload);
     }
-    boolean available() {
-        return master!=null && db.queryForObject("select not exists(select from model_draft where master_id<>?)",Boolean.class,masterId);
+    public boolean available() {
+        return keys.master()!=null && db.queryForObject("select not exists(select from model_draft where master_id<>?)",Boolean.class,masterId());
     }
     int nextVersion() { return db.queryForObject("select coalesce(max(version),0)+1 from model_draft",Integer.class); }
-    byte[] masterId() { return masterId.clone(); }
+    // Caller has compared decrypted credentials and all request settings on the immediate predecessor.
+    // Flatten references, preserving the trial timestamp without manufacturing another request.
+    void inheritVerification(int previous,int next,long price) {
+        int inserted=db.update("""
+                insert into model_verified(model_version,price_version,source_version,verified_at)
+                select ?,?,coalesce(source_version,model_version),verified_at
+                from model_verified where model_version=?
+                """,next,price,previous);
+        if(inserted!=1) throw new IllegalStateException("MISSING_VERIFICATION");
+    }
+    byte[] masterId() { return keys.id(); }
     byte[] crypt(int mode,byte[] aad,byte[] nonce,byte[] payload) throws GeneralSecurityException {
         Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
-        cipher.init(mode,master,new GCMParameterSpec(128,nonce));
+        cipher.init(mode,keys.master(),new GCMParameterSpec(128,nonce));
         cipher.updateAAD(aad);
         return cipher.doFinal(payload);
     }
@@ -82,18 +90,18 @@ public final class ModelDrafts {
                     insert into model_draft(version,model,price_version,master_id,nonce,ciphertext,operator)
                     values (?,?,?,?,?,?,?) on conflict(version) do nothing returning created_at
                     """,rs->rs.next()?new Result(describe(next,rs.getTimestamp(1).toInstant(),true),null):
-                        new Result(null,Failure.VERSION_CONFLICT),next,MODEL,VERSION,masterId,nonce,sealed,operator);
+                        new Result(null,Failure.VERSION_CONFLICT),next,MODEL,VERSION,masterId(),nonce,sealed,operator);
         } catch(GeneralSecurityException unavailable) { return new Result(null,Failure.MASTER_UNAVAILABLE); }
     }
 
     byte[] open(int version,long priceVersion) {
-        if(master==null || priceVersion!=VERSION || version<1) return null;
+        if(keys.master()==null || priceVersion!=VERSION || version<1) return null;
         return db.query("select nonce,ciphertext from model_draft where version=? and price_version=? and model=? and master_id=?",
                 rs->{
                     if(!rs.next()) return null;
                     try { return crypt(Cipher.DECRYPT_MODE,version,rs.getBytes(1),rs.getBytes(2)); }
                     catch(GeneralSecurityException invalid) { return null; }
-                },version,priceVersion,MODEL,masterId);
+                },version,priceVersion,MODEL,masterId());
     }
     public boolean readable(int version,long priceVersion) {
         var key=open(version,priceVersion);

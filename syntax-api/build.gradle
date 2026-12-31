@@ -39,7 +39,7 @@ processResources {
     from('../shared-fixtures/contracts.json') { into 'shared-prompts/v1' }
 }
 
-processTestResources { from('../deploy/bootstrap-unused-v15.sql') }
+processTestResources { from('../deploy/bootstrap-unused-v15.sql', '../deploy/local-master.py') }
 
 test {
     useJUnitPlatform()
@@ -83,7 +83,10 @@ tasks.register('portalBrowser', JavaExec) {
         systemProperty 'spring.config.location', 'classpath:/'
         environment 'DOCKER_CONFIG', root.absolutePath
         copy { from '../syntax-portal/dist'; into new File(root, 'syntax-portal/dist') }
-        args file('../syntax-portal/browser.mjs')
+        if (project.hasProperty('firstSaveBrowser')) {
+            if (!project.hasProperty('isolatedTests')) throw new GradleException('需要 -PisolatedTests')
+            args file(project.property('firstSaveBrowser')), 'first-save'
+        } else args file('../syntax-portal/browser.mjs')
     }
 }
 

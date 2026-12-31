@@ -329,7 +329,8 @@ export function registerServiceWorker(
   chromeApi: typeof chrome = chrome,
 ): void {
   let generation = new AbortController(),
-    epoch = crypto.randomUUID(),
+    epoch: string = crypto.randomUUID(),
+    accountBusy = false,
     switching = false;
   const retired = new Set<string>();
   const retiredKey = "retiredLearningDocuments";
@@ -374,6 +375,16 @@ export function registerServiceWorker(
     try {
       const stored = await sessionArea.get(ACTIVE_TABS_KEY);
       if (dependencies.officialAuth) {
+        const saved = (await sessionArea.get("learningGeneration")).learningGeneration;
+        const ready = (await sessionArea.get("learningReady")).learningReady;
+        // 只恢复已提交代次；换源中断时不接受任何旧页面的写操作。
+        if (
+          typeof saved === "string" &&
+          saved === ready &&
+          /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(saved)
+        )
+          epoch = saved;
+        else await sessionArea.set({ learningGeneration: epoch, learningReady: epoch });
         const ids = (await sessionArea.get(retiredKey))[retiredKey];
         if (Array.isArray(ids)) for (const id of ids) if (typeof id === "string") retired.add(id);
       }
@@ -560,7 +571,9 @@ export function registerServiceWorker(
       try {
         if (
           switching ||
-          (action !== "status" && action !== "partition" && request.generation !== epoch)
+          (action !== "status" &&
+            action !== "partition" &&
+            (accountBusy || request.generation !== epoch))
         )
           return errorResponse(request.requestId, "REQUEST_CANCELLED");
         if (action === "partition") {
@@ -578,7 +591,9 @@ export function registerServiceWorker(
             },
           };
         }
-        if (action !== "status") {
+        // 授权窗口只互斥账号写入；自配学习直到凭据即将落盘才换代。
+        if (action !== "status") accountBusy = true;
+        const beginSwitch = async () => {
           switching = true;
           generation.abort();
           generation = new AbortController();
@@ -592,17 +607,22 @@ export function registerServiceWorker(
               notifyPageStopped(port.sender.tab.id, doc);
             retired.add(doc);
           }
-          void sessionArea
-            ?.set({ [retiredKey]: [...retired], learningGeneration: epoch })
-            .catch(() => undefined);
+          for (const doc of diagnosisDocumentIds.values()) retired.add(doc);
           diagnosisDocumentIds.clear();
           documentPorts.clear();
           pausedProfiles.clear();
-        }
-        const current = generation;
+          // 必须先让旧代失效，再允许写入新账号，即使 SW 在两次写入间退出。
+          await sessionArea?.set({ [retiredKey]: [...retired], learningGeneration: epoch });
+        };
         try {
           let revokeFailed = false;
-          if (action === "login") await auth.login();
+          if (action === "login" && (await auth.mode()) === "custom") {
+            await auth.login(beginSwitch);
+          } else if (action !== "status") {
+            await beginSwitch();
+            if (action === "login") await auth.login();
+          }
+          const current = generation;
           if (action === "custom" || action === "official") await auth.select(action);
           if (action === "logout" || action === "logoutClear") {
             let accountId: string | undefined;
@@ -632,9 +652,12 @@ export function registerServiceWorker(
             status: { ...status, generation: epoch },
           };
         } finally {
-          if (action !== "status" && current === generation) {
-            switching = false;
-            void sessionArea?.set({ learningReady: epoch }).catch(() => undefined);
+          if (action !== "status") {
+            if (switching) {
+              switching = false;
+              await sessionArea?.set({ learningReady: epoch }).catch(() => undefined);
+            }
+            accountBusy = false;
             // 身份窗口由 Chrome 收回；不导航、不激活标签，也不代用户启动学习。
           }
         }
@@ -1062,7 +1085,9 @@ export function registerServiceWorker(
         case "SWITCH_PROFILE": {
           const profile = await dependencies.configRepository.getProfile(request.profileId);
           if (profile === undefined) return errorResponse(request.requestId, "CONFIG_MISSING");
+          signal.throwIfAborted();
           await dependencies.configRepository.setActiveProfile(profile.id);
+          signal.throwIfAborted();
           const active = activeTabs.get(request.tabId);
           activeTabs.set(request.tabId, {
             documentId: active?.documentId ?? request.documentId,
@@ -1093,12 +1118,13 @@ export function registerServiceWorker(
             return errorResponse(request.requestId, "REQUEST_CANCELLED");
           const previous = activeTabs.get(request.tabId);
           const cached = previous?.documentId.startsWith("official:cache:") === true;
-          if (cached && previous?.status.state !== "stopped" && !request.cacheOnly)
+          const officialCache = official && request.cacheOnly === true;
+          if (cached && previous?.status.state !== "stopped" && !officialCache)
             return errorResponse(request.requestId, "REQUEST_CANCELLED");
           const documentId =
-            previous && cached === !!request.cacheOnly
+            previous && cached === officialCache
               ? previous.documentId
-              : request.cacheOnly
+              : officialCache
                 ? `official:cache:${generatedDocumentId(request.tabId)}`
                 : freshId(request.tabId, official, request.documentId);
           if (previous !== undefined && previous.documentId !== documentId) {
@@ -1106,17 +1132,19 @@ export function registerServiceWorker(
             cancelTab(request.tabId, true);
           }
           await inject(request.tabId);
-          const profile = request.cacheOnly ? undefined : await activeProfile();
+          const profile = officialCache ? undefined : await activeProfile();
+          if (request.cacheOnly && profile)
+            return errorResponse(request.requestId, "REQUEST_CANCELLED");
           const prefetchDetail =
             profile !== undefined && (await dependencies.configRepository.getPrefetchDetail());
           const status = emptyStatus("running", profile?.id);
-          if (request.cacheOnly) status.cacheOnly = true;
+          if (officialCache) status.cacheOnly = true;
           signal.throwIfAborted();
           activeTabs.set(request.tabId, { documentId, status });
           persistActiveTabs();
           const ttsEnabled =
             !official &&
-            !request.cacheOnly &&
+            !documentId.startsWith("official:cache:") &&
             (await dependencies.configRepository.loadTtsSource())?.enabled === true;
           signal.throwIfAborted();
           await sendPageCommand(request.tabId, documentId, {
@@ -1135,6 +1163,7 @@ export function registerServiceWorker(
         case "STOP_SESSION": {
           if (!trustedExtensionUi) return errorResponse(request.requestId, "UNSUPPORTED_PAGE");
           await inject(request.tabId);
+          signal.throwIfAborted();
           const previous = activeTabs.get(request.tabId);
           const documentId =
             previous?.documentId ?? freshId(request.tabId, official, request.documentId);
@@ -1457,6 +1486,8 @@ export function registerServiceWorker(
     if (info.menuItemId === DIAGNOSE_MENU_ID) {
       void (async () => {
         await hydrated;
+        if (switching) return;
+        const current = generation;
         // 会话有账优先用账上 id 并清掉诊断记忆；无账则按 tab 复用记忆的 id，首次
         // 才现生成——同一 tab 反复诊断复用 content 侧同一个 controller/transport
         // （见 diagnosisDocumentIds 的注释）。
@@ -1470,6 +1501,7 @@ export function registerServiceWorker(
           diagnosisDocumentIds.set(tabId, documentId);
         }
         await inject(tabId);
+        if (current !== generation) return;
         // 诊断是只读手势，刻意不写 activeTabs：记账会把未启动会话的 tab 伪造成
         // running，popup 随即显示不存在的进行中会话，还绕过「解析此区域」的 stopped
         // 门（spec D1）。一致性门无账时放行、有账时此处已复用账上 documentId。
@@ -1489,6 +1521,7 @@ export function registerServiceWorker(
     if (typeof sendResponse !== "function") return undefined;
     void (async () => {
       if (isStatusRelay(value)) {
+        if (dependencies.officialAuth) await hydrated;
         const tabId = value.tabId ?? sender.tab?.id;
         const documentId = relayDocumentId(value);
         if (

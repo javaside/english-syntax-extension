@@ -19,33 +19,13 @@ import dev.codetui.englishsyntax.language.ValidationResult
 import dev.codetui.englishsyntax.language.validateCoreBatch
 import dev.codetui.englishsyntax.language.validateDetail
 import dev.codetui.englishsyntax.model.OfficialClient
-import dev.codetui.englishsyntax.model.OfficialResult
-import dev.codetui.englishsyntax.model.Job
-import dev.codetui.englishsyntax.model.CoreStreamParser
-import dev.codetui.englishsyntax.model.DetailStreamParser
-import dev.codetui.englishsyntax.model.boundedErrors
-import dev.codetui.englishsyntax.model.boundedGroups
-import dev.codetui.englishsyntax.model.verified
-import dev.codetui.englishsyntax.model.repairJob
-import kotlinx.serialization.json.encodeToJsonElement
-import dev.codetui.englishsyntax.model.ChatMessage
 import dev.codetui.englishsyntax.model.ChatSurroundings
 import dev.codetui.englishsyntax.model.ChatTurn
-import dev.codetui.englishsyntax.model.DETAIL_OUTPUT_SHAPE
 import dev.codetui.englishsyntax.model.JsonSchemaSpec
 import dev.codetui.englishsyntax.model.OpenAiCompatibleClient
 import dev.codetui.englishsyntax.model.StreamedComponent
-import dev.codetui.englishsyntax.model.buildChatPrompt
-import dev.codetui.englishsyntax.model.buildCorePrompt
-import dev.codetui.englishsyntax.model.buildCorrectionPrompt
-import dev.codetui.englishsyntax.model.buildCorrectionPromptRepair
-import dev.codetui.englishsyntax.model.buildDetailPrompt
-import dev.codetui.englishsyntax.model.buildRepairPrompt
 import dev.codetui.englishsyntax.model.isLoopbackBaseUrl
 import dev.codetui.englishsyntax.model.redactSecrets
-import dev.codetui.englishsyntax.model.serialize
-import dev.codetui.englishsyntax.model.serializeSentence
-import dev.codetui.englishsyntax.model.toJsonElement
 import dev.codetui.englishsyntax.scheduler.RequestScheduler
 import dev.codetui.englishsyntax.scheduler.ScheduledRequest
 import dev.codetui.englishsyntax.scheduler.SchedulerPriority
@@ -169,23 +149,14 @@ interface AnalysisServicePort {
  * 与 Chrome 端 `analysis-service.ts` 同一骨架。
  */
 class AnalysisService(
-  private val client: OpenAiCompatibleClient,
+  client: OpenAiCompatibleClient,
   private val cache: AnalysisCache,
   private val scheduler: RequestScheduler,
-  private val loopbackDetector: (String) -> Boolean = ::isLoopbackBaseUrl,
-  private val official: OfficialClient? = null,
-  private val current: () -> Boolean = { true },
+  loopbackDetector: (String) -> Boolean = ::isLoopbackBaseUrl,
+  official: OfficialClient? = null,
+  current: () -> Boolean = { true },
   private val commit: suspend (suspend () -> Unit) -> Unit = { it() },
 ) : AnalysisServicePort {
-  // Official keys identify text, not the transient Markdown block ID. Always revalidate after rebinding.
-  private fun rebind(raw: JsonObject, sentence: SentenceInput) = if (official == null) raw else
-    JsonObject(raw + ("sentenceId" to JsonPrimitive(sentence.sentenceId)))
-
-  private fun guard() {
-    if (!current()) throw kotlinx.coroutines.CancellationException("service changed")
-  }
-
-  private suspend fun secrets(profile: ModelProfile) = if (official == null) client.secretsFor(profile) else emptyList()
 
   private val coreSchema = JsonSchemaSpec(
     name = "core_analysis",
@@ -274,7 +245,7 @@ class AnalysisService(
   )
 
   private val serializeMutex = Mutex()
-  private val json = Json { prettyPrint = false }
+  private val tasks = AnalysisTasks(client, official, scheduler, current, loopbackDetector, coreSchema, detailSchema)
 
   override suspend fun analyzeCore(
     profile: ModelProfile,
@@ -297,7 +268,7 @@ class AnalysisService(
     val missing = mutableListOf<Pair<SentenceInput, String>>()
     keyed.forEachIndexed { index, (sentence, key) ->
       val value = cached[index]?.let { raw ->
-        validateCoreBatch(cachedCoreEnvelope(rebind(raw, sentence)), listOf(sentence), CACHE_ONLY_PROFILE_ID).let { result ->
+        validateCoreBatch(cachedCoreEnvelope(tasks.rebind(raw, sentence)), listOf(sentence), CACHE_ONLY_PROFILE_ID).let { result ->
           (result as? ValidationResult.Valid)?.value?.firstOrNull()
         }
       }
@@ -308,12 +279,7 @@ class AnalysisService(
       return CoreBatchOutcome(sentences.map { results.getValue(it.sentenceId) }, emptyList(), cacheHit = true)
     }
 
-    val perRequest = if (official != null || loopbackDetector(profile.baseUrl)) {
-      ContractVersions.MAX_SENTENCES_PER_REQUEST
-    } else {
-      ContractVersions.CLOUD_SENTENCES_PER_REQUEST
-    }
-    val chunks = missing.chunked(perRequest)
+    val chunks = missing.chunked(tasks.batchSize(profile))
     val settled = coroutineScope {
       chunks.map { chunk ->
         async { chunk to runCatching { analyzeCoreChunk(profile, documentId, chunk, priority, onStreamedComponent) } }
@@ -325,7 +291,7 @@ class AnalysisService(
     // 不再按 code 覆写），构造 failures 的边界统一按 profile 密钥脱敏——镜像 Chrome SW
     // 边界脱敏；PreviewSession 不持凭据，桥发送层做不了这件事。client 抛出的
     // ExtensionFailure 多已在 HTTP 边界脱敏过，重复脱敏幂等、无副作用。
-    val settleSecrets = secrets(profile)
+    val settleSecrets = tasks.secrets(profile)
     settled.forEach { (chunk, outcome) ->
       outcome.onSuccess { value ->
         value.valid.forEach { analysis -> results[analysis.sentenceId] = analysis }
@@ -352,7 +318,7 @@ class AnalysisService(
     return sentences.mapNotNull { sentence ->
       val key = createCoreCacheKey(coreKeyInput(sentence))
       val raw = cache.getCore(key) ?: return@mapNotNull null
-      validateCoreBatch(cachedCoreEnvelope(rebind(raw, sentence)), listOf(sentence), CACHE_ONLY_PROFILE_ID).let { result ->
+      validateCoreBatch(cachedCoreEnvelope(tasks.rebind(raw, sentence)), listOf(sentence), CACHE_ONLY_PROFILE_ID).let { result ->
         (result as? ValidationResult.Valid)?.value?.firstOrNull()
       }
     }
@@ -369,37 +335,20 @@ class AnalysisService(
     val key = detailKey(sentence, focus)
     val cachedRaw = cache.getDetail(key)
     val cached = cachedRaw?.let { raw ->
-      validateDetail(cachedDetailEnvelope(rebind(raw, sentence)), sentence, focus, CACHE_ONLY_PROFILE_ID).let { result ->
+      validateDetail(cachedDetailEnvelope(tasks.rebind(raw, sentence)), sentence, focus, CACHE_ONLY_PROFILE_ID).let { result ->
         (result as? ValidationResult.Valid)?.value
       }
     }
     if (cached != null) return DetailOutcome(cached.copy(modelProfileId = profile.id), cacheHit = true)
 
     val provisional = onStreamedStructure?.let { ProvisionalStructures(sentence.tokens.size, focus) }
-    val raw = if (official != null) {
-      val parser = DetailStreamParser()
-      val payload = JsonObject(verified(sentence, core) + ("focus" to focus.toJsonElement()))
-      officialRequest(Job("detail", payload, provisional != null), documentId, SchedulerPriority.DETAIL_CLICK, key) { delta ->
-        if (provisional != null) parser.push(delta).forEach { item ->
-          provisional.accept(item)?.let { onStreamedStructure!!.accept(sentence.sentenceId, focus, it) }
-        }
-      }.parsed()
-    } else request(
-      profile,
-      documentId,
-      SchedulerPriority.DETAIL_CLICK,
-      key,
-      listOf(ChatMessage("user", buildDetailPrompt(sentence, core, focus))),
-      detailSchema,
-      onDetailStreamed = if (provisional != null) {
-        { streamed ->
-          val accepted = provisional.accept(streamed)
-          if (accepted != null) onStreamedStructure!!.accept(sentence.sentenceId, focus, accepted)
-        }
-      } else {
-        null
-      },
-    )
+    val request = ScheduledRequest(key, documentId, SchedulerPriority.DETAIL_CLICK, 1)
+    val raw = tasks.detail(profile, request, sentence, core, focus, provisional?.let { structures ->
+      { item ->
+        val accepted = structures.accept(item)
+        if (accepted != null) onStreamedStructure!!.accept(sentence.sentenceId, focus, accepted)
+      }
+    })
     var validation = validateDetail(raw, sentence, focus, profile.id)
     if (validation is ValidationResult.Invalid) {
       // 本地结构修复先于模型修复轮(Chrome 端 sanitizeDetailResponse 同款,2026-11-18
@@ -410,27 +359,20 @@ class AnalysisService(
         validation = validateDetail(sanitized, sentence, focus, profile.id)
       }
     }
-    if (official == null && validation is ValidationResult.Invalid) {
-      val repairRaw = request(
-        profile,
-        documentId,
-        SchedulerPriority.DETAIL_CLICK,
-        "${key}:repair",
-        listOf(ChatMessage("user", detailRepairPrompt(sentence, core, focus, validation.errors, raw))),
-        detailSchema,
-        jumpQueue = true,
-      )
-      validation = validateDetail(repairRaw, sentence, focus, profile.id)
+    if (validation is ValidationResult.Invalid) {
+      val repairRaw = tasks.repairDetail(profile, request.copy(cacheKey = "$key:repair", jumpQueue = true),
+        sentence, core, focus, validation.errors, raw)
+      if (repairRaw != null) validation = validateDetail(repairRaw, sentence, focus, profile.id)
     }
     val valid = validation as? ValidationResult.Valid
-      ?: throw invalidOutput((validation as ValidationResult.Invalid).errors, secrets(profile))
+      ?: throw invalidOutput((validation as ValidationResult.Invalid).errors, tasks.secrets(profile))
     serializeMutex.withLock { commit { cache.putDetail(key, profile.id, detailToJson(valid.value)) } }
     return DetailOutcome(valid.value, cacheHit = false)
   }
 
   override suspend fun lookupDetail(sentence: SentenceInput, focus: TokenRange): DetailAnalysis? {
     val raw = cache.getDetail(detailKey(sentence, focus)) ?: return null
-    return validateDetail(cachedDetailEnvelope(rebind(raw, sentence)), sentence, focus, CACHE_ONLY_PROFILE_ID).let { result ->
+    return validateDetail(cachedDetailEnvelope(tasks.rebind(raw, sentence)), sentence, focus, CACHE_ONLY_PROFILE_ID).let { result ->
       (result as? ValidationResult.Valid)?.value
     }
   }
@@ -439,7 +381,7 @@ class AnalysisService(
    * 追问对话：不查/不写缓存、无修复轮（自由文本无 schema 可校验）；错误原样上抛。
    * 调度走 `"${documentId}:chat"` 独立命名空间（取消绝不连坐该页在跑的 core/detail）、
    * DETAIL_CLICK 优先级、按轮唯一 cacheKey（防同会话两问被调度器去重合并）。
-   * 提示词五段（11 元素）由 [buildChatPrompt] 构造——surroundings 原样穿参，null/字段
+   * 自配提示词由 [AnalysisTasks] 构造——surroundings 原样穿参，null/字段
    * null 都在骨架段落 `none`（与 Chrome 逐字一致）。onStreamedText 每次回调给的都是
    * 截至目前完整回答（先脱敏）——与 CORE_STREAM 的整段重画约定一致,调度器对可重试
    * 错误静默重跑后重试天然无害;前提是累积器声明在调度 run 块内部,每次尝试从零累积。
@@ -455,47 +397,7 @@ class AnalysisService(
     question: String,
     onStreamedText: StreamedTextSink?,
   ): String {
-    if (official != null) {
-      val payload = buildJsonObject {
-        verified(input, core).forEach { (k,v) -> put(k,v) }
-        put("question", question)
-        surroundings?.let { s -> put("surroundings", buildJsonObject {
-          s.before?.let { put("before", it) }; s.current?.let { put("current", it) }; s.after?.let { put("after", it) }
-        }) }
-        putJsonArray("history") { history.forEach { turn -> add(buildJsonObject {
-          put("role", turn.role); put("content", turn.content)
-        }) } }
-      }
-      val answer = StringBuilder()
-      return officialRequest(Job("chat", payload, onStreamedText != null), "$documentId:chat",
-        SchedulerPriority.DETAIL_CLICK, chatCacheKey(conversationId, question)) {
-        onStreamedText?.onText(answer.append(it).toString())
-      }.text
-    }
-    val secrets = secrets(profile)
-    val messages = listOf(ChatMessage("user", buildChatPrompt(input, core, surroundings, history, question)))
-    return scheduler.schedule(
-      ScheduledRequest(
-        cacheKey = chatCacheKey(conversationId, question),
-        documentId = "$documentId:chat",
-        priority = SchedulerPriority.DETAIL_CLICK,
-        sentenceCount = 1,
-      ),
-    ) {
-      guard()
-      // 累积器必须声明在 run 块内部：调度器对可重试失败会静默重跑 run()，把它提升到
-      // 请求外会让两次尝试的流拼成 "AB…AB…"（Chrome analysis-service.ts 同款教训）。
-      val accumulated = StringBuilder()
-      val answer = if (onStreamedText == null) {
-        client.completeText(profile, messages)
-      } else {
-        client.completeTextStreaming(profile, messages) { delta ->
-          accumulated.append(delta)
-          onStreamedText.onText(redactSecrets(accumulated.toString(), secrets))
-        }
-      }
-      redactSecrets(answer, secrets)
-    }
+    return tasks.chat(profile, documentId, conversationId, input, core, surroundings, history, question, onStreamedText)
   }
 
   override suspend fun cancelDocument(documentId: String) = scheduler.cancelDocument(documentId)
@@ -516,37 +418,16 @@ class AnalysisService(
     feedback: String,
   ): CoreAnalysis {
     val key = correctionCacheKey(input.sentenceId, feedback)
-    val correction = official?.let { JsonObject(verified(input, core) + ("feedback" to JsonPrimitive(feedback))) }
-    val receipt = correction?.let { officialRequest(Job("correction", it, false), documentId, SchedulerPriority.USER_RETRY, key) }
-    val raw = receipt?.parsed() ?: request(
-      profile,
-      documentId,
-      SchedulerPriority.USER_RETRY,
-      key,
-      listOf(ChatMessage("user", buildCorrectionPrompt(input, core, feedback))),
-      coreSchema,
-    )
-    var validation = validateCoreBatch(raw, listOf(input), profile.id)
+    val request = ScheduledRequest(key, documentId, SchedulerPriority.USER_RETRY, 1)
+    val first = tasks.correction(profile, request, input, core, feedback)
+    var validation = validateCoreBatch(first.raw, listOf(input), profile.id)
     if (validation is ValidationResult.Invalid) {
-      val repairRaw = if (receipt != null) {
-        val errors = boundedErrors(validation.errors)
-        val job = repairJob(receipt.requestId, receipt, buildJsonObject {
-          put("correction", checkNotNull(correction)); put("errors", errors.toJsonElement())
-        })
-        officialRequest(job, documentId, SchedulerPriority.USER_RETRY, "$key:repair").parsed()
-      } else request(
-        profile,
-        documentId,
-        SchedulerPriority.USER_RETRY,
-        "${key}:repair",
-        listOf(ChatMessage("user", buildCorrectionPromptRepair(input, core, feedback, validation.errors, raw))),
-        coreSchema,
-        jumpQueue = true,
-      )
+      val repairRaw = tasks.repairCorrection(profile, request.copy(cacheKey = "$key:repair", jumpQueue = true),
+        input, core, feedback, validation.errors, first)
       validation = validateCoreBatch(repairRaw, listOf(input), profile.id)
     }
     return (validation as? ValidationResult.Valid)?.value?.first()
-      ?: throw invalidOutput((validation as ValidationResult.Invalid).errors, secrets(profile))
+      ?: throw invalidOutput((validation as ValidationResult.Invalid).errors, tasks.secrets(profile))
   }
 
   private suspend fun analyzeCoreChunk(
@@ -561,102 +442,36 @@ class AnalysisService(
       ProvisionalComponents(chunk.associate { (sentence, _) -> sentence.sentenceId to sentence.tokens })
     }
     val key = chunk.joinToString(":") { it.second }
-    val first = official?.let {
-      val parser = CoreStreamParser()
-      val job = Job("core", buildJsonObject { put("sentences", json.encodeToJsonElement(sentences)) }, provisional != null)
-      officialRequest(job, documentId, priority, key, chunk.size) { delta ->
-        if (provisional != null) parser.push(delta).forEach { item ->
-          provisional.accept(item)?.let { onStreamedComponent!!.accept(item.sentenceId, it) }
-        }
+    val request = ScheduledRequest(key, documentId, priority, chunk.size)
+    val first = tasks.core(profile, request, sentences, provisional?.let { components ->
+      { item ->
+        val accepted = components.accept(item)
+        if (accepted != null) onStreamedComponent!!.accept(item.sentenceId, accepted)
       }
-    }
+    })
     var previous = first
     var previousBatch = sentences
-    val raw = first?.parsed() ?: try {
-      request(
-        profile,
-        documentId,
-        priority,
-        chunk.joinToString(":") { it.second },
-        listOf(ChatMessage("user", buildCorePrompt(sentences))),
-        coreSchema,
-        sentenceCount = chunk.size,
-        onComponent = if (provisional != null) {
-          { streamed ->
-            val accepted = provisional.accept(streamed)
-            if (accepted != null) onStreamedComponent!!.accept(streamed.sentenceId, accepted)
-          }
-        } else {
-          null
-        },
-      )
-    } catch (failure: ExtensionFailure) {
-      // 首轮输出连救都救不回来(不是 JSON、或一个完整值都没有)时，别把整块判死:
-      // 当成「这一批全无效」交给修复轮再要一次。网络/鉴权/超时/取消照旧上抛——
-      // 那类失败重发一次也是白发。与 Chrome 侧 analyzeCoreChunk 同一取舍。
-      if (failure.code != ErrorCode.INVALID_MODEL_OUTPUT) throw failure
-      EMPTY_CORE_OUTPUT
-    }
-    val firstPass = validateAndCacheCore(profile, chunk, raw)
+    val firstPass = validateAndCacheCore(profile, chunk, first.raw)
     val valid = firstPass.valid.toMutableList()
     var invalid = firstPass.invalid
-    var invalidRaw = raw
     val keysById = chunk.associate { (sentence, key) -> sentence.sentenceId to key }
     for (repairRound in 1..2) {
       if (invalid.isEmpty()) break
-      val repairRaw = if (first != null) {
-        val groups = boundedGroups(groupRepairErrors(invalid, invalidRaw))
-        val job = repairJob(first.requestId, checkNotNull(previous), buildJsonObject {
-          put("sentences", json.encodeToJsonElement(previousBatch))
-          putJsonArray("groups") {
-            groups.forEach { group -> add(buildJsonObject {
-              put("sentenceId", group.sentenceId); put("kind", group.kind)
-              group.rawOccurrence?.let { put("rawOccurrence", it) }
-              put("errors", group.errors.toJsonElement())
-            }) }
-          }
-        })
-        previousBatch = invalid.map { it.first }
-        previous = try {
-          officialRequest(job, documentId, priority, "$key:repair:$repairRound", invalid.size)
-        } catch (failure: ExtensionFailure) {
-          return ChunkOutcome(valid, invalid, failure)
-        }
-        previous.parsed()
-      } else try {
-        request(
-          profile,
-          documentId,
-          priority,
-          "${chunk.joinToString(":") { it.second }}:repair:$repairRound",
-          listOf(
-            ChatMessage(
-              "user",
-              buildRepairPrompt(
-                invalid.map { it.first },
-                // 按 sentenceId 分组序列化:多句 repair 的错误各自可定位,
-                // 不再全部挤在 sentences[0] 下让模型猜是哪一句。
-                groupRepairErrors(invalid, invalidRawSubset(invalidRaw, invalid.map { it.first.sentenceId }.toSet())),
-                invalidRawSubset(invalidRaw, invalid.map { it.first.sentenceId }.toSet()),
-              ),
-            ),
-          ),
-          coreSchema,
-          sentenceCount = invalid.size,
-          jumpQueue = true,
-        )
+      val repair = request.copy(cacheKey = "$key:repair:$repairRound", sentenceCount = invalid.size, jumpQueue = true)
+      previous = try {
+        tasks.repairCore(profile, repair, first, previous, previousBatch, invalid)
       } catch (failure: ExtensionFailure) {
-        if (failure.code != ErrorCode.INVALID_MODEL_OUTPUT) throw failure
-        EMPTY_CORE_OUTPUT
+        if (!tasks.preserveSiblingsOnRepairFailure) throw failure
+        return ChunkOutcome(valid, invalid, failure)
       }
+      previousBatch = invalid.map { it.first }
       val repaired = validateAndCacheCore(
         profile,
         invalid.map { it.first to (keysById[it.first.sentenceId] ?: error("missing key")) },
-        repairRaw,
+        previous.raw,
       )
       valid += repaired.valid
       invalid = repaired.invalid
-      invalidRaw = repairRaw
     }
     return ChunkOutcome(valid, invalid)
   }
@@ -704,99 +519,9 @@ class AnalysisService(
     }
   }
 
-  /** 与 Chrome 端同款：请求经调度器；流式 sink 存在则走流式路径。 */
-  private fun OfficialResult.parsed() = try { json.parseToJsonElement(text) }
-    catch (_: IllegalArgumentException) { EMPTY_CORE_OUTPUT }
-
-  // Schedule the receipt, not only the parsed tree: coalesced waiters also need the raw bytes and parent ID.
-  private suspend fun officialRequest(
-    job: Job, documentId: String, priority: SchedulerPriority, key: String, count: Int = 1,
-    delta: (String) -> Unit = {},
-  ): OfficialResult {
-    guard()
-    val request = ScheduledRequest(cacheKey = chatCacheKey("${job.task}:$key", job.payload.toString()), documentId = documentId,
-      priority = priority, sentenceCount = count, jumpQueue = job.task == "repair")
-    return scheduler.schedule(request) {
-      guard()
-      checkNotNull(official).execute(job, delta)
-    }.also { guard() }
-  }
-
-  private suspend fun request(
-    profile: ModelProfile,
-    documentId: String,
-    priority: SchedulerPriority,
-    cacheKey: String,
-    messages: List<ChatMessage>,
-    schema: JsonSchemaSpec,
-    sentenceCount: Int = 1,
-    jumpQueue: Boolean = false,
-    onComponent: ((StreamedComponent) -> Unit)? = null,
-    onDetailStreamed: ((kotlinx.serialization.json.JsonObject) -> Unit)? = null,
-  ): JsonElement {
-    return scheduler.schedule(
-      ScheduledRequest(
-        cacheKey = cacheKey,
-        documentId = documentId,
-        priority = priority,
-        sentenceCount = sentenceCount,
-        jumpQueue = jumpQueue,
-      ),
-    ) {
-      guard()
-      check(official == null)
-      when {
-        onComponent != null ->
-          client.completeCoreStreaming(profile, messages, schema) { streamed -> onComponent(streamed) }
-        onDetailStreamed != null ->
-          client.completeDetailStreaming(profile, messages, schema) { structure -> onDetailStreamed(structure) }
-        else -> client.completeJson(profile, messages, schema)
-      }
-    }
-  }
-
-  private fun detailRepairPrompt(
-    sentence: SentenceInput,
-    core: CoreAnalysis,
-    focus: TokenRange,
-    errors: List<ValidationError>,
-    invalidJson: JsonElement,
-  ): String = listOf(
-    "Repair only the structure of the invalid detail-analysis JSON.",
-    "Keep the sentence ID, Tokens, verified core analysis, and focus unchanged. Return JSON only.",
-    // DETAIL_PROMPT_VERSION 7：修复轮带上完整输出模板与中文角色词表——兼容模式下
-    // response_format 缺失，修复请求若不带 shape，模型只能盲猜信封。
-    DETAIL_OUTPUT_SHAPE,
-    "Selected sentence:",
-    serializeSentence(sentence),
-    "Verified core result:",
-    serialize(core.toJsonElement()),
-    "Focus:",
-    serialize(focus.toJsonElement()),
-    "Validation errors:",
-    serialize(errors.toJsonElement()),
-    "Invalid JSON:",
-    serialize(invalidJson),
-  ).joinToString("\n\n")
-
   companion object {
     private val LOGGER = com.intellij.openapi.diagnostic.Logger.getInstance(AnalysisService::class.java)
-    private val promptJson = Json { prettyPrint = false; encodeDefaults = true }
     private const val CACHE_ONLY_PROFILE_ID = "cached"
-
-    /** 首轮完全解析不了时充当「这一批全无效」的替身，让 core 修复循环真的会跑。 */
-    private val EMPTY_CORE_OUTPUT: JsonElement = buildJsonObject { put("sentences", JsonArray(emptyList())) }
-
-    private fun List<ValidationError>.toJsonElement(): JsonElement = buildJsonArray {
-      forEach { error ->
-        add(
-          buildJsonObject {
-            put("path", error.path)
-            put("message", error.message)
-          },
-        )
-      }
-    }
 
     private fun normalize(text: String): String = text.trim().replace(Regex("\\s+"), " ")
 
@@ -818,18 +543,7 @@ class AnalysisService(
     )
 
     /**
-     * 追问对话的按轮 cacheKey：调度器按 `documentId\0cacheKey` 合并在飞请求，
-     * 同一会话两问在飞时共用 key 会直接拿到第一问的答案（串答案）。取问题
-     * SHA-256 的前 16 个十六进制字符，与 Chrome 端 cacheKeyOf 同款。
-     */
-    private fun chatCacheKey(conversationId: String, question: String): String {
-      val digest = MessageDigest.getInstance("SHA-256").digest(question.toByteArray(Charsets.UTF_8))
-      val hex = digest.joinToString(separator = "") { byte -> "%02x".format(byte) }
-      return "$conversationId:${hex.take(16)}"
-    }
-
-    /**
-     * 纠正反馈的调度 cacheKey（[chatCacheKey] 先例）：纠正不写缓存，这个 key 只用于
+     * 纠正反馈的调度 cacheKey：纠正不写缓存，这个 key 只用于
      * 调度器去重——不掺 feedback 文本哈希时，同一句在飞的两个不同纠正会被合并成一个
      * 请求，第二个用户拿到第一个的划分。repair 后缀与 Chrome `${key}:repair` 同款。
      */
@@ -916,21 +630,6 @@ class AnalysisService(
         message,
         false,
       )
-    }
-
-    private fun invalidRawSubset(raw: JsonElement, sentenceIds: Set<String>): JsonElement {
-      val sentences = (raw as? JsonObject)?.get("sentences") as? JsonArray ?: return JsonObject(emptyMap())
-      return buildJsonObject {
-        put(
-          "sentences",
-          buildJsonArray {
-            sentences.forEach { candidate ->
-              val id = (candidate as? JsonObject)?.get("sentenceId")?.jsonPrimitive?.contentOrNull
-              if (id != null && id in sentenceIds) add(candidate)
-            }
-          },
-        )
-      }
     }
 
     /**

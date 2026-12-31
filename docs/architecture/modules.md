@@ -1,18 +1,26 @@
 # 模块地图
 
+`syntax-portal/src/ConfirmDialog.vue` 统一后台主动操作的页内确认（切换模型、保存分配、服务控制、离开和退出等）。普通保存不额外确认；付费和密钥操作用专项页内对话框。只有浏览器自身离开页面的 `beforeunload` 保护可使用系统提示。
+
+`syntax-portal/src/model-prices.ts` 保存离线参考单价和官方出处，按供应商、API 地址和精确型号匹配。`ProfileEditor.vue` 只在新选型号和主动恢复时应用；`provider-presets.test.ts` 核验目录与自定义地址隔离。
+
+`syntax-portal/src/display.ts` 统一后台的人民币精度、功能名称与受控诊断文案，`display.test.ts` 覆盖微元金额及未知文本隔离。仅用于展示，不修改账本或请求参数。
+
 - 多模型后端 `syntax-api`：V14 在 `model_draft` 追加逻辑配置与不可变状态，`model_latest` 按配置取最新。`ai/ManagedProfiles` 负责管理、版本绑定和价格，`ModelDrafts` 保留旧版 AAD，`PublicHttps` 使用 Apache HttpClient 5 锁定公网 DNS 地址并复核 TLS 对端，`CompatibleProvider` 共用 SSE/缓冲解析。保存不写活动指针或验证结果。
 
-W05 `syntax-portal/src/Requests.vue` 展开同页派发详情；`identity/ManagementApi` 复核权限，`LocalManagement.requests` 单次查询请求及尝试。`V13__recent_requests.sql` 添加游标索引与可空试解析校验位，旧记录不推断。`Ledger.summary` 区分个人和站点限制，供概览、账号页及 Chrome 共用。
+V17 `syntax-portal/src/Requests.vue` 提供调用记录表格、组合筛选、分页和详情，`Requests.test.ts` 验证筛选与费用。旧 `LocalConsole.java` 仅保留管理员跳转和诊断映射，不再提供独立模板或写接口；`identity/ManagementApi` 复核权限，`LocalManagement.requests` 单次查询请求及尝试。`V13__recent_requests.sql` 添加游标索引与可空试解析校验位，旧记录不推断。`Ledger.summary` 区分个人和站点限制，供概览、账号页及 Chrome 共用。
 
 W04 `syntax-portal/src/Trial.vue` 展示单次报价和拆解；`src/learning.ts` 与 `worker.mjs` 复用 Chrome 语言模块。`ai/AdminTrial.java` 在服务端构造、结算并验证受限任务；`V12__admin_trial.sql` 区分无设备 ADMIN 和普通请求，持久化全停及成功证据。
 
-W03 `syntax-portal/src/Quota.vue` 管理积分、预算、限流和服务范围；`ManagementApi` 调用 `OfficialService` 原子切换，`Admission` 动态读取策略。`V11__managed_quota.sql` 增加六窗、验证证据、活动模型引用及一次性标记；`V15__model_routes.sql` 增加四项覆盖、供应商授权范围及请求价格快照；`deploy/bootstrap-unused-v15.sql` 只供 `real-local.sh bootstrap-unused` 核验未使用旧卷，网页 `identity/LocalKeyBootstrap` 经 `real-local.sh web-proof` 校验原卷和集群身份，在 JDBC 独立事务中锁表并消耗同一许可；两条路径共用 `local-master.py` 独占发放两把独立密钥。
+`syntax-api` 的 `ai/LearningQueue.java` 负责学习请求的有界等待、用户轮转和优先级；`Gateway.java` 复核路由、额度与准入，`GatewayController.java` 处理等待连接和心跳。管理员试调不进入学习队列。
 
-V15 `syntax-portal/src/Models.vue` 负责列表与安全初始化，`ProfileEditor.vue` 管理只写凭据、参数、探测与版本操作；`Trial.vue` 核对配置及价格版本，`Quota.vue` 合并当前与候选版本、发布任务分配，`Requests.vue` 展示用量快照。复用 App 会话与 api.ts；`syntax-api` 的 `ai/ModelMaster.java` 仅读取外置或本机私有主密钥，`ai/ModelDrafts.java` 管理固定目录、加密、版本冲突和按版本构造受限供应商。`V10__model_drafts.sql` 只追加，独立于派发；`deploy/local-master.py` 由 real-local.sh 在检查本机卷后调用。
+V18 `syntax-portal/src/Dashboard.vue` 展示今日运营数据，`ServiceControls.vue` 管理启停与开放范围；`Models.vue` 管理默认及独立任务分配；`Quota.vue` 管理积分、预算、限流。`Dashboard.test.ts`、`Models.test.ts`、`Trial.test.ts` 覆盖页面职责；`V18__verification_source.sql` 关联原始付费验证证据。`ManagementApi` 调用 `OfficialService` 原子切换，`Admission` 动态读取策略。`V11__managed_quota.sql` 增加六窗、验证证据、活动模型引用及一次性标记；`V15__model_routes.sql` 增加四项覆盖、供应商授权范围及请求价格快照；`deploy/bootstrap-unused-v15.sql` 只供 `real-local.sh bootstrap-unused` 核验未使用旧卷，网页 `identity/LocalKeyBootstrap` 经 `real-local.sh web-proof` 校验原卷和集群身份，在 JDBC 独立事务中锁表并消耗同一许可；两条路径共用 `local-master.py` 独占发放两把独立密钥。
+
+V15 `syntax-portal/src/Models.vue` 负责列表与安全初始化，`ProfileEditor.vue` 管理只写凭据、参数、探测与版本操作；`Trial.vue` 核对配置及价格版本，`Models.vue` 合并当前与候选版本、发布任务分配，`Requests.vue` 展示用量快照。复用 App 会话与 api.ts；`syntax-api` 的 `ai/ModelMaster.java` 仅读取外置或本机私有主密钥，`ai/ModelDrafts.java` 管理固定目录、加密、版本冲突和按版本构造受限供应商。`V10__model_drafts.sql` 只追加，独立于派发；`deploy/local-master.py` 由 real-local.sh 在检查本机卷后调用。
 
 W01 独立工程 `syntax-portal/`：`src/main.ts` 挂载 `App.vue`（会话、授权轮询和失效清屏），`api.ts` 负责同源读写与响应校验，`Dashboard.vue` 与 `style.css` 呈现只读状态、下一步和人民币预算。`App.test.ts` 测状态分支；`browser.mjs` 由 Java 测试夹具 `PortalBrowser.java` 拉起，验证生产构建与真实 Spring 会话。
 
-W01 `syntax-api` 的 `identity/LocalManagement.java` 统一旧 `LocalConsole` 与 `ManagementApi.java` 的信任边界、二次授权及账本快照；`ManagementApi` 只提供本机 JSON、登录跳转和 `PortalFiles.java` 受限读取的独立构建，不打包前端。`LoginController` 在 pending 中区分管理与读者回跳。
+W01 `syntax-api` 的 `identity/LocalManagement.java` 统一旧 `LocalConsole` 与 `ManagementApi.java` 的信任边界、GitHub 白名单登录会话及账本快照；`ManagementApi` 只提供本机 JSON、登录跳转和 `PortalFiles.java` 受限读取的独立构建，不打包前端。`LoginController` 在 pending 中区分管理与读者回跳。
 
 `syntax-api/Dockerfile` 仅打包 Java 21 bootJar。`deploy/compose.yaml` 编排一次性假数据环境；`proxy.conf.example` 是 Nginx 示例而非现网配置；`check.sh` 负责栈生命周期与入口探针，临时编译 `deploy/DispatchDrill.java`（不进 bootJar），在一次性容器内用真实 core HTTP 请求对比缺策略与有预算时回环假上游的收包数（0/1），另验账本结算与预留归零；`restore-check.sh` 复用该生命周期，在离线副本上验证删除重放。
 
@@ -43,8 +51,8 @@ W01 `syntax-api` 的 `identity/LocalManagement.java` 统一旧 `LocalConsole` �
 - `identity/AccountController.java`、`templates/{consent,account}.html`：`/consent` 从授权记录读取账号对应的客户端及权限（learning、quota.read），每次确认；`/account` 显示登录与设备时间，POST `/account/{revoke,logout,delete}` 分别撤本人设备、退出网页、注销并移除身份和撤销全设备。`/api/v1/me` 要求 learning。
 - `identity/LoginController.java`、`templates/login.html`：GET `/login/page`；POST `/login/email/start` 统一跳转，POST `/login/email/verify` 验证。已登录 POST `/login/bind` 开始 5 分钟绑定流程，先重验原身份，再验另一方。开始绑定及每次成功验证均换会话 ID，验证码不能跨步骤复用。`application.properties` 限本站 Secure、HttpOnly、SameSite=Lax、仅 Cookie 跟踪。
 - `identity/GithubLogin.java`：POST `/login/github`，GET `/login/github/callback`，Spring Security 授权码 + PKCE、会话单次 state，无额外 scope；取数字 ID 即丢弃令牌。`login.github.{id,secret,authorize,token,user,callback}` 缺一禁用，地址仅可信配置，HTTP 仅限 127.0.0.1 的本机回调和回环测试。
-- `identity/LocalConsole.java`、`templates/{unlock,console}.html`：单一 local profile 下独立安全链，本机运营者二次验证、预算与暂停、全站用量；`identity/AccountController.java` 同时提供首页与静态试读 `templates/{home,sample}.html`、本人账本状态和当前 GitHub 登录数字 ID，页面共享 `static/site.css`。试读仅引导实际插件操作，不签发设备。`deploy/real-local-test.py` 沙箱回归交互命令。
-- 正式本机登录：`deploy/real-local.sh` + `deploy/real-local.yaml` 隔离持久数据；`application-local.properties` 只在 local profile 指定回环端口、独立非 Secure Cookie、固定 Chrome ID 与 GitHub 端点。登录页按渠道配置显示表单；GitHub 取消、过期、失败保留 403 并提供重试，登录成功优先恢复 `/oauth2/authorize`，否则进入 `/account`。生产默认 Cookie 不变。
+- `identity/LocalConsole.java`：单一 local profile 下复核白名单管理员，旧地址只跳转后台；`identity/AccountController.java` 同时提供首页与静态试读 `templates/{home,sample}.html`、本人账本状态和当前 GitHub 登录数字 ID，页面共享 `static/site.css`。试读仅引导实际插件操作，不签发设备。`deploy/real-local-test.py` 沙箱回归交互命令。
+- 正式本机登录：`deploy/real-local.sh` + `deploy/real-local.yaml` 隔离持久数据；`application-local.properties` 只在 local profile 指定回环端口、独立非 Secure Cookie、固定 Chrome ID 与 GitHub 端点。登录页按渠道配置显示表单；GitHub 取消、过期、失败保留 403 并提供重试，管理登录成功回 `/manage`，读者登录优先恢复 `/oauth2/authorize`，否则进入 `/account`。生产默认 Cookie 不变。
 - 仅本机联调：`syntax-api/src/test/java/local/Demo.java` 启动真实 Server、进程内邮件收件箱和本地预算；`DemoModel.java` 实现 Provider；`syntax-api/src/test/resources/local/demo.properties` 仅由测试入口显式载入。`deploy/local.sh` 管理 `local.yaml` 的独立栈，`local.conf` 按端口隔离应用与收件箱，`local-test.mjs` 验证双客户端 HTTP 链路。
 - `identity/IdentityService.java`：按已验证的供应方和 subject 解析内部账号 UUID，不按 GitHub 邮箱合并，绑定冲突拒绝。
 - `identity/MailSender.java`：仅配置 Spring Mail 通道、`login.from`、`login.key`（至少 32 字符随机秘密）、正数 `login.budget`（每日封数）才发；SMTP 要求 STARTTLS。
@@ -163,6 +171,7 @@ W01 `syntax-api` 的 `identity/LocalManagement.java` 统一旧 `LocalConsole` �
 | `cache/CacheKeys.kt`                                  | 跨端一致的缓存键(SHA-256,共享向量钉住)                                                                                                                                                                                           |
 | `cache/AnalysisCache.kt`                              | SQLite 缓存:跨 store LRU、单调时间戳、导入合并                                                                                                                                                                                   |
 | `cache/CacheTransfer.kt`                              | 与 Chrome 扩展互通的导出/导入(格式头/schema 校验)                                                                                                                                                                                |
+| `analysis/AnalysisTasks.kt` | 模型任务适配：自配提示词与平台受控请求、流式回调、修复回执；对应 Chrome `analysis-service.ts` 内的 `ModelTasks`。 |
 | `analysis/AnalysisService.kt`                         | 编排:查缓存→分块→调度→校验→core 至多两轮修复(每轮仅剩余失败句)→写缓存;译文质量门(含 Han、拒回显)与 Chrome 端同款;`chat` 为骨架外旁路(无缓存无修复,`${documentId}:chat` 命名空间 + 按轮 cacheKey);`analyzeWithFeedback` 为纠正旁路(无缓存、至多一轮修复、`USER_RETRY` 档、cacheKey 掺 feedback 哈希);AnalysisServicePort 供测试替换                                    |
 | `bridge/BridgeProtocol.kt`                            | JCEF 桥协议:键白名单严格校验,apiKey/headers/baseUrl 一律拒绝;`CHAT_ASK` 防伪造门(形状 + history/question 上限 + JS 空白类 trim)、`FEEDBACK_REQUEST` 防伪造门(同款 trim,feedback 1..2000)与 `CHAT_*`/`FEEDBACK_ERROR` host 守卫                                                                          |
 | `bridge/HotkeyDescriptor.kt`                          | 兼底 keydown 的键位判据:IDEA keymap 的 KeyStroke → 浏览器 event.code + 四个修饰键;没有可下发的绑定(未绑定 / 只有两段式 chord / 非字母数字键)时返回 null,页面兼底监听整条关掉,不回退 Alt+T 幻影键位                               |

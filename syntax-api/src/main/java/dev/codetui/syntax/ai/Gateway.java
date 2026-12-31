@@ -1,5 +1,6 @@
 package dev.codetui.syntax.ai;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import dev.codetui.syntax.quota.*;
 import dev.codetui.syntax.quota.Settlement.*;
 import dev.codetui.syntax.security.DeviceSessionService.Principal;
@@ -15,7 +16,14 @@ import static org.springframework.http.HttpStatus.*;
 public final class Gateway {
     public record Event(UUID requestId,int seq,String type,Object data) {}
     record Delta(String content) {}
-    record Failure(String code,Instant retryAt,boolean dispatched) {}
+    record Failure(String code,Instant retryAt,boolean dispatched,
+                   @JsonInclude(JsonInclude.Include.NON_NULL) UUID requestId,
+                   @JsonInclude(JsonInclude.Include.NON_NULL) String billing) {
+        Failure(String code,Instant retryAt,boolean dispatched) { this(code,retryAt,dispatched,null,null); }
+    }
+    private Failure dispatchedFailure(UUID id,String code) {
+        return provider.released(id) ? new Failure(code,null,true,id,"RELEASED") : new Failure(code,null,true);
+    }
     interface Connection extends Consumer<Event> {
         void heartbeat();
         void reject(int status,Event error);
@@ -35,12 +43,83 @@ public final class Gateway {
         this.provider = provider;
     }
 
+    private final LearningQueue queue=new LearningQueue(128,16,java.time.Duration.ofSeconds(75));
+
+    public int waitingCount() { return queue.waitingCount(); }
+
+    private static boolean interactive(Job job) {
+        return switch(job.task()) {
+            case DETAIL,CHAT,CORRECTION -> true;
+            case REPAIR -> job.payload() instanceof Job.CorrectionRepair;
+            default -> false;
+        };
+    }
+
     public void execute(Principal actor,UUID key,Job job,Consumer<Event> sink) {
-        try(var upstream = provider.upstream(job); var lease = admission.checkProfile(actor,job,upstream.profile())) {
-            var plan = upstream.provider().prepare(job.task(),catalog.render(job));
+        var waiting=start(actor,key,job,sink);
+        if(waiting!=null) waiting.run();
+    }
+
+    Runnable start(Principal actor,UUID key,Job job,Consumer<Event> sink) {
+        var wait=tryOnce(actor,key,job,sink,null,0L);
+        if(wait==null) return null;
+        // Capture no upstream credentials; reopen and repeat preflight on each turn.
+        return ()->{
+            try(var ticket=queue.join(actor.accountId(),interactive(job),wait.model())) {
+                if(wait.deferred()) ticket.defer();
+                do { ticket.await(()->probe(sink)); }
+                while(tryOnce(actor,key,job,sink,ticket,wait.startedNanos())!=null);
+            }
+        };
+    }
+
+    private static void probe(Consumer<Event> sink) {
+        if(sink instanceof Connection c) c.heartbeat();
+    }
+
+    private record Wait(int model,boolean deferred,long startedNanos) {
+        Wait(int model,boolean deferred) { this(model,deferred,System.nanoTime()); }
+    }
+
+    private Wait tryOnce(Principal actor,UUID key,Job job,Consumer<Event> sink,LearningQueue.Ticket ticket,long startedNanos) {
+        ledger.checkSubmission(actor,key,job);
+        try(var upstream=provider.upstream(job)) {
+            var prompt=catalog.render(job);
+            var plan=upstream.provider().prepare(job.task(),prompt);
             if(plan==null || plan.bounds()==null || plan.attempt()==null)
                 throw new ResponseStatusException(SERVICE_UNAVAILABLE,"AI_PAUSED");
-            UUID id = ledger.reserve(actor,key,job,plan.bounds(),r->chain.reserve(actor,job,r));
+            ledger.preflight(actor,job,plan.bounds(),prompt);
+            var acquire=admission.prepareCheck(actor,job,upstream.profile());
+            int model=upstream.profile()==null?0:upstream.profile().id();
+            if(ticket==null) {
+                if(queue.hasWaiters()) return new Wait(model,false);
+            } else {
+                probe(sink);
+                if(!ticket.tryProbe()) return new Wait(model,false);
+            }
+            Admission.Lease lease;
+            try { lease=acquire.get(); }
+            catch(ResponseStatusException denied) {
+                if(denied.getStatusCode().value()!=429 || !"RATE_LIMITED".equals(denied.getReason())) throw denied;
+                if(ticket!=null) ticket.retry();
+                return new Wait(model,true);
+            }
+            try(lease) {
+                long queueMs=0L;
+                if(ticket!=null) {
+                    queueMs=TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-startedNanos);
+                    ticket.granted();
+                    probe(sink);
+                    ticket.check();
+                }
+                dispatch(actor,key,job,sink,lease,plan,queueMs);
+                return null;
+            } finally { queue.released(); }
+        }
+    }
+
+    private void dispatch(Principal actor,UUID key,Job job,Consumer<Event> sink,Admission.Lease lease,Provider.Plan plan,long queueMs) {
+            UUID id = ledger.reserve(actor,key,job,plan.bounds(),queueMs,r->chain.reserve(actor,job,r));
             var call = new Call(id,sink);
             UUID attempt = ledger.claim(id);
             boolean success = false;
@@ -68,13 +147,12 @@ public final class Gateway {
             if(!call.disconnected) {
                 if(refusal!=null) {
                     // The first attempt was dispatched, even though the second was refused.
-                    var error = new Event(id,call.seq,"error",new Failure(refusal.getReason(),null,true));
+                    var error = new Event(id,call.seq,"error",dispatchedFailure(id,refusal.getReason()));
                     if(sink instanceof Connection c) c.reject(refusal.getStatusCode().value(),error);
                     else sink.accept(error);
                 } else if(success) call.send("done",Map.of());
-                else call.send("error",new Failure("UPSTREAM_ERROR",null,true));
+                else call.send("error",dispatchedFailure(id,"UPSTREAM_ERROR"));
             }
-        }
     }
 
     // Keep servlet writes and settlement on the request thread. Only the isolated transport

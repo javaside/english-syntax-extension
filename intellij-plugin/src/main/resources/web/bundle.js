@@ -697,24 +697,25 @@ var EnglishSyntaxPreview = (function(exports) {
 		return normalize(translation) === normalize(english);
 	}
 	const ERROR_TEXT = {
-		AUTH_FAILED: "模型配置鉴权失败，请检查 API Key 或账户状态",
-		MODEL_NOT_FOUND: "找不到配置的模型，请检查模型名/服务地址",
-		RATE_LIMITED: "模型服务限流，请稍后重试",
-		NETWORK_ERROR: "模型请求失败，请检查网络或模型地址",
-		REQUEST_TIMEOUT: "模型请求超时",
-		INVALID_MODEL_OUTPUT: "模型返回结果无法解析",
+		AUTH_FAILED: "无法验证学习服务，请检查账号或自配模型设置",
+		MODEL_NOT_FOUND: "找不到配置的模型，请检查模型名和服务地址",
+		RATE_LIMITED: "学习服务繁忙，请稍后重试",
+		NETWORK_ERROR: "无法连接学习服务，请检查网络后重试",
+		REQUEST_TIMEOUT: "等待时间过长，请稍后重试",
+		INVALID_MODEL_OUTPUT: "暂时无法解析这句话，请重试",
 		SENTENCE_TOO_LONG: "句子过长，超出单次解析长度上限",
 		REQUEST_CANCELLED: "请求已取消",
-		CONFIG_MISSING: "尚未配置可用的模型",
+		CONFIG_MISSING: "学习服务尚未就绪，请打开设置确认当前服务",
 		DETAIL_FAILED: "详解解析失败"
 	};
 	const OFFICIAL_ERRORS = /* @__PURE__ */ new Set([
 		"官方服务未开通或已暂停，请在学习服务设置中查看状态",
 		"官方服务尚未开通",
 		"官方服务已暂停",
-		"今日额度不足",
+		"今日积分不足，请在账号与用量中查看重置时间",
 		"官方服务连接失败，请检查网络和学习服务设置",
 		"官方请求中断，可能已扣费，请确认余额后手动重试",
+		"请前往官网账号页确认数据处理",
 		"请重新登录官方账号",
 		"官方额度不足或请求受限，请查看剩余积分及重置时间",
 		"请升级插件后重试",
@@ -2732,6 +2733,18 @@ var EnglishSyntaxPreview = (function(exports) {
 	w.__englishSyntaxMessage = handleHostMessage;
 	w.__englishSyntaxSetTheme = setDarkMode;
 	w.__englishSyntaxParseHoveredBlock = parseHoveredBlock;
+	const hoverTargets = /* @__PURE__ */ new Map();
+	w.__englishSyntaxCaptureHover = (id, target = deepestHovered(document)) => {
+		if (hoverTargets.size >= 16) hoverTargets.delete(hoverTargets.keys().next().value);
+		hoverTargets.set(id, target === null ? null : new WeakRef(target));
+	};
+	w.__englishSyntaxConsumeHover = (id) => {
+		const ref = hoverTargets.get(id);
+		hoverTargets.delete(id);
+		const element = ref?.deref();
+		if (ref === null) parseHoveredBlock(null);
+		else if (element?.isConnected && element.ownerDocument === document) parseHoveredBlock(element);
+	};
 	w.__englishSyntaxSetHotkey = setHotkey;
 	//#endregion
 	exports.installChatPanel = installChatPanel;

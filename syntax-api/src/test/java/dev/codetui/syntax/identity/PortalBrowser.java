@@ -9,13 +9,17 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 public final class PortalBrowser {
     public static void main(String[] args) throws Exception {
         var stack = new LocalLoginTest();
-        LocalLoginTest.privateDir = Files.createDirectory(Path.of("console"));
+        var first=args.length==2 && args[1].equals("first-save") ?
+                new FirstSaveFixture(stack,Files.createTempDirectory(Path.of(""),"first-save-").toRealPath()) : null;
+        if(first==null) LocalLoginTest.privateDir = Files.createDirectory(Path.of("console"));
         try(var upstream=new dev.codetui.syntax.ai.TrialFixture();var second=new dev.codetui.syntax.ai.TrialFixture()) {
             stack.transport=upstream.network(second);
             stack.browserCallback=true;
             stack.startDependencies();
             stack.subject = 43;
-            stack.app = stack.boot(true,"42",0,null,Map.of("official.enabled","false",
+            boolean restarted=false;
+            if(first!=null) { stack.subject=42; first.boot(0); }
+            else stack.app = stack.boot(true,"42",0,null,Map.of("official.enabled","false",
                     "models.master-key","ac".repeat(32),"official.api-key","","quota.limits",""));
             var child = new ProcessBuilder("node",args[0],stack.base.toString()).redirectError(ProcessBuilder.Redirect.INHERIT).start();
             try {
@@ -24,6 +28,18 @@ public final class PortalBrowser {
                     switch (line) {
                         case "bound" -> assertEquals(true,stack.base.getPort()>0 && stack.base.getPort()!=18765);
                         case "admin" -> stack.subject=42;
+                        case "restart" -> {
+                            if(first==null || restarted) throw new AssertionError();
+                            var sql=stack.app.getBean(org.springframework.jdbc.core.JdbcTemplate.class);
+                            assertEquals(1,sql.queryForObject("select count(*) from local_key_bootstrap",Integer.class));
+                            assertEquals(1,sql.queryForObject("select count(*) from model_draft",Integer.class));
+                            assertEquals(0,sql.queryForObject("select count(*) from quota_attempt",Integer.class));
+                            assertEquals(0,upstream.calls()+second.calls());
+                            int port=stack.base.getPort();
+                            stack.app.close();
+                            first.boot(port);
+                            restarted=true;
+                        }
                         case "chrome" -> {
                             upstream.omitUsage();
                             var body="""
@@ -40,16 +56,22 @@ public final class PortalBrowser {
                                 assertEquals(true,reply.body().contains("UPSTREAM_ERROR"));
                             }
                         }
-                        case "issue" -> stack.issue("0123456789abcdef01234567");
-                        case "expire" -> stack.now=stack.now.plusSeconds(300);
+                        case "edit" -> stack.now=stack.now.plusSeconds(301);
+                        case "idle" -> stack.now=stack.now.plusSeconds(1500);
+                        case "expire" -> stack.now=stack.now.plusSeconds(1800);
                         default -> throw new AssertionError("Unexpected browser command");
                     }
                     child.getOutputStream().write(10);
                     child.getOutputStream().flush();
                 }
                 assertEquals(0,child.waitFor());
-                assertEquals(true,upstream.browserPassed());
-                assertEquals(true,second.secondPassed());
+                if(first!=null) {
+                    assertEquals(true,restarted && upstream.firstPassed());
+                    assertEquals(0,second.calls());
+                } else {
+                    assertEquals(true,upstream.browserPassed());
+                    assertEquals(true,second.secondPassed());
+                }
             } finally { child.destroyForcibly(); }
         } finally { stack.stop(); }
     }

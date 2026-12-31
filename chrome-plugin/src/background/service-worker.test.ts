@@ -15,6 +15,7 @@ import { MAX_CHAT_SURROUNDING_BEFORE_CHARS } from "../shared/protocol";
 import type { ModelProfile } from "./config-repository";
 import type { AnalysisModelWork, AnalysisService } from "./analysis-service";
 import { ModelRequestError } from "./openai-compatible-adapter";
+import { officialProfile } from "./official-client";
 import {
   createModelRequestScheduler,
   createProfileCapabilityWriters,
@@ -303,6 +304,163 @@ describe("service worker orchestration", () => {
       7,
       expect.objectContaining({ type: "START_SESSION", tabId: 7 }),
     );
+  });
+
+  const accountRequest = {
+    type: "OFFICIAL_ACCOUNT",
+    version: 1,
+    requestId: "account",
+    action: "status",
+  };
+  function bootWorker(deps: ServiceWorkerDependencies, data: Record<string, unknown> = {}) {
+    const subject = chromeMock(data);
+    registerServiceWorker(deps, subject.api);
+    const send = subject.events.runtime.onMessage.listeners[0]!;
+    const account = (action = "status", generation?: string) =>
+      dispatch(
+        send,
+        { ...accountRequest, action, ...(generation ? { generation } : {}) },
+        settingsSender,
+      );
+    const epoch = async () => {
+      const result = await account();
+      if (result.type !== "OFFICIAL_STATUS") throw Error("missing status");
+      return result.status.generation!;
+    };
+    return { subject, send, account, epoch };
+  }
+  const customAuth = {
+    mode: () => Promise.resolve("custom"),
+    status: () => Promise.resolve({ mode: "custom", state: "signedOut" }),
+    select: async () => {},
+  };
+  it("keeps only a completed generation across worker sleep", async () => {
+    const deps = dependencies(),
+      data = {};
+    deps.officialAuth = customAuth as unknown as ServiceWorkerDependencies["officialAuth"];
+    const old = await bootWorker(deps, data).epoch();
+    const restarted = bootWorker(deps, data);
+    expect(await restarted.account("custom", old)).toMatchObject({ type: "OFFICIAL_STATUS" });
+    const current = await restarted.epoch();
+    expect(current).not.toBe(old);
+    expect(await bootWorker(deps, data).account("custom", old)).toMatchObject({ type: "ERROR" });
+    expect(await bootWorker(deps, { ...data, learningReady: old }).epoch()).not.toBe(current);
+  });
+  it.each([false, true])(
+    "keeps custom analysis alive until login commit (success=%s)",
+    async (success) => {
+      const deps = dependencies();
+      const cancel = vi.spyOn(deps.scheduler, "cancelDocument");
+      let finish!: () => void;
+      const wait = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      const login = vi.fn(async (beforeCommit: () => Promise<void>) => {
+        await wait;
+        if (!success) throw Error("cancelled");
+        await beforeCommit();
+        expect(cancel).toHaveBeenCalledWith("document-1");
+      });
+      deps.officialAuth = {
+        ...customAuth,
+        login,
+      } as unknown as ServiceWorkerDependencies["officialAuth"];
+      const { subject, send, account, epoch } = bootWorker(deps);
+      const generation = await epoch();
+      await dispatch(send, { ...pageRequest({ type: "START_SESSION" }), generation }, popupSender);
+      const pending = account("login", generation);
+      await vi.waitFor(() => expect(login).toHaveBeenCalledOnce());
+      const analyze = () =>
+        dispatch(send, pageRequest({ type: "ANALYZE_CORE", sentences: [sentence] }));
+      const during = await analyze();
+      const competing = await account("custom", generation);
+      finish();
+      const result = await pending;
+      expect(during.type).toBe("CORE_RESULT");
+      expect(competing.type).toBe("ERROR");
+      expect(result.type).toBe(success ? "OFFICIAL_STATUS" : "ERROR");
+      expect((await epoch()) !== generation).toBe(success);
+      expect(subject.events.tabs.sendMessage).toHaveBeenCalledTimes(success ? 2 : 1);
+      expect((await analyze()).type).toBe(success ? "ERROR" : "CORE_RESULT");
+    },
+  );
+  it("does not restore a stale custom document when profile selection finishes during a switch", async () => {
+    const deps = dependencies();
+    deps.officialAuth = customAuth as unknown as ServiceWorkerDependencies["officialAuth"];
+    const { send, account, epoch } = bootWorker(deps);
+    const generation = await epoch();
+    let finish!: () => void;
+    const save = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    deps.configRepository.setActiveProfile = save;
+    const pending = dispatch(
+      send,
+      pageRequest({ type: "SWITCH_PROFILE", profileId: "profile-b" }),
+      popupSender,
+    );
+    await vi.waitFor(() => expect(save).toHaveBeenCalled());
+    await account("custom", generation);
+    finish();
+    await pending;
+    expect(
+      await dispatch(send, pageRequest({ type: "GET_SESSION_STATUS" }), popupSender),
+    ).not.toHaveProperty("status.profileId", "profile-b");
+  });
+  it("keeps independent TTS for custom cache browsing only", async () => {
+    const deps = dependencies({}, []);
+    deps.officialAuth = customAuth as unknown as ServiceWorkerDependencies["officialAuth"];
+    deps.configRepository.loadTtsSource = () =>
+      Promise.resolve({
+        enabled: true,
+        baseUrl: "https://fake.invalid",
+        apiKey: "fake",
+        model: "voice",
+        voice: "test",
+      });
+    const { subject, send, epoch } = bootWorker(deps);
+    await dispatch(
+      send,
+      { ...pageRequest({ type: "START_SESSION" }), generation: await epoch(), cacheOnly: true },
+      popupSender,
+    );
+    expect(subject.events.tabs.sendMessage).toHaveBeenCalledWith(
+      7,
+      expect.objectContaining({ tts: true, documentId: "document-1" }),
+    );
+    const platform = dependencies({}, []);
+    platform.configRepository.serviceMode = () => Promise.resolve("official");
+    platform.officialAuth = {
+      status: () => Promise.resolve({ mode: "official", state: "offline" }),
+      accountId: () => Promise.resolve("A"),
+    } as unknown as ServiceWorkerDependencies["officialAuth"];
+    platform.scope = () => Promise.resolve(platform);
+    const load = vi.fn(() => deps.configRepository.loadTtsSource());
+    platform.configRepository.loadTtsSource = load;
+    const worker = bootWorker(platform);
+    await dispatch(
+      worker.send,
+      {
+        ...pageRequest({ type: "START_SESSION" }),
+        generation: await worker.epoch(),
+        cacheOnly: true,
+      },
+      popupSender,
+    );
+    const command = worker.subject.events.tabs.sendMessage.mock.calls[0]![1] as {
+      documentId: string;
+    };
+    expect(command).not.toHaveProperty("tts");
+    expect(
+      await dispatch(
+        worker.send,
+        pageRequest({ type: "TTS_SYNTHESIZE", text: "hello" }, command.documentId),
+      ),
+    ).toMatchObject({ type: "ERROR", error: { code: "CONFIG_MISSING" } });
+    expect(load).not.toHaveBeenCalled();
   });
 
   it("pins an explicit official cache read across restart and rejects stale starts", async () => {
@@ -1773,6 +1931,27 @@ describe("model request scheduler wiring", () => {
       run: () => Promise.resolve({}),
     };
   }
+
+  it("runs four platform requests and admits the fifth when one finishes", async () => {
+    const releases: Array<() => void> = [];
+    const run = vi.fn(() => new Promise<void>((resolve) => releases.push(resolve)));
+    const scheduler = createModelRequestScheduler(run);
+    const jobs = [1, 2, 3, 4, 5].map((n) =>
+      scheduler.schedule({
+        cacheKey: String(n),
+        documentId: "doc",
+        priority: "visible-core",
+        sentenceCount: 1,
+        input: { ...modelWork(), profile: officialProfile },
+      }),
+    );
+    await vi.waitFor(() => expect(run.mock.calls.length).toBeGreaterThan(0));
+    expect(run).toHaveBeenCalledTimes(4);
+    releases.shift()!();
+    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(5));
+    releases.forEach((finish) => finish());
+    await Promise.all(jobs);
+  });
 
   it("keeps four model requests in flight instead of the scheduler default of two", async () => {
     const releases: Array<() => void> = [];

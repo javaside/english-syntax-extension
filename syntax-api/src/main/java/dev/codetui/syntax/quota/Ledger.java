@@ -20,6 +20,7 @@ import java.sql.Timestamp;
 import java.time.*;
 import java.util.*;
 
+import static dev.codetui.syntax.security.DeviceSessionService.CONSENT_SQL;
 import static org.springframework.http.HttpStatus.*;
 import static org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW;
 
@@ -27,7 +28,7 @@ import static org.springframework.transaction.TransactionDefinition.PROPAGATION_
 public final class Ledger {
     public enum ServiceStatus { AVAILABLE, NOT_CONFIGURED, PAUSED, EXHAUSTED }
     public record Quota(long remaining, long reserved, Instant resetAt, long policyVersion, ServiceStatus serviceStatus,String limitReason) {}
-    public boolean digestReady() { return secret.length>=32; }
+    public boolean digestReady() { return keys.digestReady(); }
     public static final class AlreadySubmitted extends RuntimeException {
         private final UUID requestId;
         private final String status;
@@ -46,14 +47,14 @@ public final class Ledger {
     private final JdbcTemplate db;
     private final TransactionTemplate tx;
     private final Clock clock;
-    private final byte[] secret;
+    private final dev.codetui.syntax.ai.ModelMaster keys;
     private final String allowed;
     private final dev.codetui.syntax.ai.ManagedProfiles profiles;
     private final TemplateCatalog catalog = new TemplateCatalog();
     private final JsonMapper json = JsonMapper.builder().build();
 
     Ledger(JdbcTemplate db, PlatformTransactionManager manager, Optional<Clock> clock,
-           @Value("${quota.digest-key:}") String key, org.springframework.core.env.Environment env,
+           dev.codetui.syntax.ai.ModelMaster keys, org.springframework.core.env.Environment env,
            dev.codetui.syntax.ai.ManagedProfiles profiles) {
         this.profiles=profiles;
         this.allowed=IdentityService.localGithub(env);
@@ -61,7 +62,7 @@ public final class Ledger {
         this.tx = new TransactionTemplate(manager);
         tx.setPropagationBehavior(PROPAGATION_REQUIRES_NEW);
         this.clock = clock.orElseGet(Clock::systemUTC);
-        this.secret=decodeDigestKey(key,env);
+        this.keys=keys;
     }
 
     public static byte[] decodeDigestKey(String key,org.springframework.core.env.Environment env) {
@@ -96,13 +97,13 @@ public final class Ledger {
 
     private LocalDate today() { return LocalDate.ofInstant(clock.instant(), ZoneOffset.UTC); }
 
-    private record Active(PricePolicy price,long epoch,UUID account,String github) {}
+    private record Active(PricePolicy price,long epoch,UUID account,String github,boolean paused) {}
     private Active policy() {
         return db.query("""
-                select p.*,a.scope_epoch,a.trial_account,a.trial_github
+                select p.*,a.scope_epoch,a.trial_account,a.trial_github,a.paused
                 from quota_active a join quota_policy p using(version) for share of a
                 """, (r,i)->new Active(price(r,i),r.getLong("scope_epoch"),r.getObject("trial_account",UUID.class),
-                r.getString("trial_github"))).stream().findFirst().orElse(null);
+                r.getString("trial_github"),r.getBoolean("paused"))).stream().findFirst().orElse(null);
     }
 
     // Keep both locks through commit. A new owner of the same subject does not inherit the trial.
@@ -120,8 +121,8 @@ public final class Ledger {
 
     private ResponseStatusException gate(UUID account, String task, LocalDate day,boolean trial,long ownHold) {
         String pressure=db.query("""
-                select budget_level(used::numeric+reserved-?,site_limit) from quota_active join quota_policy using(version)
-                join quota_bucket on day=? and kind='SITE' and owner=?
+                select budget_level(coalesce(used::numeric+reserved,0)-?,site_limit) from quota_active join quota_policy using(version)
+                left join quota_bucket on day=? and kind='SITE' and owner=?
                 where not emergency and paused=? and (? not in ('DETAIL','SENTENCE_DETAILS') or not preload_paused)
                 """,rs->rs.next()?rs.getString(1):null,ownHold,day,SITE,trial,task);
         if(pressure==null) return paused();
@@ -149,18 +150,17 @@ public final class Ledger {
             var p=active==null ? null : active.price;
             var day=today();
             var reset=day.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant();
-            if(p==null) return new Summary(new Quota(0,0,reset,0,ServiceStatus.NOT_CONFIGURED,null),0,0);
+            Boolean consent=device==null ? Boolean.TRUE : consent(accountId,device);
+            if(p==null) return new Summary(Boolean.FALSE.equals(consent)
+                    ? new Quota(0,0,reset,0,ServiceStatus.PAUSED,"CONSENT_REQUIRED")
+                    : new Quota(0,0,reset,0,ServiceStatus.NOT_CONFIGURED,null),0,0);
             var account=balance(day,"ACCOUNT",accountId);
-            long remaining=account.remaining(p.accountLimit());
+            long remaining=p.accountLimit()-account.used;
             ServiceStatus status;
             String reason=null;
-            Boolean consent=device==null ? Boolean.TRUE : db.queryForObject("""
-                    select (select supplier_scope=(select value from supplier_scope)
-                            from devices where id=? and account_id=? and not revoked)
-                    """,Boolean.class,device,accountId);
-            if(!permits(active,accountId)) { status=ServiceStatus.PAUSED; reason="SCOPE"; }
-            else if(consent==null) status=ServiceStatus.PAUSED;
-            else if(!consent) { status=ServiceStatus.PAUSED; reason="SUPPLIER_CHANGED"; }
+            if(consent==null) status=ServiceStatus.PAUSED;
+            else if(!consent) { status=ServiceStatus.PAUSED; reason="CONSENT_REQUIRED"; }
+            else if(!permits(active,accountId)) { status=ServiceStatus.PAUSED; reason="SCOPE"; }
             else if(!configured || expectedVersion!=0 && (expectedVersion!=p.version() || epoch!=active.epoch)) status=ServiceStatus.NOT_CONFIGURED;
             else if(!reachable || db.queryForObject("select paused from quota_active",Boolean.class)) status=ServiceStatus.PAUSED;
             else if(db.queryForObject("select exists(select from quota_pause where account_id=? and until_at>?)",
@@ -169,14 +169,23 @@ public final class Ledger {
                 reason="COOLDOWN";
             } else {
                 // Exact input is checked at reserve time.
-                var floor=minimumMicros==0?p.price(0,p.outputMax(),p.hiddenMax()):
-                        new PricePolicy.Cost(minimumMicros,Math.ceilDiv(minimumMicros,p.microsPerPoint()));
-                if(remaining<floor.points()) reason="PERSONAL";
-                else if(balance(day,"SITE",SITE).remaining(p.siteLimit())<floor.micros()) reason="SITE";
+                long siteFloor=minimumMicros==0?p.price(0,p.outputMax(),p.hiddenMax()).micros():minimumMicros;
+                if(remaining<=0) reason="PERSONAL";
+                else if(balance(day,"SITE",SITE).remaining(p.siteLimit())<siteFloor) reason="SITE";
                 status=reason==null?ServiceStatus.AVAILABLE:ServiceStatus.EXHAUSTED;
             }
             return new Summary(new Quota(remaining,account.reserved,reset,p.version(),status,reason),account.used,p.accountLimit());
         });
+    }
+
+    private Boolean consent(UUID account,UUID device) {
+        return db.queryForObject("""
+                select (select %s from devices d where id=? and account_id=? and not revoked)
+                """.formatted(CONSENT_SQL),Boolean.class,device,account);
+    }
+
+    private ResponseStatusException deniedDevice(Boolean consent) {
+        return new ResponseStatusException(FORBIDDEN,consent==null ? "ACCESS_REVOKED" : "CONSENT_REQUIRED");
     }
 
     private Balance balance(LocalDate day,String kind,UUID owner) {
@@ -186,15 +195,14 @@ public final class Ledger {
     }
 
     private byte[] digest(Job job) {
-        if (secret.length < 32) throw paused();
+        if (!digestReady()) throw paused();
         try {
-            var mac = Mac.getInstance("HmacSHA256");
-            mac.init(new SecretKeySpec(secret, "HmacSHA256"));
+            var mac=keys.mac();
             return mac.doFinal(json.writeValueAsBytes(List.of(job.client(), job.task(), job.templateVersion(), job.payload())));
         } catch (GeneralSecurityException e) { throw new IllegalStateException(e); }
     }
 
-    private record Owner(UUID accountId,UUID deviceId,Integer model) {}
+    private record Owner(UUID accountId,UUID deviceId,Integer model,boolean liveTrial) {}
     private void checkDuplicate(Owner actor, UUID key, Job job, byte[] digest) {
         db.query("select * from quota_request where account_id=? and idem_key=?", (r,i) -> {
             if (actor.model!=null || !actor.deviceId().equals(r.getObject("device_id")) || !job.task().name().equals(r.getString("task"))
@@ -229,12 +237,18 @@ public final class Ledger {
 
     /** A repair must consume its parent in the same commit as the new reservation. */
     public UUID reserve(Principal actor, UUID key, Job job, Bounds bounds, java.util.function.Consumer<UUID> onReserved) {
+        return reserve(actor,key,job,bounds,null,onReserved);
+    }
+    public UUID reserve(Principal actor, UUID key, Job job, Bounds bounds, Long queueMs, java.util.function.Consumer<UUID> onReserved) {
         if(job.client()==Job.Client.ADMIN) throw paused();
-        return reserve(new Owner(actor.accountId(),actor.deviceId(),null),key,job,bounds,onReserved);
+        return reserve(new Owner(actor.accountId(),actor.deviceId(),null,false),key,job,bounds,queueMs,onReserved);
     }
     public UUID trial(UUID account,int model,UUID key,Job job,Bounds bounds) {
+        return trial(account,model,key,job,bounds,false);
+    }
+    public UUID trial(UUID account,int model,UUID key,Job job,Bounds bounds,boolean liveTrial) {
         if(job.client()!=Job.Client.ADMIN || job.task()!=Job.Task.CORE || bounds.epoch==null) throw paused();
-        return reserve(new Owner(account,null,model),key,job,bounds,id->{});
+        return reserve(new Owner(account,null,model,liveTrial),key,job,bounds,null,id->{});
     }
     private boolean administrator(UUID account,int model) {
         if(allowed.isEmpty() || !IdentityService.lockGithub(db,account,allowed)) return false;
@@ -248,53 +262,96 @@ public final class Ledger {
         long micros=price.micros(in,Math.addExact(out,hidden),cached);
         return new PricePolicy.Cost(micros,Math.ceilDiv(micros,p.microsPerPoint()));
     }
-    private UUID reserve(Owner actor,UUID key,Job job,Bounds bounds,java.util.function.Consumer<UUID> onReserved) {
+    private PricePolicy.Cost estimate(Active active,Integer trial,Bounds bounds,String prompt) {
+        var p=active.price;
+        if(bounds==null) return p.maximum(prompt);
+        if(bounds.epoch!=null && bounds.epoch!=active.epoch || bounds.version!=p.version() || bounds.output>p.outputMax() || bounds.hidden>p.hiddenMax()) throw paused();
+        long input=prompt.getBytes(java.nio.charset.StandardCharsets.UTF_8).length+(long)bounds.envelopeBytes;
+        if(trial!=null && !trial.equals(bounds.model)) throw paused();
+        var cost=bounds.model==null ? p.price(input,p.outputMax(),p.hiddenMax()) :
+                cost(p,bounds.model,bounds.tariff,input,bounds.output,bounds.hidden,0);
+        if(cost.micros()>bounds.maxMicros) throw new ResponseStatusException(CONTENT_TOO_LARGE,"INPUT_TOO_LARGE");
+        return cost;
+    }
+
+    public void checkSubmission(Principal actor,UUID key,Job job) {
+        if(job.client()==Job.Client.ADMIN) throw paused();
+        checkDuplicate(new Owner(actor.accountId(),actor.deviceId(),null,false),key,job,digest(job));
+    }
+
+    /** Advisory only. No bucket creation, repair consumption or holds across queue waits. */
+    public void preflight(Principal actor,Job job,Bounds bounds,String prompt) {
+        tx.executeWithoutResult(s->{
+            var active=policy();
+            var owner=actor.accountId();
+            Boolean consent=db.queryForObject("""
+                    select (select %s from devices d join accounts a on a.public_id=d.account_id
+                    where d.id=? and d.account_id=? and d.client_id=? and not d.revoked and not a.disabled
+                    and a.deleted_at is null and 'learning'=any(string_to_array(d.scopes,' '))
+                    and least(d.access_end,d.expires_at)>?)
+                    """.formatted(CONSENT_SQL),Boolean.class,actor.deviceId(),owner,
+                    job.client().name().toLowerCase(Locale.ROOT),Timestamp.from(clock.instant()));
+            if(!Boolean.TRUE.equals(consent)) throw deniedDevice(consent);
+            if(active==null || !permits(active,owner)) throw paused();
+            var day=today();
+            var failure=gate(owner,job.task().name(),day,false,0);
+            if(failure!=null) throw failure;
+            var p=active.price;
+            if(balance(day,"SITE",SITE).remaining(p.siteLimit())<estimate(active,null,bounds,prompt).micros())
+                throw new ResponseStatusException(SERVICE_UNAVAILABLE,"SITE_BUDGET");
+            var personal=personalLimit(balance(day,"ACCOUNT",owner),job.task()==Job.Task.CHAT?balance(day,"CHAT",owner):null,p);
+            if(personal!=null) throw personal;
+        });
+    }
+
+    private UUID reserve(Owner actor,UUID key,Job job,Bounds bounds,Long queueMs,java.util.function.Consumer<UUID> onReserved) {
         var hash = digest(job);
         var prompt = catalog.render(job);
         return tx.execute(s -> {
             var active = policy();
             checkDuplicate(actor,key,job,hash);
+            if(actor.model==null) {
+                Boolean consent=consent(actor.accountId,actor.deviceId);
+                if(!Boolean.TRUE.equals(consent)) throw deniedDevice(consent);
+            }
             if(active==null || (actor.model==null ? !permits(active,actor.accountId()) : !administrator(actor.accountId(),actor.model))) throw paused();
             var p = active.price;
-            PricePolicy.Cost cost;
-            if(bounds==null) cost=p.maximum(prompt);
-            else {
-                if(bounds.epoch!=null && bounds.epoch!=active.epoch || bounds.version!=p.version() || bounds.output>p.outputMax() || bounds.hidden>p.hiddenMax()) throw paused();
-                long input = prompt.getBytes(java.nio.charset.StandardCharsets.UTF_8).length + (long)bounds.envelopeBytes;
-                if(actor.model!=null && !actor.model.equals(bounds.model)) throw paused();
-                cost = bounds.model==null ? p.price(input,p.outputMax(),p.hiddenMax()) :
-                        cost(p,bounds.model,bounds.tariff,input,bounds.output,bounds.hidden,0);
-                if(cost.micros()>bounds.maxMicros) throw new ResponseStatusException(CONTENT_TOO_LARGE,"INPUT_TOO_LARGE");
-            }
+            var cost=estimate(active,actor.model,bounds,prompt);
             var day = today();
             var site = lock(day,"SITE",SITE);
-            var account = lock(day,"ACCOUNT",actor.accountId());
-            boolean chat = job.task() == Job.Task.CHAT;
-            var sub = chat ? lock(day,"CHAT",actor.accountId()) : null;
+            var personal = personalGate(day,actor.accountId(),job.task().name(),p);
             UUID id = UUID.randomUUID();
             // Unique insert arbitrates even across different UTC bucket locks. Check before limits.
             if (db.update("""
                     insert into quota_request(id,account_id,device_id,idem_key,task,template_version,digest,
-                        policy_version,reserved_day,created_at,micros,points,client,scope_epoch,trial_model,model_version,price_version)
-                        values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                        policy_version,reserved_day,created_at,micros,points,client,scope_epoch,trial_model,model_version,price_version,queue_ms)
+                        values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                     on conflict(account_id,idem_key) do nothing
                     """, id,actor.accountId(),actor.deviceId(),key,job.task().name(),job.templateVersion(),hash,
-                    p.version(),day,Timestamp.from(clock.instant()),cost.micros(),cost.points(),job.client().name(),active.epoch,actor.model,
-                    bounds==null?null:bounds.model,bounds==null?null:bounds.tariff) == 0) {
+                    p.version(),day,Timestamp.from(clock.instant()),cost.micros(),0L,job.client().name(),active.epoch,actor.model,
+                    bounds==null?null:bounds.model,bounds==null?null:bounds.tariff,queueMs) == 0) {
                 checkDuplicate(actor,key,job,hash);
                 throw paused();
             }
-            var failure = gate(actor.accountId(),job.task().name(),day,actor.model!=null,0);
+            var failure = gate(actor.accountId(),job.task().name(),day,actor.model!=null && !actor.liveTrial,0);
             if (failure != null) throw failure;
             if (site.remaining(p.siteLimit()) < cost.micros()) throw new ResponseStatusException(SERVICE_UNAVAILABLE,"SITE_BUDGET");
-            if (account.remaining(p.accountLimit()) < cost.points() || chat && sub.remaining(p.chatLimit()) < cost.points())
-                throw new ResponseStatusException(TOO_MANY_REQUESTS,"QUOTA_EXHAUSTED");
+            if (personal != null) throw personal;
             onReserved.accept(id);
             adjust(id,day,"SITE",SITE,cost.micros());
-            adjust(id,day,"ACCOUNT",actor.accountId(),cost.points());
-            if (chat) adjust(id,day,"CHAT",actor.accountId(),cost.points());
             return id;
         });
+    }
+
+    private ResponseStatusException personalGate(LocalDate day, UUID owner, String task, PricePolicy p) {
+        var account = lock(day,"ACCOUNT",owner);
+        var chat = task.equals("CHAT") ? lock(day,"CHAT",owner) : null;
+        return personalLimit(account,chat,p);
+    }
+    private ResponseStatusException personalLimit(Balance account,Balance chat,PricePolicy p) {
+        if (account.used >= p.accountLimit() || chat != null && chat.used >= p.chatLimit())
+            return new ResponseStatusException(TOO_MANY_REQUESTS,"QUOTA_EXHAUSTED");
+        return null;
     }
 
     private record Balance(long used, long reserved) {
@@ -325,9 +382,21 @@ public final class Ledger {
                         r.getObject("model_version",Integer.class),r.getObject("price_version",Long.class)),id)
                 .stream().findFirst().orElseThrow(Ledger::claimed);
     }
-    void complete(Hold h, UUID attempt, String status, long points) {
-        post(h.id,attempt,h.day,"ACCOUNT",h.account,-h.points,points);
-        if (h.task.equals("CHAT")) post(h.id,attempt,h.day,"CHAT",h.account,-h.points,points);
+    void complete(Hold h, UUID attempt, LocalDate day, String status, long points) {
+        // Only pre-upgrade requests have a personal hold. Release it on its original day.
+        if (h.points > 0) {
+            post(h.id,attempt,h.day,"ACCOUNT",h.account,-h.points,0);
+            if (h.task.equals("CHAT")) post(h.id,attempt,h.day,"CHAT",h.account,-h.points,0);
+        }
+        if (points > 0) {
+            // Older dispatchers only created personal buckets for reserved_day.
+            if (h.points > 0 && !h.day.equals(day)) {
+                lock(day,"ACCOUNT",h.account);
+                if (h.task.equals("CHAT")) lock(day,"CHAT",h.account);
+            }
+            post(h.id,attempt,day,"ACCOUNT",h.account,0,points);
+            if (h.task.equals("CHAT")) post(h.id,attempt,day,"CHAT",h.account,0,points);
+        }
         db.update("update quota_request set status=?,usage=?,settled_at=? where id=?",status,points,Timestamp.from(clock.instant()),h.id);
     }
     private record Decision(UUID attempt, ResponseStatusException failure) {}
@@ -364,28 +433,32 @@ public final class Ledger {
         if (!fallback && h.day.isBefore(day)) lock(h.day,"SITE",SITE);
         var target = lock(day,"SITE",SITE);
         if (!fallback && h.day.isAfter(day)) lock(h.day,"SITE",SITE);
-        lock(h.day,"ACCOUNT",h.account);
-        if (h.task.equals("CHAT")) lock(h.day,"CHAT",h.account);
+        var personal = authorized ? personalGate(day,h.account,h.task,active.price) : null;
         // Only same-day first dispatch already holds this amount. Check the full bucket below.
-        var failure = gate(h.account,h.task,day,model!=null,fresh ? 0 : h.micros);
-        if (secret.length < 32 || !authorized || active.price.version()!=h.version ||
+        // V15 advances scope_epoch on every pause/resume. Only a trial reserved live
+        // can still match a live generation; regular device dispatch always requires live.
+        boolean pausedTrial=model!=null && active!=null && active.paused;
+        var failure = gate(h.account,h.task,day,pausedTrial,fresh ? 0 : h.micros);
+        if (!digestReady() || !authorized || active.price.version()!=h.version ||
                 (fresh ? target.remaining(active.price.siteLimit()) < h.micros : target.used > active.price.siteLimit()-target.reserved))
             failure = paused();
-        if (failure == null && model==null && db.queryForList("""
-                select d.id from quota_request r join accounts a on a.public_id=r.account_id
-                join devices d on d.id=r.device_id and d.account_id=a.public_id
-                where r.id=? and lower(r.client)=d.client_id and not d.revoked and not a.disabled
-                and a.deleted_at is null and 'learning'=any(string_to_array(d.scopes,' '))
-                and d.supplier_scope=(select value from supplier_scope)
-                and least(d.access_end,d.expires_at)>? for share of a,d
-                """,UUID.class,id,Timestamp.from(clock.instant())).isEmpty())
-            failure = new ResponseStatusException(FORBIDDEN,"ACCESS_REVOKED");
+        if (model==null) {
+            Boolean consent=db.queryForList("""
+                    select %s from quota_request r join accounts a on a.public_id=r.account_id
+                    join devices d on d.id=r.device_id and d.account_id=a.public_id
+                    where r.id=? and lower(r.client)=d.client_id and not d.revoked and not a.disabled
+                    and a.deleted_at is null and 'learning'=any(string_to_array(d.scopes,' '))
+                    and least(d.access_end,d.expires_at)>? for share of a,d
+                    """.formatted(CONSENT_SQL),Boolean.class,id,Timestamp.from(clock.instant())).stream().findFirst().orElse(null);
+            if(Boolean.FALSE.equals(consent) || failure==null && consent==null) failure=deniedDevice(consent);
+        }
         if (!clock.instant().isBefore(h.deadline)) failure = paused();
+        if (failure == null) failure = personal;
         if (!fallback && (fresh || failure != null)) adjust(id,h.day,"SITE",SITE,-h.micros);
         if (failure != null) {
             if (fallback) db.update("update quota_attempt set fallback_denied=? where request_id=? and ordinal=1",
                     "ACCESS_REVOKED".equals(failure.getReason()) ? "ACCESS" : "POLICY",id);
-            complete(h,null,"RELEASED",0);
+            complete(h,null,h.day,"RELEASED",0);
             return new Decision(null,failure);
         }
         UUID attempt = UUID.randomUUID();

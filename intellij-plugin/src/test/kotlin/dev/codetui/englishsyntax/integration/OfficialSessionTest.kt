@@ -46,7 +46,7 @@ class OfficialSessionTest {
       keys.add(UUID.fromString(e.requestHeaders.getFirst("Idempotency-Key")).toString())
       calls.add(e.requestURI.path.substringAfterLast('/') to Json.parseToJsonElement(e.requestBody.reader().readText()).jsonObject)
       val (status, body) = replies.poll() ?: (503 to "{}")
-      e.responseHeaders.add("Content-Type", if (body.startsWith("data:")) "text/event-stream;charset=UTF-8" else "application/json")
+      e.responseHeaders.add("Content-Type", if (body.startsWith("data:") || body.startsWith(':')) "text/event-stream;charset=UTF-8" else "application/json")
       e.sendResponseHeaders(status, 0)
       e.responseBody.write(body.toByteArray()); e.responseBody.flush()
       if (body == events(0)) {
@@ -58,6 +58,49 @@ class OfficialSessionTest {
   }
   @AfterTest fun close() {
     release.countDown(); server.stop(0); partitions.close(); dir.toFile().deleteRecursively()
+  }
+
+  private val heartbeat = ": waiting\r\n\r\n: ping\n\n"
+  private fun queuedError(data: String) = heartbeat +
+    """data: {"requestId":"$id","seq":0,"type":"error","data":$data}""" + "\n\n"
+
+  @Test fun queuedRefusalsAreTerminal() = runBlocking {
+    val cases = mapOf(
+      "QUEUE_BUSY" to ErrorCode.RATE_LIMITED, "RATE_LIMITED" to ErrorCode.RATE_LIMITED,
+      "QUOTA_EXHAUSTED" to ErrorCode.RATE_LIMITED, "QUOTA_PAUSED" to ErrorCode.CONFIG_MISSING,
+      "CONSENT_REQUIRED" to ErrorCode.CONFIG_MISSING, "SUPPLIER_CHANGED" to ErrorCode.CONFIG_MISSING,
+      "ACCESS_REVOKED" to ErrorCode.AUTH_FAILED, "AI_PAUSED" to ErrorCode.CONFIG_MISSING,
+      "UNAUTHORIZED" to ErrorCode.AUTH_FAILED, "INPUT_TOO_LARGE" to ErrorCode.SENTENCE_TOO_LONG,
+      "ACCOUNT_PAUSED" to ErrorCode.CONFIG_MISSING, "NEW_REFUSAL" to ErrorCode.NETWORK_ERROR,
+    )
+    for ((code, expected) in cases) {
+      val data = """{"code":"$code","message":"access0","dispatched":false}"""
+      for (stream in listOf(true, false)) {
+        replies.add(200 to if (stream) queuedError(data) else "   $data")
+        val error = assertFailsWith<ExtensionFailure> {
+          client.execute(Job("core", buildJsonObject {}, stream)) { fail("unexpected delta") }
+        }
+        assertEquals(expected, error.code, code)
+        assertFalse(error.retryable)
+        assertFalse("扣费" in error.message || "access0" in error.message)
+        if (requiresConsent(code)) assertEquals(CONSENT_HINT, error.message)
+      }
+    }
+    assertEquals(cases.size * 2, calls.size)
+    assertEquals(0, rotations)
+  }
+
+  @Test fun heartbeatsDoNotImplyRefusalOrDispatch() = runBlocking {
+    val job = Job("core", buildJsonObject {})
+    replies.add(200 to heartbeat + events(0,1))
+    assertEquals("文本", client.execute(job) {}.text)
+    replies.add(200 to """    {"requestId":"$id","text":"ok"}""")
+    assertEquals("ok", client.execute(Job("repair", buildJsonObject {}, false)) {}.text)
+    for (body in listOf(heartbeat, "   ", queuedError("""{"code":"QUEUE_BUSY","dispatched":true}"""),
+      queuedError("""{"code":"QUEUE_BUSY","dispatched":false}""").replace(id, "invalid"))) {
+      replies.add(200 to body)
+      assertContains(assertFailsWith<ExtensionFailure> { client.execute(job) {} }.message, "可能已扣费")
+    }
   }
 
   @Test fun replayAndRetry() = runBlocking {
@@ -101,6 +144,21 @@ class OfficialSessionTest {
     assertEquals("安全actionac", seen.joinToString(""))
   }
 
+  @Test fun consentIsNotAnAuthFailureAndNeverRotates() = runBlocking {
+    for (code in listOf("CONSENT_REQUIRED", "SUPPLIER_CHANGED", "REVOKED")) {
+      replies.add(403 to """{"code":"$code","message":"access0","dispatched":false}""")
+      val error = assertFailsWith<ExtensionFailure> { client.execute(Job("core", buildJsonObject {})) {} }
+      if (code == "REVOKED") assertEquals(ErrorCode.AUTH_FAILED, error.code)
+      else {
+        assertEquals(ErrorCode.CONFIG_MISSING, error.code)
+        assertEquals("请前往官网账号页确认数据处理", error.message)
+      }
+      assertFalse(error.retryable)
+    }
+    assertEquals(3, calls.size)
+    assertEquals(0, rotations)
+  }
+
   @Test fun pausedGatewayIsNotALostPaidStream() = runBlocking {
     replies.add(503 to """{"code":"AI_PAUSED","dispatched":false}""")
     val failure = assertFailsWith<ExtensionFailure> { client.execute(Job("core", buildJsonObject {})) {} }
@@ -139,6 +197,55 @@ class OfficialSessionTest {
       withTimeout(3000) { checked.await() }
       javax.swing.SwingUtilities.invokeAndWait { assertFalse(panel.autoScan) }
       assertNull(manager.session(panel.previewId))
+    } finally { scope.cancel() }
+  }
+
+  @Test fun stopFencesOnlyPendingBindingsForThatPreview() = runBlocking {
+    val parent = SupervisorJob()
+    val scope = CoroutineScope(parent + Dispatchers.Default)
+    val gate = CompletableDeferred<Unit>()
+    val service = AnalysisService(OpenAiCompatibleClient(), partitions.open(id), scheduler, official = client)
+    val manager = PreviewSessionManager(scope, null, { null }, binding = {
+      gate.await()
+      PreviewSessionManager.Binding(service, true) { true }
+    })
+    fun panel() = dev.codetui.englishsyntax.markdown.EnglishSyntaxPreviewPanel(
+      transportOverride = dev.codetui.englishsyntax.markdown.HostMessageTransport {})
+    val stopped = panel()
+    val other = panel()
+    try {
+      PreviewSessionConnector.start(stopped, manager)
+      PreviewSessionConnector.parseHovered(stopped, manager)
+      PreviewSessionConnector.start(other, manager)
+      val pending = parent.children.toList()
+      manager.stop(stopped.previewId)
+      gate.complete(Unit)
+      withTimeout(3000) { pending.joinAll() }
+      javax.swing.SwingUtilities.invokeAndWait {}
+      assertTrue(other.autoScan)
+      assertFalse(stopped.autoScan)
+      assertNull(manager.session(stopped.previewId))
+      val restarted = CompletableDeferred<Unit>()
+      PreviewSessionConnector.start(stopped, manager) { restarted.complete(Unit) }
+      withTimeout(3000) { restarted.await() }
+      assertTrue(stopped.autoScan)
+    } finally { scope.cancel() }
+  }
+
+  @Test fun stopAlsoDropsHoverAwaitingBundleInjection() = runBlocking {
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val service = AnalysisService(OpenAiCompatibleClient(), partitions.open(id), scheduler, official = client)
+    val manager = PreviewSessionManager(scope, service, { null })
+    val scripts = CopyOnWriteArrayList<String>()
+    val panel = dev.codetui.englishsyntax.markdown.EnglishSyntaxPreviewPanel(
+      transportOverride = dev.codetui.englishsyntax.markdown.HostMessageTransport { scripts.add(it) })
+    try {
+      PreviewSessionConnector.parseHovered(panel, manager)
+      manager.stop(panel.previewId)
+      panel.injectForTest()
+      assertFalse(scripts.any { it.startsWith("window.__englishSyntaxParseHoveredBlock&&") })
+      PreviewSessionConnector.parseHovered(panel, manager)
+      assertTrue(scripts.last().startsWith("window.__englishSyntaxConsumeHover"))
     } finally { scope.cancel() }
   }
 

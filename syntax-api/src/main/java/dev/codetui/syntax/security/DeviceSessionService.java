@@ -16,15 +16,16 @@ import org.springframework.web.server.ResponseStatusException;
 @Service
 public class DeviceSessionService {
     public record Principal(UUID accountId, UUID deviceId) {}
-    public record Device(UUID id, String client, Instant created) {}
+    public record Device(UUID id, String client, Instant created, boolean consentRequired) {}
+    // Legacy scopes are JSON arrays. Only explicit platform consent bypasses exact comparison.
+    public static final String PLATFORM = "PLATFORM_V1";
+    public static final String CONSENT_SQL = "(d.supplier_scope='" + PLATFORM + "' or d.supplier_scope=(select value from supplier_scope))";
     record Rotation(Set<String> scopes, Instant end) {}
     private final JdbcTemplate db;
     private final Clock clock;
     Clock clock() { return clock; }
 
-    private final dev.codetui.syntax.ai.ManagedProfiles profiles;
-    DeviceSessionService(JdbcTemplate db, Optional<Clock> clock,dev.codetui.syntax.ai.ManagedProfiles profiles) {
-        this.profiles=profiles;
+    DeviceSessionService(JdbcTemplate db, Optional<Clock> clock) {
         this.db = db;
         this.clock = clock.orElseGet(Clock::systemUTC);
     }
@@ -39,7 +40,7 @@ public class DeviceSessionService {
         if (token == null) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
         return db.query("""
                 select account_id,d.id from devices d join accounts a on a.public_id=d.account_id
-                where access_hash=? and ?=any(string_to_array(scopes,' ')) and access_end>?
+                where access_hash=? and ?=any(string_to_array(scopes,' ')) and least(access_end,expires_at)>?
                 and not revoked and not disabled and deleted_at is null
                 """, (rs, i) -> new Principal(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class)),
                 digest(token), scope, Timestamp.from(clock.instant())).stream().findFirst()
@@ -52,14 +53,15 @@ public class DeviceSessionService {
     public LearningDevice requireLearningDevice(String token) {
         if (token == null) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
         return db.query("""
-                select account_id,d.id,client_id,access_end,
-                       revoked or disabled or deleted_at is not null or supplier_scope<>(select value from supplier_scope)
+                select account_id,d.id,client_id,least(access_end,expires_at) access_end,%s consent,
+                       revoked or disabled or deleted_at is not null
                        or not ('learning'=any(string_to_array(scopes,' '))) denied
                 from devices d join accounts a on a.public_id=d.account_id where access_hash=?
-                """, (r,i) -> {
+                """.formatted(CONSENT_SQL), (r,i) -> {
             if (r.getBoolean("denied")) throw new ResponseStatusException(HttpStatus.FORBIDDEN,"ACCESS_REVOKED");
             if (!clock.instant().isBefore(r.getTimestamp("access_end").toInstant()))
                 throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+            if (!r.getBoolean("consent")) throw new ResponseStatusException(HttpStatus.FORBIDDEN,"CONSENT_REQUIRED");
             return new LearningDevice(new Principal(r.getObject(1,UUID.class),r.getObject(2,UUID.class)),r.getString(3));
         },digest(token)).stream().findFirst().orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED));
     }
@@ -72,10 +74,8 @@ public class DeviceSessionService {
 
     @Transactional
     public void issue(UUID account, String client, OAuth2AccessToken access, OAuth2RefreshToken refresh) {
-        issue(account,client,access,refresh,supplierScope());
+        issue(account,client,access,refresh,PLATFORM);
     }
-
-    String supplierScope() { return profiles.consentScope(); }
 
     @Transactional
     public void issue(UUID account,String client,OAuth2AccessToken access,OAuth2RefreshToken refresh,String scope) {
@@ -136,9 +136,20 @@ public class DeviceSessionService {
     }
 
     public List<Device> devices(UUID account) {
-        return db.query("select id,client_id,created_at from devices where account_id=? and not revoked and expires_at>?",
-                (rs, i) -> new Device(rs.getObject(1, UUID.class), rs.getString(2), rs.getTimestamp(3).toInstant()),
+        return db.query("""
+                select id,client_id,created_at,not %s and 'learning'=any(string_to_array(scopes,' '))
+                from devices d where account_id=? and not revoked and expires_at>?
+                """.formatted(CONSENT_SQL),
+                (rs, i) -> new Device(rs.getObject(1, UUID.class), rs.getString(2), rs.getTimestamp(3).toInstant(),rs.getBoolean(4)),
                 account, Timestamp.from(clock.instant()));
+    }
+
+    public boolean consent(UUID account,UUID device) {
+        return db.update("""
+                update devices d set supplier_scope=? where account_id=? and id=? and not revoked
+                and expires_at>? and 'learning'=any(string_to_array(scopes,' ')) and not %s
+                and exists(select from accounts where public_id=d.account_id and not disabled and deleted_at is null)
+                """.formatted(CONSENT_SQL),PLATFORM,account,device,Timestamp.from(clock.instant()))==1;
     }
 
     public void revoke(UUID account, UUID device) {

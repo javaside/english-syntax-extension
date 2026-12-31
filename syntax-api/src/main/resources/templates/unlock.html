@@ -1,7 +1,0 @@
-<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="referrer" content="same-origin"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/site.css">
-<title>本机验证</title><a href="/account">返回账号</a><h1>本机控制台</h1>
-<div th:if="${problem != null}"><p role="alert" th:text="${problem}"></p><a href="/console">返回控制台</a></div>
-<main th:unless="${problem != null}"><p>在本机另开终端，进入仓库根目录，运行：</p><code>bash deploy/real-local.sh code</code>
-<p>仅输入终端生成的一次性口令，不要输入供应商凭据。两分钟有效，输错须重新生成。验证后五分钟自动锁定。</p>
-<form method="post" th:action="@{/console}" autocomplete="off"><input type="hidden" name="action" value="verify">
-<label>终端口令<input name="code" type="password" autocomplete="one-time-code" required maxlength="24" minlength="24" spellcheck="false"></label><button>验证并进入</button></form></main></html>

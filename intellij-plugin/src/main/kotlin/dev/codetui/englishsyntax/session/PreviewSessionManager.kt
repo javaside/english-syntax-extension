@@ -31,6 +31,7 @@ class PreviewSessionManager(
 
   @Synchronized internal fun invalidateSessions() {
     epoch++
+    pending.clear()
     sessions.keys.toList().forEach { id ->
       val port = ports.getValue(id)
       val document = sessions.getValue(id).documentId
@@ -53,21 +54,34 @@ class PreviewSessionManager(
   @Volatile
   var activePreviewId: String? = null
 
-  /** Capture epoch before dispatch: a pending gesture must never start under another account. */
-  internal fun withBinding(ready: (Binding?) -> Unit, failed: () -> Unit) {
+  // Each gesture gets a ticket; stopping a preview drops all its tickets, even before first wire.
+  private val pending = mutableMapOf<String, MutableSet<Any>>()
+
+  @Synchronized internal fun hasPendingBinding(previewId: String) = previewId in pending
+
+  @Synchronized private fun consume(previewId: String, ticket: Any): Boolean {
+    val tickets = pending[previewId] ?: return false
+    val accepted = tickets.remove(ticket)
+    if (tickets.isEmpty()) pending.remove(previewId)
+    return accepted
+  }
+
+  @Synchronized internal fun withBinding(previewId: String, ready: (Binding?) -> Unit, failed: () -> Unit) {
     val resolve = binding ?: return ready(null)
     val captured = epoch
+    val ticket = Any()
+    pending.getOrPut(previewId) { mutableSetOf() }.add(ticket)
     scope.launch(kotlinx.coroutines.Dispatchers.IO) {
       val route = try { resolve() } catch (e: kotlinx.coroutines.CancellationException) {
         throw e
       } catch (_: Exception) { null }
       javax.swing.SwingUtilities.invokeLater {
         synchronized(this@PreviewSessionManager) {
-          if (scope.coroutineContext[Job]?.isActive == false || epoch != captured) return@invokeLater
+          if (!consume(previewId, ticket) || scope.coroutineContext[Job]?.isActive == false || epoch != captured) return@invokeLater
           if (route == null) failed() else if (route.current()) ready(route)
         }
       }
-    }
+    }.invokeOnCompletion { cause -> if (cause != null) consume(previewId, ticket) }
   }
 
   fun obtain(previewId: String, sender: HostSender, blockRequester: BlockRequester): PreviewSession =
@@ -126,7 +140,8 @@ class PreviewSessionManager(
     sessions[previewId]?.resume()
   }
 
-  fun stop(previewId: String) {
+  @Synchronized fun stop(previewId: String) {
+    pending.remove(previewId)
     sessions[previewId]?.stop()
   }
 
@@ -140,6 +155,7 @@ class PreviewSessionManager(
   }
 
   @Synchronized fun disposePreview(previewId: String) {
+    pending.remove(previewId)
     resets.remove(previewId)
     val port = ports.remove(previewId) ?: analysis ?: return
     val document = sessions[previewId]?.documentId ?: "$previewId-doc"
@@ -153,7 +169,8 @@ class PreviewSessionManager(
   /** 测试可见：preview 会话的 Job（钉住 disposePreview「先取消 chat 命名空间、后取消 job」的顺序）。 */
   internal fun sessionJobForTest(previewId: String): Job? = sessionJobs[previewId]
 
-  fun disposeAll() {
+  @Synchronized fun disposeAll() {
+    pending.clear()
     sessions.keys.toList().forEach { disposePreview(it) }
   }
 

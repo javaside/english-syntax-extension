@@ -7,7 +7,8 @@ import { CORE_SCHEMA_VERSION } from "../shared/versions";
 import type { CoreAnalysis, TokenRange } from "../shared/grammar";
 import { MAX_SENTENCES_PER_REQUEST } from "../shared/protocol";
 import type { BlockDiagnosis, ChatContext, SentenceInput } from "../shared/protocol";
-import { ModelRequestError } from "./openai-compatible-adapter";
+import { ModelRequestError, OpenAiCompatibleAdapter } from "./openai-compatible-adapter";
+import { OfficialClient, officialProfile } from "./official-client";
 import { buildCorePrompt } from "./prompts";
 import type { ModelProfile } from "./config-repository";
 import {
@@ -164,6 +165,108 @@ function coreInput(sentences: SentenceInput[] = [sentenceOne], selectedProfile =
     priority: "visible-core" as const,
   };
 }
+
+describe("official core repair", () => {
+  function setup(error: ModelRequestError) {
+    const { cache, adapter, scheduler } = harness([]);
+    const text = JSON.stringify({ sentences: [rawCore(sentenceOne)] });
+    const execute = vi
+      .fn()
+      .mockResolvedValueOnce({ requestId: "root", text })
+      .mockRejectedValue(error);
+    const service = new CachedAnalysisService({ cache, adapter, scheduler, official: { execute } });
+    return { service, execute, adapter, text };
+  }
+
+  it("keeps verified siblings and reports the actual repair network failure without another request", async () => {
+    const error = new ModelRequestError("NETWORK_ERROR", "repair disconnected", false);
+    const { service, execute, adapter, text } = setup(error);
+    const sentences = [sentenceTwo, sentenceOne];
+    const outcome = await service.analyzeCore(coreInput(sentences), new AbortController().signal);
+    expect(outcome.result).toEqual([coreAnalysis(sentenceOne)]);
+    expect(outcome.failures).toEqual([{ sentenceId: sentenceTwo.sentenceId, error }]);
+    expect(outcome.failures[0]?.error).toBe(error);
+    expect((await service.lookupCore(sentences)).map((s) => s.sentenceId)).toEqual([
+      sentenceOne.sentenceId,
+    ]);
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(execute.mock.calls[1]?.[0]).toMatchObject({
+      task: "repair",
+      payload: {
+        originalRequestId: "root",
+        previousRequestId: "root",
+        raw: text,
+        sentences,
+        groups: [{ sentenceId: sentenceTwo.sentenceId }],
+      },
+    });
+    expect(adapter.completeJson).not.toHaveBeenCalled();
+  });
+
+  it("keeps the first repair success when the second repair loses its connection", async () => {
+    const error = new ModelRequestError("NETWORK_ERROR", "disconnected", false);
+    const { service, execute } = setup(error);
+    const third = {
+      sentenceId: "third",
+      text: "Students listen.",
+      tokens: tokenize("Students listen."),
+    };
+    const text = JSON.stringify({ sentences: [rawCore(sentenceTwo)] });
+    execute.mockResolvedValueOnce({ requestId: "child", text });
+    const outcome = await service.analyzeCore(
+      coreInput([sentenceTwo, third, sentenceOne]),
+      new AbortController().signal,
+    );
+    expect(outcome.result).toEqual([coreAnalysis(sentenceTwo), coreAnalysis(sentenceOne)]);
+    expect(outcome.failures).toEqual([{ sentenceId: third.sentenceId, error }]);
+    expect(execute.mock.calls[2]?.[0]).toMatchObject({
+      task: "repair",
+      payload: {
+        originalRequestId: "root",
+        previousRequestId: "child",
+        raw: text,
+        sentences: [sentenceTwo, third],
+        groups: [{ sentenceId: third.sentenceId }],
+      },
+    });
+  });
+
+  it("does not buy another official job or fall back to direct access for invalid details", async () => {
+    const { service, execute, adapter } = setup(
+      new ModelRequestError("NETWORK_ERROR", "unexpected", false),
+    );
+    const input = {
+      profile,
+      documentId: "doc",
+      sentence: sentenceOne,
+      core: coreAnalysis(sentenceOne),
+    };
+    const signal = new AbortController().signal;
+    await expect(
+      service.analyzeDetail({ ...input, focus: { startToken: 0, endToken: 0 } }, signal),
+    ).rejects.toMatchObject({ code: "INVALID_MODEL_OUTPUT" });
+    expect(execute).toHaveBeenCalledTimes(1);
+    execute.mockResolvedValueOnce({ requestId: "details", text: "{}" });
+    expect(await service.analyzeSentenceDetails(input, signal)).toEqual({
+      succeeded: 0,
+      failed: 2,
+    });
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(adapter.completeJson).not.toHaveBeenCalled();
+  });
+
+  it("propagates repair cancellation even with a cache hit", async () => {
+    const error = new ModelRequestError("REQUEST_CANCELLED", "cancelled", false);
+    const { service, execute } = setup(error);
+    const signal = new AbortController().signal;
+    await service.analyzeCore(coreInput(), signal);
+    execute.mockResolvedValueOnce({ requestId: "next", text: "{}" });
+    await expect(service.analyzeCore(coreInput([sentenceOne, sentenceTwo]), signal)).rejects.toBe(
+      error,
+    );
+    expect(execute.mock.calls[2]?.[0]).toMatchObject({ task: "repair" });
+  });
+});
 
 describe("CachedAnalysisService core orchestration", () => {
   it("bypassCache skips reads but overwrites the cache with the fresh result", async () => {
@@ -1747,6 +1850,63 @@ describe("详解流式:边生成边上报结构", () => {
 
   const focus = { startToken: 1, endToken: 2 };
   const good = { startToken: 1, endToken: 2, role: "谓语", explanation: "承担谓语" };
+
+  it.each(["valid", "invalid", "cancel"])("官方详解预览异常不能取代最终结果: %s", async (mode) => {
+    const controller = new AbortController();
+    const cache = new MemoryCache();
+    const requestId = crypto.randomUUID();
+    const raw = rawDetail(focus);
+    const text = JSON.stringify(raw);
+    const split = text.indexOf('"grammarPoints"');
+    const frame = (seq: number, type: string, data: object) =>
+      `data: ${JSON.stringify({ requestId, seq, type, data })}\n\n`;
+    const http = vi.fn(() =>
+      Promise.resolve(
+        new Response(
+          frame(0, "delta", { content: text.slice(0, split) }) +
+            frame(1, "delta", { content: mode === "invalid" ? "!" : text.slice(split) }) +
+            frame(2, "done", {}),
+          { headers: { "Content-Type": "text/event-stream" } },
+        ),
+      ),
+    );
+    const service = new CachedAnalysisService({
+      cache,
+      adapter: new OpenAiCompatibleAdapter(),
+      scheduler: new DedupeScheduler(),
+      official: new OfficialClient(
+        "https://example.invalid",
+        { access: () => Promise.resolve("test") },
+        http,
+      ),
+    });
+    const onStreamedStructure = vi.fn(() => {
+      if (mode === "cancel") controller.abort();
+      throw new Error("preview failed");
+    });
+    const result = service.analyzeDetail(
+      {
+        profile: officialProfile,
+        documentId: "d",
+        sentence: sentenceOne,
+        core: coreAnalysis(sentenceOne, officialProfile.id),
+        focus,
+        onStreamedStructure,
+      },
+      controller.signal,
+    );
+    if (mode === "valid") {
+      await expect(result).resolves.toMatchObject({ result: raw });
+      expect(cache.detail.size).toBe(1);
+    } else {
+      await expect(result).rejects.toMatchObject({
+        code: mode === "cancel" ? "REQUEST_CANCELLED" : "INVALID_MODEL_OUTPUT",
+      });
+      expect(cache.detail.size).toBe(0);
+    }
+    expect(onStreamedStructure).toHaveBeenCalledOnce();
+    expect(http).toHaveBeenCalledOnce();
+  });
 
   it("累积上报已完成的结构", async () => {
     const h = streamingDetailHarness((on) => {

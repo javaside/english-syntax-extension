@@ -22,8 +22,12 @@ final class GatewayController {
         this.gateway=gateway;
     }
 
+    private final org.springframework.core.task.VirtualThreadTaskExecutor requests=
+            new org.springframework.core.task.VirtualThreadTaskExecutor("learning-");
+
     @PostMapping("/api/v1/ai/{route:core|repair|detail|sentence-details|correction|chat}")
-    void post(@PathVariable String route,HttpServletRequest request,HttpServletResponse response) throws IOException {
+    org.springframework.web.context.request.async.WebAsyncTask<Void> post(@PathVariable String route,HttpServletRequest request,HttpServletResponse response) throws IOException {
+        var output=new Output(response,"text/event-stream".equals(request.getHeader("Accept")));
         response.setHeader("Cache-Control","no-store");
         response.setContentType("application/json");
         try {
@@ -42,19 +46,36 @@ final class GatewayController {
             if(bytes.length>262144) throw new ResponseStatusException(CONTENT_TOO_LARGE,"INPUT_TOO_LARGE");
             String body = UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
             Job job = Job.parse(client,route,body);
-            gateway.execute(actor,key,job,new Output(response,"text/event-stream".equals(request.getHeader("Accept"))));
-        } catch(Job.UnsupportedVersion old) {
-            json(response,400,new Gateway.Failure("UNSUPPORTED_TEMPLATE",null,false));
-        } catch(Ledger.AlreadySubmitted old) {
-            json(response,200,Map.of("requestId",old.requestId(),"status",old.status(),"usage",old.usage()));
-        } catch(ResponseStatusException e) {
-            json(response,e.getStatusCode().value(),new Gateway.Failure(Objects.requireNonNullElse(e.getReason(),"UNAUTHORIZED"),null,false));
-        } catch(IllegalArgumentException | CharacterCodingException | tools.jackson.core.JacksonException invalid) {
-            json(response,400,new Gateway.Failure("INVALID_JOB",null,false));
-        } catch(UncheckedIOException closed) {
-            // The peer has gone away; never append another terminal event.
-        } catch(RuntimeException unavailable) {
-            if(!response.isCommitted()) json(response,503,new Gateway.Failure("AI_UNAVAILABLE",null,false));
+            var waiting=gateway.start(actor,key,job,output);
+            if(waiting==null) return null;
+            // MVC preserves the peer address for Admission on the virtual thread.
+            return new org.springframework.web.context.request.async.WebAsyncTask<>(0L,requests,()->{
+                try { waiting.run(); }
+                catch(RuntimeException failure) { reject(output,failure); }
+                return null;
+            });
+        } catch(CharacterCodingException invalid) {
+            output.deny(400,"INVALID_JOB");
+        } catch(RuntimeException failure) { reject(output,failure); }
+        return null;
+    }
+
+    private static void reject(Output output,RuntimeException failure) throws IOException {
+        var response=output.response;
+        if(failure instanceof Job.UnsupportedVersion) {
+            output.deny(400,"UNSUPPORTED_TEMPLATE");
+        } else if(failure instanceof Ledger.AlreadySubmitted old) {
+            var receipt=Map.of("requestId",old.requestId(),"status",old.status(),"usage",old.usage());
+            if(response.isCommitted() && output.stream)
+                output.accept(new Gateway.Event(old.requestId(),0,"error",Map.of("code","ALREADY_SUBMITTED","dispatched",false,
+                        "status",old.status(),"usage",old.usage())));
+            else json(response,200,receipt);
+        } else if(failure instanceof ResponseStatusException e) {
+            output.deny(e.getStatusCode().value(),Objects.requireNonNullElse(e.getReason(),"UNAUTHORIZED"));
+        } else if(failure instanceof IllegalArgumentException || failure instanceof tools.jackson.core.JacksonException) {
+            output.deny(400,"INVALID_JOB");
+        } else if(!(failure instanceof UncheckedIOException || failure instanceof java.util.concurrent.CancellationException)) {
+            output.deny(503,"AI_UNAVAILABLE");
         }
     }
 
@@ -76,6 +97,10 @@ final class GatewayController {
                 response.flushBuffer();
             } catch(IOException e) { throw new UncheckedIOException(e); }
         }
+        boolean started;
+        void deny(int status,String code) {
+            if(!started) reject(status,new Gateway.Event(UUID.randomUUID(),0,"error",new Gateway.Failure(code,null,false)));
+        }
         public void heartbeat() { flush(stream?": alive\n\n":" "); }
         public void reject(int status,Gateway.Event error) {
             if(response.isCommitted()) accept(error);
@@ -85,6 +110,7 @@ final class GatewayController {
             }
         }
         public void accept(Gateway.Event e) {
+            started=true;
             if(stream) flush("data: "+Job.JSON.writeValueAsString(e)+"\n\n");
             else switch(e.type()) {
                 case "delta" -> buffer.append(((Gateway.Delta)e.data()).content());

@@ -16,13 +16,21 @@ public class SecurityConfig {
         return http.securityMatcher("/", "/sample", "/site.css", "/login/page", "/login/email/start", "/login/email/verify",
                         "/login/github", "/login/github/callback", "/login/bind", "/consent", "/account", "/account/*")
                 .logout(logout -> logout.disable())
-                .exceptionHandling(errors -> errors.accessDeniedHandler((request, response, failure) ->
-                        response.setStatus(HttpServletResponse.SC_FORBIDDEN)))
+                .exceptionHandling(errors -> errors
+                        .authenticationEntryPoint((request, response, failure) -> {
+                            if ("GET".equals(request.getMethod()) && "/account".equals(request.getRequestURI())) {
+                                // The extension opens this page without its device token.
+                                response.setStatus(HttpServletResponse.SC_FOUND);
+                                response.setHeader("Location", "/login/page");
+                            } else response.setStatus(HttpServletResponse.SC_FORBIDDEN);
+                        })
+                        .accessDeniedHandler((request, response, failure) ->
+                                response.setStatus(HttpServletResponse.SC_FORBIDDEN)))
                 .authorizeHttpRequests(routes -> routes
                         .requestMatchers(HttpMethod.GET, "/", "/sample", "/site.css", "/login/page", "/login/github/callback").permitAll()
                         .requestMatchers(HttpMethod.POST, "/login/email/start", "/login/email/verify", "/login/github").permitAll()
                         .requestMatchers(HttpMethod.GET, "/account", "/consent").authenticated()
-                        .requestMatchers(HttpMethod.POST, "/login/bind", "/account/revoke", "/account/delete", "/account/logout").authenticated()
+                        .requestMatchers(HttpMethod.POST, "/login/bind", "/account/consent", "/account/revoke", "/account/delete", "/account/logout").authenticated()
                         .anyRequest().denyAll())
                 .build();
     }

@@ -1,164 +1,112 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import { change, policy, routes, profiles, describe, type Routing, type Profile, type Policy } from './api'
-const routing=ref<Routing>(),available=ref<Profile[]>([]),writable=ref(false)
-const labels={model:'默认模型',core:'基础解析',detail:'详解（含整句）',chat:'追问',correction:'纠正'}
-const choice=ref({model:0,core:0,detail:0,chat:0,correction:0})
-const changed=computed(()=>Object.entries(choice.value).some(([k,v])=>routing.value?.routes[k as keyof typeof labels]!==v))
-function candidates(k:keyof typeof labels){
-  const previous=routing.value?.selected.find(p=>p.version===routing.value?.routes[k])
-  return previous && !available.value.some(p=>p.version===previous.version)?[previous,...available.value]:available.value
-}
-const destinations=computed(()=>[...new Set(Object.values(choice.value))].filter(Boolean).map(v=>{
-  const p=[...available.value,...routing.value?.selected??[]].find(p=>p.version===v)!
-  return `${describe(p)} · ${p.settings.provider} · ${p.settings.baseUrl}`
-}))
+import { computed, onMounted, ref, watch } from 'vue'
+import { money } from './display'
+import { change, policy, type Policy } from './api'
 const props=defineProps<{csrf:string}>()
-const emit=defineEmits<{expired:[]}>()
-const scopes={EMERGENCY:'紧急全停',PAUSED:'已暂停',TRIAL:'仅本人试用',OPEN:'所有授权账号',TRIAL_UNAVAILABLE:'本人身份已变化，请暂停'}
-const pressure={OPEN:'',WARN:'已达预算八成。',PRELOAD:'已达预算九成，停止详解。',ALL:'已达或超过预算，停止新派发。'}
+const emit=defineEmits<{expired:[],dirty:[value:boolean]}>()
+const pressure={OPEN:'',WARN:'预算使用率（含待结算）已达到 80%。',PRELOAD:'预算使用率（含待结算）已达到 90%，详解已暂停。',ALL:'已达或超过预算，不再向模型发送新请求。'}
 const data=ref<Policy>()
 const points=ref(''), chat=ref(''), site=ref(''), limits=ref<string[]>([])
 const notice=ref(''), error=ref(''), pending=ref(false), blocked=ref(false)
+const defaults='60,120,120,4,8,8'
+const amount=/^(0|[1-9]\d{0,8})(\.\d{1,6})?$/
 const micros=(v:string)=>{const [whole,fraction='']=v.split('.'); return BigInt(whole+fraction.padEnd(6,'0'))}
 const warning=computed(()=>{
   const d=data.value
-  if(!d || !/^(0|[1-9]\d{0,8})(\.\d{1,6})?$/.test(site.value)) return ''
-  const remaining=micros(site.value)-micros(d.used)-micros(d.reserved)
-  if(remaining<=0n) return '预算不超过已用与预留之和，停止新派发。'
-  const cap=micros(site.value)
-  if(d.site!==site.value && remaining*10n<=cap) return '保存后达到九成预算，将暂停详解。'
-  if(d.site!==site.value && remaining*5n<=cap) return '保存后达到八成预算，请核对。'
-  if(remaining<micros(d.minimum) || Number(points.value)<d.minimumPoints) return '剩余预算或积分不足一次基础解析预留。'
-  const chatVersion=routing.value?.routes.chat || routing.value?.routes.model
-  const settings=routing.value?.selected.find(p=>p.version===chatVersion)?.settings
-  if(settings && Number(chat.value)<Math.ceil(settings.maxOutput*Number(settings.outputPrice)*Number(settings.exchangeRate)/1000))
-    return `追问积分不足以预留 ${settings.maxOutput} 个输出 Token。`
+  if(!d || !amount.test(site.value)) return ''
+  const cap=micros(site.value), remaining=cap-micros(d.used)-micros(d.reserved)
+  const prefix=d.site!==site.value?'保存后，':''
+  if(remaining<=0n) return prefix+'已用和待结算金额之和达到或超过平台预算，平台将停止发送新的模型请求。'
+  if(remaining<micros(d.minimum)) return prefix+'剩余平台预算不足以预留一次基础解析的费用。'
+  if(d.site!==site.value && remaining*10n<=cap) return '保存后，预算使用率（含待结算）将达到 90%，详解将暂停。'
+  if(d.site!==site.value && remaining*5n<=cap) return '保存后，预算使用率（含待结算）将达到 80%，请核对每日费用上限。'
   return ''
 })
 const dirty=computed(()=>{
   const d=data.value
-  return !d || d.site!==site.value || d.points!==points.value || d.chat!==chat.value || d.limits!==limits.value.join(',')
+  return !!d && ((d.site??'')!==site.value || d.points!==points.value || d.chat!==chat.value || (d.limits??defaults)!==limits.value.join(','))
 })
-const ready=computed(()=>{
+watch(dirty,value=>emit('dirty',value))
+const reason=computed(()=>{
+  if(pending.value) return '正在处理，请稍候。'
+  if(blocked.value || !data.value) return '请刷新后核对最新设置。'
+  if(!data.value.model) return '请先在模型管理中保存模型草稿。'
+  if(!data.value.compatible) return '积分与预算设置和当前模型价格不符，暂时无法保存。请检查数据库中的设置。'
+  if(!dirty.value) return '尚无修改。'
+  if(![points.value,chat.value].every(v=>/^[1-9]\d{0,15}$/.test(v))) return '积分与追问额度须为最多 16 位正整数。'
+  if(BigInt(chat.value)>BigInt(points.value)) return '每日追问积分上限不得超过每日积分总额。'
+  if(!amount.test(site.value) || !micros(site.value)) return '预算须为正数，最多 9 位整数、6 位小数。'
+  if(!limits.value.every(v=>/^[1-9]\d{0,8}$/.test(v))) return '请求限制须为最多 9 位正整数。'
+  return ''
+})
+async function run(save=false){
   const d=data.value
-  return d && writable.value && routing.value?.routes.model && !changed.value && d.scope==='PAUSED' && d.compatible && d.digest && d.redis && routing.value.selected.every(p=>p.verified) && !dirty.value && !pending.value && !blocked.value && d.pressure!=='ALL'
-})
-let sequence=0
-async function run(action:'load'|'save'|'routes'|'PAUSED'|'OPEN'|'TRIAL'|'EMERGENCY'|'RESET') {
-  const current=data.value
-  if(action==='routes' && !confirm(`确认立即发布以下模型？不改变开放范围，供应商或基址变化需重新授权。\n${destinations.value.join('\n')}`)) return
-  if(action==='RESET' && !confirm('确认解除紧急全停？普通请求仍暂停，允许单次付费试解析。')) return
-  const enabling=action==='OPEN'||action==='TRIAL'
-  if(enabling && (!ready.value || !window.confirm(`确认向${action==='OPEN'?'所有授权账号':'本人授权设备'}开放付费请求并承担费用？\n${destinations.value.join('\n')}`))) return
-  const id=++sequence
+  if(pending.value || (save && (!d || reason.value))) return
   pending.value=true
   notice.value=error.value=''
   try {
-    if(action!=='load') {
-      const result=action==='routes'?await change('routes',props.csrf,{
-        ...Object.fromEntries(Object.entries(choice.value).map(([k,v])=>[k,String(v)])),version:current!.version,epoch:current!.epoch,confirm:'ROUTE'
-      }):await change(action==='save'?'quota':'scope',props.csrf,action==='PAUSED'||action==='EMERGENCY'?{scope:action}:
-        action==='RESET'?{scope:action,confirm:action,epoch:current!.epoch}:
-        action==='save'?{version:current!.version,points:points.value,chat:chat.value,site:site.value,limits:limits.value.join(',')}:
-        {scope:action,confirm:action,version:current!.version,epoch:current!.epoch,model:String(routing.value!.routes.model)})
-      if(id!==sequence) return
-      if(result==='expired') return emit('expired')
-      if(result==='invalid') { error.value=action!=='save'?'请刷新并核对已验证版本与开放范围。':'请填正数。追问不得超过总积分；金额最多 9 位整数、6 位小数。'; return }
-      if(result==='conflict') { blocked.value=true; error.value='版本冲突或启用条件未满足，请刷新核对后再操作。'; return }
-      notice.value=action==='routes'?'已发布，服务范围未变。':action==='PAUSED'?'已暂停新请求。':action==='save'?'已保存，服务范围未变。':'已更新服务范围。'
+    if(save && d){
+      const result=await change('quota',props.csrf,{version:d.version,points:points.value,chat:chat.value,site:site.value,limits:limits.value.join(',')})
+      if(result==='invalid'){error.value='未保存，请核对积分、金额与请求限制。';return}
+      if(result!=='saved'){
+        blocked.value=true
+        if(result==='expired') return emit('expired')
+        error.value='设置已变更，本次修改未保存。请刷新后核对。'
+        return
+      }
+      notice.value='已保存，适用于新请求。已用额度不重置。'
       data.value=undefined
     }
-    const d=await policy()
-    if(id!==sequence) return
-    if(!d) return emit('expired')
-    routing.value=undefined
-    if(d.site && d.digest){
-      const [r,list]=await Promise.all([routes(),profiles()])
-      if(id!==sequence) return
-      if(!r || !list) return emit('expired')
-      if(r.version!==d.version || r.epoch!==d.epoch) throw Error()
-      writable.value=list.writable
-      if(!list.writable) error.value='请在模型管理核对主密钥并恢复原件。'
-      routing.value=r;choice.value={...r.routes}
-      available.value=list.profiles.filter(p=>list.writable && p.state==='ENABLED' && p.verified && p.headerCount>=0)
-    }
-    data.value=d
-    blocked.value=false
-    points.value=d.points; chat.value=d.chat; site.value=d.site??''
-    limits.value=(d.limits??'60,120,120,4,8,8').split(',')
+    const latest=await policy()
+    if(!latest){blocked.value=true;return emit('expired')}
+    data.value=latest
+    points.value=latest.points; chat.value=latest.chat; site.value=latest.site??''
+    limits.value=(latest.limits??defaults).split(',')
   } catch {
-    if(id!==sequence) return
-    data.value=undefined
-    error.value='无法核对最新状态，请检查服务连接并刷新。'
-  } finally { if(id===sequence) pending.value=false }
+    blocked.value=true
+    error.value='无法核对最新状态，请检查连接并刷新后确认。'
+  } finally {pending.value=false}
 }
-onMounted(()=>run('load'))
+onMounted(()=>run())
 </script>
 <template>
-  <a href="/manage">返回概览</a>
   <h1>积分与预算</h1>
-  <section class="step">
-    <h2>服务范围 · <span v-if="data">{{ scopes[data.scope] }}</span></h2>
-    <div class="actions">
-      <button class="stop" @click="run('PAUSED')">暂停新请求</button>
-      <button v-if="data?.scope==='EMERGENCY'" @click="run('RESET')">解除全停，保持暂停</button>
-      <button v-else-if="data?.site" class="stop" @click="run('EMERGENCY')">紧急全停（含试解析）</button>
-      <button :disabled="!ready" @click="run('TRIAL')">仅本人试用</button>
-      <button :disabled="!ready || !data?.tried" @click="run('OPEN')">向所有授权账号开放</button>
-    </div>
-    <small>暂停不撤回已派发请求。先验证模型，再仅本人试用；切换范围前请暂停。</small>
-    <div v-if="notice" role="status">{{ notice }}</div>
-    <div v-if="error" role="alert">{{ error }}</div>
-    <template v-if="data">
-      <div v-if="!data.site">请先保存预算，再试解析。</div>
-      <div v-else-if="!routing?.routes.model">试解析后，请在下方选择并发布默认模型。</div>
-      <a href="/manage/models">模型管理</a>
-      <div v-if="!data.digest || !data.redis" role="alert">请部署者检查{{ !data.digest?'账本摘要密钥':'Redis' }}。仍可保存预算。</div>
-      <div v-if="!data.compatible" role="alert">策略与当前价格不兼容，请检查数据库，不能覆盖。</div>
-      <a v-if="data.model && data.site" href="/manage/test">试解析</a>
-      <a v-if="!data.model" href="/manage/models">先保存模型草稿</a>
-    </template>
-  </section>
+  <div v-if="pending || notice" role="status">{{ pending?'正在核对积分与预算设置…':notice }}</div>
+  <div v-if="error" role="alert">{{ error }}</div>
   <template v-if="data">
-    今日全站估算：已用 {{ data.used }} 元 · 预留 {{ data.reserved }} 元 · 上限 {{ data.site??'未设置' }} {{ data.site?'元':'' }}
+    <p>今日平台预算：已用 {{ money(data.used) }} · 待结算 {{ money(data.reserved) }} · 上限 {{ data.site?money(data.site):'未设置' }}<br>
+      <small>平台预算与个人积分每日北京时间 08:00 重置。费用为估算值，实际扣费以供应商账单为准。</small>
+    </p>
     <div v-if="pressure[data.pressure]" role="alert">{{ pressure[data.pressure] }}</div>
-    <section v-if="routing" class="policy">
-      <h2>任务分配 · 第 {{routing.epoch}} 代</h2>
-      <p>只可新选已验证的启用版本。编辑不切换，原位置可保留旧版。修复沿用原任务。变更供应商或基址后需在插件重新授权。</p>
-      <div class="columns">
-        <label v-for="(title,k) in labels" :key="k">{{title}}
-          <select :aria-label="title" v-model="choice[k]" :disabled="pending || blocked">
-            <option :value="0" :disabled="k==='model'">{{k==='model'?'请选择':'继承默认'}}</option>
-            <option v-for="p in candidates(k)" :value="p.version" :key="p.version">{{describe(p)}}</option>
-          </select>
-        </label>
-      </div>
-      <div v-for="dest in destinations" :key="dest">{{dest}}</div>
-      <small>发布立即影响新请求。请先保存预算修改。向所有账号开放前，须用同一组分配仅本人试用，再暂停。</small>
-      <button class="primary" :disabled="!writable || !choice.model || !changed || pending || blocked || dirty" @click="run('routes')">发布任务分配</button>
-    </section>
-    <form v-if="data.model && data.compatible" class="policy" @submit.prevent="run('save')">
-      <div class="columns">
+    <div v-if="!data.digest || !data.redis" role="alert">请检查{{ !data.digest?'计费密钥':' Redis 连接' }}。</div>
+    <div v-if="!data.model || !data.compatible" role="alert">{{ reason }}</div>
+    <form v-else class="policy" @submit.prevent="run(true)" @input="notice=error=''">
+      <fieldset class="columns" :disabled="pending || blocked">
         <section>
-          <h2>每日上限 · 00:00 UTC 重置</h2>
-          <label>每人每日积分<input v-model="points" inputmode="numeric" required pattern="[1-9][0-9]{0,15}"></label>
-          <label>其中追问上限<input v-model="chat" inputmode="numeric" required pattern="[1-9][0-9]{0,15}"></label>
-          <label>全站每日预算（元）<input v-model="site" inputmode="decimal" required maxlength="16"></label>
-          <small>基础解析预留参考：{{ data.minimumPoints }} 积分、{{ data.minimum }} 元。未发布时仅为参考，实际按所选版本和输入计算。修复和降级可能另计费。</small>
+          <h2>个人积分</h2>
+          <label>每位用户每日积分总额<input v-model="points" inputmode="numeric" required pattern="[1-9][0-9]{0,15}"></label>
+          <label>每日追问积分上限<input v-model="chat" inputmode="numeric" required pattern="[1-9][0-9]{0,15}"></label>
+          <small>追问积分计入每日积分总额。发起请求时，个人积分余额须大于 0；追问时，追问积分余额也须大于 0。积分按实际用量结算，余额可能为负，次日不结转。</small>
+          <h2>平台预算</h2>
+          <label>每日费用上限（元）<input v-model="site" inputmode="decimal" required maxlength="16"></label>
+          <small>平台按每次请求的费用上限预留预算。一次基础解析的参考预留金额为 {{ money(data.minimum) }}，实际金额取决于模型版本和输入内容。修复和降级可能另收费。</small>
           <div v-if="warning" role="alert">{{ warning }}</div>
         </section>
         <section>
-          <template v-for="(title,i) in ['每分钟请求数','同时在途请求数']" :key="title">
+          <template v-for="(title,i) in ['每分钟最大请求数','最大并发请求数']" :key="title">
             <h2>{{ title }}</h2>
-            <div class="windows"><label v-for="(name,j) in ['每账号','每 IP','全站']" :key="name">{{ name }}
+            <div class="windows"><label v-for="(name,j) in ['每位用户','每个 IP 地址','整个平台']" :key="name">{{ name }}
               <input v-model="limits[i*3+j]" :aria-label="title+name" required inputmode="numeric" pattern="[1-9][0-9]{0,8}">
             </label></div>
           </template>
-          <small>首次保存保持暂停。修改立即作用于所有账号的新请求，不重置用量、限流窗口或服务范围。</small>
-          <button class="primary" :disabled="pending || blocked || !dirty">保存预算与限流</button>
+          <small>保存后，新设置立即适用于所有用户的新请求，已用额度和限流计时不会重置。</small>
+          <button class="primary" :disabled="!!reason" aria-describedby="quota-reason">保存设置</button>
+          <small id="quota-reason" aria-live="polite">{{ reason || '有未保存的修改。' }}</small>
         </section>
-      </div>
+      </fieldset>
     </form>
   </template>
 </template>
+<style scoped>
+fieldset { border:0; margin:0; padding:0; min-width:0 }
+</style>

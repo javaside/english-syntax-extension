@@ -8,33 +8,153 @@ import { registerServiceWorker, type ServiceWorkerDependencies } from "./service
 import { isRequestMessage } from "../shared/protocol";
 import { MESSAGE_VERSION } from "../shared/versions";
 
-it("does not post learning text under stale supplier consent even after restart", async () => {
+it("rotates a valid legacy grant despite the obsolete supplier marker", async () => {
   const f = fake();
-  const owner = await f.auth.login();
-  f.http.mockResolvedValueOnce(
-    Response.json({
-      serviceStatus: "PAUSED",
-      limitReason: "SUPPLIER_CHANGED",
-      remaining: 9,
-      resetAt: new Date().toISOString(),
-    }),
+  await f.auth.login();
+  Object.assign(f.data["officialGrant.v1"] as object, { supplierChanged: true });
+  const auth = f.restart();
+  expect(await auth.status()).toMatchObject({ state: "signedIn", remaining: 9 });
+  expect(await auth.access()).toBe("access1");
+  expect(f.data["officialGrant.v1"]).not.toHaveProperty("supplierChanged");
+  expect(f.launch).toHaveBeenCalledTimes(1);
+});
+
+it.each(["SUPPLIER_CHANGED", "CONSENT_REQUIRED"])(
+  "blocks learning until quota clears %s without login",
+  async (limitReason) => {
+    const f = fake();
+    const owner = await f.auth.login();
+    f.http.mockResolvedValueOnce(
+      Response.json({
+        serviceStatus: "PAUSED",
+        limitReason,
+        remaining: 9,
+        resetAt: new Date().toISOString(),
+      }),
+    );
+    expect(await f.auth.status()).toMatchObject({
+      state: "signedIn",
+      limitReason,
+      accountId: owner,
+    });
+    expect(f.data["officialGrant.v1"]).not.toHaveProperty("supplierChanged");
+    const send = vi.fn(() =>
+      Promise.resolve(Response.json({ requestId: crypto.randomUUID(), text: "ok" })),
+    );
+    const client = new OfficialClient(origin, f.auth, send);
+    const run = () =>
+      client.execute(
+        { task: "core", payload: { sentences: [] } },
+        new AbortController().signal,
+        vi.fn(),
+      );
+    await expect(run()).rejects.toThrow(/账号页.*确认数据处理/);
+    expect(send).not.toHaveBeenCalled();
+    await f.auth.status();
+    await expect(run()).resolves.toMatchObject({ text: "ok" });
+    expect(f.launch).toHaveBeenCalledTimes(1);
+    expect(f.count()).toBe(0);
+  },
+);
+
+it.each([0, -7])(
+  "keeps the account and blocks dispatch at %i until UTC reset",
+  async (remaining) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date("2030-01-01T23:59:55Z"));
+      const f = fake();
+      const owner = await f.auth.login();
+      const resetAt = "2030-01-02T00:00:00Z";
+      f.http.mockResolvedValueOnce(Response.json({ remaining, resetAt }));
+      expect(await f.auth.status()).toMatchObject({ state: "signedIn", remaining });
+      expect(await f.auth.accountId()).toBe(owner);
+      const send = vi.fn(() =>
+        Promise.resolve(Response.json({ requestId: crypto.randomUUID(), text: "ok" })),
+      );
+      const client = new OfficialClient(origin, f.auth, send);
+      const run = () =>
+        client.execute(
+          { task: "core", payload: { sentences: [] } },
+          new AbortController().signal,
+          vi.fn(),
+        );
+      for (let i = 0; i < 2; i++)
+        await expect(run()).rejects.toMatchObject({ code: "RATE_LIMITED", retryable: false });
+      expect(send).not.toHaveBeenCalled();
+      expect(f.http).toHaveBeenCalledTimes(3);
+      vi.setSystemTime(new Date(resetAt));
+      await expect(run()).resolves.toMatchObject({ text: "ok" });
+      expect(f.http).toHaveBeenCalledTimes(4);
+      expect(f.launch).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+it.each([1, -2])(
+  "rechecks ambiguous chat quota denial before core (remaining %i)",
+  async (remaining) => {
+    const f = fake();
+    await f.auth.login();
+    const resetAt = new Date(Date.now() + 60000).toISOString();
+    f.http
+      .mockResolvedValueOnce(Response.json({ remaining: 1, resetAt }))
+      .mockResolvedValueOnce(Response.json({ remaining, resetAt }));
+    const send = vi.fn((url: string) =>
+      Promise.resolve(
+        url.endsWith("/chat")
+          ? Response.json({ code: "QUOTA_EXHAUSTED", dispatched: false }, { status: 429 })
+          : Response.json({ requestId: crypto.randomUUID(), text: "ok" }),
+      ),
+    );
+    const client = new OfficialClient(origin, f.auth, send);
+    const sentence = { sentenceId: "s", text: "Go", tokens: [] };
+    const signal = new AbortController().signal;
+    await expect(
+      client.execute(
+        {
+          task: "chat",
+          payload: {
+            sentence,
+            core: { schemaVersion: 3, sentenceId: "s", modelProfileId: "official", components: [] },
+            history: [],
+            question: "Why?",
+          },
+        },
+        signal,
+        vi.fn(),
+      ),
+    ).rejects.toMatchObject({ code: "RATE_LIMITED" });
+    expect(send).toHaveBeenCalledTimes(1);
+    const run = () =>
+      client.execute({ task: "core", payload: { sentences: [sentence] } }, signal, vi.fn());
+    if (remaining > 0) await expect(run()).resolves.toMatchObject({ text: "ok" });
+    else for (let i = 0; i < 2; i++) await expect(run()).rejects.toThrow(/个人积分/);
+    expect(send).toHaveBeenCalledTimes(remaining > 0 ? 2 : 1);
+    expect(f.http).toHaveBeenCalledTimes(4);
+  },
+);
+
+it("checks quota before cold dispatch and stops later jobs after a consent 403", async () => {
+  const f = fake();
+  await f.auth.login();
+  const auth = f.restart();
+  const send = vi.fn(() =>
+    Promise.resolve(Response.json({ code: "CONSENT_REQUIRED" }, { status: 403 })),
   );
-  await f.auth.status();
-  const send = vi.fn(() => Promise.reject(Error("unexpected dispatch")));
-  for (const auth of [f.auth, f.restart()]) {
-    expect(await auth.accountId()).toBe(owner);
-    const client = new OfficialClient(origin, auth, send);
+  const client = new OfficialClient(origin, auth, send);
+  for (let i = 0; i < 2; i++)
     await expect(
       client.execute(
         { task: "core", payload: { sentences: [] } },
         new AbortController().signal,
         vi.fn(),
       ),
-    ).rejects.toThrow();
-    expect(send).not.toHaveBeenCalled();
-  }
-  await f.auth.login();
-  expect(await f.auth.access()).toBe("access0");
+    ).rejects.toThrow(/确认数据处理/);
+  expect(f.http.mock.calls.at(-1)?.[0]).toBe(origin + "/api/v1/quota");
+  expect(send).toHaveBeenCalledTimes(1);
 });
 
 it("offline quota refresh preserves only the cache locator until explicit logout", async () => {
@@ -233,6 +353,14 @@ it("does not replay a lost rotation; offline logout erases local credentials fir
   await expect(f.auth.logout()).rejects.toThrow();
   expect(JSON.stringify(f.data)).not.toContain("refresh0");
 });
+it("waits for the switch barrier after verifying identity but before saving credentials", async () => {
+  const f = fake();
+  const barrier = () => Promise.reject(Error("switch blocked"));
+  await expect(f.auth.login(barrier)).rejects.toThrow("switch blocked");
+  expect(f.http).toHaveBeenCalledTimes(2);
+  expect(await f.auth.accountId()).toBeUndefined();
+  expect(await f.auth.mode()).toBe("custom");
+});
 const optionsUrl = `chrome-extension://${id}/src/options/options.html`;
 it("stale options cannot logoutClear B; current logoutClear erases only B", async () => {
   const f = fake();
@@ -327,10 +455,13 @@ it("keeps the site budget reason without treating it as a login error", async ()
       serviceStatus: "EXHAUSTED",
       limitReason: "SITE",
       remaining: 8,
-      resetAt: new Date().toISOString(),
+      resetAt: new Date(Date.now() + 60000).toISOString(),
     }),
   );
   expect(await f.auth.status()).toMatchObject({ state: "signedIn", limitReason: "SITE" });
+  await expect(f.auth.access(undefined, "learning")).rejects.toThrow(/平台共享额度不足/);
+  await f.auth.status();
+  await expect(f.auth.access(undefined, "learning")).resolves.toBe("access0");
 });
 it("distinguishes unavailable quota from revoked authorization", async () => {
   const f = fake();

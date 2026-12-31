@@ -14,6 +14,24 @@ class OfficialAuthTest {
   private var deleteFails = false
   private var afterPut: suspend (String) -> Unit = {}
 
+  @Test fun serviceNoticesOfferTheRightNextStep() {
+    val root = java.io.File("src/main/kotlin/dev/codetui/englishsyntax")
+    val ui = root.resolve("settings/EnglishSyntaxConfigurable.kt").readText()
+    assertFalse(Regex("回环端口|密码保险箱|模型供应商|预算").containsMatchIn(ui))
+    for (hint in listOf("登录未完成", "退出未完成", "切换未完成", "必要上下文", "不自动扫描", "官网账号页")) assertContains(ui, hint)
+    val notice = root.resolve("actions/ActionNotifier.kt").readText()
+    assertFalse(notice.contains("请先登录"))
+    assertContains(notice, "使用自配模型请确认已配置并激活")
+    for (action in listOf("StartSyntaxLearningAction", "ParseHoveredBlockAction")) {
+      val source = root.resolve("actions/$action.kt").readText()
+      assertFalse(source.contains("默认 JCEF 预览") || source.contains("SQLite 缓存初始化"))
+    }
+    assertContains(ui, "perform(ServiceOperation.LOGIN) { auth!!.login() }")
+    assertContains(ui, "perform(ServiceOperation.LOGOUT) { auth.logout(displayedGeneration) }")
+    assertEquals(3, Regex("perform\\(ServiceOperation.SWITCH\\)").findAll(ui).count())
+    assertFalse(ServiceView(ServiceAction.CUSTOM, "", false, true).hint.contains("官方"))
+  }
+
   @Test fun denialConsumesOnlyMatchingState() = runBlocking {
     val listener = LoopbackCallback()
     val pending = async { runCatching { listener.await("ok") } }
@@ -105,27 +123,73 @@ class OfficialAuthTest {
     assertEquals("access0", auth.learningAccess(null, auth.generation))
   }
 
+  private var remaining = "12"
   private var limitReason = ""
-  @Test fun supplierChangeKeepsPartitionButRequiresNewConsent() = runBlocking {
+
+  @Test fun signedBalanceHintExplainsSettlementAndReset() {
+    val hint = ServiceView(ServiceAction.RECHECK, "", true, cacheReason = Availability.EXHAUSTED.reason).hint
+    for (term in listOf("按实际", "负数", "UTC", "不结转", "缓存")) assertContains(hint, term)
+  }
+
+  @Test fun signedBalanceGatesOnlyNewRequestsUntilRecheck() = runBlocking {
+    login()
+    for ((balance, state) in listOf(-7L to "EXHAUSTED", -1L to "AVAILABLE", 0L to "AVAILABLE")) {
+      remaining = balance.toString()
+      status = state
+      val view = auth.serviceView(false)
+      assertEquals(ServiceAction.RECHECK, view.primary)
+      assertContains(view.message, "剩余 $balance 积分")
+      assertContains(view.message, "今日积分不足")
+      assertContains(view.hint, "缓存")
+      assertEquals(id, auth.partition(auth.generation))
+      assertEquals(Availability.EXHAUSTED.reason, assertFailsWith<CacheOnly> {
+        auth.learningAccess(null, auth.generation)
+      }.reason)
+    }
+    remaining = "1"
+    assertEquals(ServiceAction.SAMPLE, auth.serviceView(false).primary)
+    assertEquals("access0", auth.learningAccess(null, auth.generation))
+    assertEquals(0, refreshCalls)
+  }
+
+  @Test fun signedQuotaStillRequiresAnIntegerAndPreservesPause() = runBlocking {
     login()
     status = "PAUSED"
-    for (reason in listOf("SCOPE", "UNKNOWN", "SUPPLIER_CHANGED")) {
+    remaining = "-3"
+    assertEquals(-3L, auth.quota().remaining)
+    assertContains(auth.serviceView(false).message, "已暂停")
+    for (invalid in listOf("\"-3\"", "-1.5", "null")) {
+      remaining = invalid
+      assertFails { auth.quota() }
+    }
+  }
+  @Test fun consentPauseKeepsGrantAndRecoversOnRecheck() = runBlocking {
+    login()
+    status = "PAUSED"
+    for (reason in listOf("SCOPE", "UNKNOWN", "CONSENT_REQUIRED", "SUPPLIER_CHANGED")) {
       limitReason = ",\"limitReason\":\"$reason\""
       val view = auth.serviceView(false)
-      assertEquals(if (reason == "SUPPLIER_CHANGED") ServiceAction.REAUTHORIZE else ServiceAction.RECHECK, view.primary)
+      assertEquals(ServiceAction.RECHECK, view.primary)
       assertEquals(id, auth.partition(auth.generation))
-      assertFails { auth.learningAccess(null, auth.generation) }
+      val expected = if (reason in setOf("SCOPE", "UNKNOWN")) "官方服务已暂停" else "请前往官网账号页确认数据处理"
+      assertContains(view.message, expected)
+      assertEquals(expected, assertFailsWith<CacheOnly> { auth.learningAccess(null, auth.generation) }.reason)
     }
+    status = "AVAILABLE"
+    assertEquals(ServiceAction.SAMPLE, auth.serviceView(false).primary)
+    assertEquals("access0", auth.learningAccess(null, auth.generation))
+    assertEquals(0, refreshCalls)
   }
 
   @Test fun firstLearningUsesOneActionWithoutRevealingIdentity() = runBlocking {
     val first = auth.serviceView(false)
     assertEquals(ServiceAction.LOGIN, first.primary)
     assertFalse(first.custom || first.account)
+    assertFalse(first.message.contains("API Key"))
     assertTrue(auth.serviceView(true).custom)
     login()
     assertTrue(auth.official())
-    for ((code, reason) in mapOf("AVAILABLE" to "可用", "NOT_CONFIGURED" to "未开通", "PAUSED" to "暂停", "EXHAUSTED" to "额度不足")) {
+    for ((code, reason) in mapOf("AVAILABLE" to "可用", "NOT_CONFIGURED" to "未开通", "PAUSED" to "暂停", "EXHAUSTED" to "今日积分不足，请在账号与用量中查看重置时间")) {
       status = code
       val view = auth.serviceView(true)
       assertEquals(if (code == "AVAILABLE") ServiceAction.SAMPLE else ServiceAction.RECHECK, view.primary)
@@ -156,7 +220,7 @@ class OfficialAuthTest {
         check(bearer == "access$refreshCalls")
         if (offline) throw java.io.IOException("access0")
         if (denied) throw GrantRejected()
-        """{"remaining":12,"resetAt":"2030-01-01T00:00:00Z","serviceStatus":"$status"$limitReason}"""
+        """{"remaining":$remaining,"resetAt":"2030-01-01T00:00:00Z","serviceStatus":"$status"$limitReason}"""
       }
       "/oauth2/revoke" -> {
         check(form["client_id"] == "idea")

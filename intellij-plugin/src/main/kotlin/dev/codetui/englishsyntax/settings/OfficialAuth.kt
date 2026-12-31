@@ -22,9 +22,11 @@ internal val OFFICIAL_ORIGIN: String? = null
 internal class RemoteRevokeError : Exception("本地已退出，请在官网账号页撤销此设备授权")
 internal class GrantRejected : Exception("授权已失效")
 internal enum class Availability(val reason: String) {
-  AVAILABLE("官方服务可用"), NOT_CONFIGURED("官方服务尚未开通"), PAUSED("官方服务已暂停"), EXHAUSTED("今日额度不足")
+  AVAILABLE("官方服务可用"), NOT_CONFIGURED("官方服务尚未开通"), PAUSED("官方服务已暂停"), EXHAUSTED("今日积分不足，请在账号与用量中查看重置时间")
 }
-internal data class OfficialQuota(val remaining: Long, val resetAt: Instant, val status: Availability, val supplierChanged: Boolean = false)
+internal const val CONSENT_HINT = "请前往官网账号页确认数据处理"
+internal fun requiresConsent(code: String?) = code == "CONSENT_REQUIRED" || code == "SUPPLIER_CHANGED"
+internal data class OfficialQuota(val remaining: Long, val resetAt: Instant, val status: Availability, val consentRequired: Boolean = false)
 internal enum class ServiceAction(val label: String) {
   LOGIN("登录免费使用"), REAUTHORIZE("重新授权"), SAMPLE("打开英文示例（可选）"), RECHECK("重新检查"),
   OFFICIAL("切换到官方服务"), CUSTOM("切换到自配模型")
@@ -35,7 +37,10 @@ internal data class ServiceView(
 ) {
   val hint: String get() = when {
     primary == ServiceAction.SAMPLE -> "在 Markdown 预览中悬停英文段按 Alt+T；整篇用 工具 → 句法学习 → 开始句法学习。"
+    cacheReason == Availability.EXHAUSTED.reason -> "按实际用量扣除积分，余额可为负数，每日 UTC 00:00 重置，不结转。按 Alt+T 可查看本机缓存。"
     account && !custom -> "仍可在 Markdown 预览中按 Alt+T 查看本机已缓存的段落。"
+    primary == ServiceAction.CUSTOM -> if (custom) "请确认已配置并激活模型。" else "切换后可配置并激活模型。"
+    primary == ServiceAction.RECHECK -> ""
     custom -> "继续使用原模型，或切换到官方服务。"
     else -> "授权后返回 Markdown 预览，悬停英文段按 Alt+T。"
   }
@@ -127,7 +132,7 @@ internal class OfficialAuth(
     catch (e: CancellationException) { throw e }
     catch (e: RemoteRevokeError) { throw e }
     catch (e: GrantRejected) { throw e }
-    catch (_: Exception) { error("授权不可用，请检查本机回环端口或重新登录") }
+    catch (_: Exception) { error("无法确认授权，请检查网络后重试") }
   }
 
   private suspend fun storedId() = store.get(namespace, CredentialStore.OFFICIAL_ACCOUNT)?.also {
@@ -279,10 +284,11 @@ internal class OfficialAuth(
       get("/api/v1/quota", access(bearer, gen))
     }
     val remaining = reply.number("remaining")
-    check(remaining >= 0 && gen == generation)
-    val status = Availability.valueOf(reply.text("serviceStatus"))
+    check(gen == generation)
+    val reported = Availability.valueOf(reply.text("serviceStatus"))
+    val status = if (reported == Availability.AVAILABLE && remaining <= 0) Availability.EXHAUSTED else reported
     return@safe OfficialQuota(remaining, Instant.parse(reply.text("resetAt")), status,
-      status == Availability.PAUSED && reply["limitReason"] == JsonPrimitive("SUPPLIER_CHANGED"))
+      status == Availability.PAUSED && requiresConsent((reply["limitReason"] as? JsonPrimitive)?.contentOrNull))
   }
 
   // Gate only cache misses, never switch a document to another service. Recheck from Settings.
@@ -299,7 +305,7 @@ internal class OfficialAuth(
     if (mode != "official") {
       val custom = mode == "custom" || hasProfile
       return@safe ServiceView(if (signed) ServiceAction.OFFICIAL else ServiceAction.LOGIN,
-        if (custom) "当前使用自配模型，切换服务不会删除配置。" else "登录后可使用官方服务，无需填写 API Key。", signed, custom)
+        if (custom) "当前使用自配模型，切换服务不会删除配置。" else "登录后即可使用官方服务。", signed, custom)
     }
     val expired = ServiceView(ServiceAction.REAUTHORIZE, "授权已失效，请重新授权。", true, cacheReason = "请重新登录官方账号")
     if (!signed && commits.withLock { lastAccount == null || blocked }) {
@@ -309,15 +315,15 @@ internal class OfficialAuth(
       val quota = quota(gen)
       val reset = java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm")
         .withZone(java.time.ZoneId.systemDefault()).format(quota.resetAt)
-      if (quota.supplierChanged) expired.copy(message = "官方模型供应商或接收地址已变更，请核对后重新授权。")
-      else ServiceView(if (quota.status == Availability.AVAILABLE) ServiceAction.SAMPLE else ServiceAction.RECHECK,
-        "已登录 · ${quota.status.reason} · 剩余 ${quota.remaining} 积分 · $reset 本地时间重置", true,
-        cacheReason = quota.status.takeUnless { it == Availability.AVAILABLE }?.reason)
+      val reason = if (quota.consentRequired) CONSENT_HINT else quota.status.reason
+      ServiceView(if (quota.status == Availability.AVAILABLE) ServiceAction.SAMPLE else ServiceAction.RECHECK,
+        "已登录 · $reason · 剩余 ${quota.remaining} 积分 · $reset 本地时间重置", true,
+        cacheReason = reason.takeUnless { quota.status == Availability.AVAILABLE })
     } catch (e: CancellationException) { throw e }
       catch (_: GrantRejected) { expired }
       catch (_: Exception) {
         if (accountId() == null) expired.copy(message = "离线或刷新中断，无法确认授权，请联网后重新授权。")
-        else ServiceView(ServiceAction.RECHECK, "已登录 · 离线或额度服务不可达，请检查网络。", true,
+        else ServiceView(ServiceAction.RECHECK, "已登录 · 当前可能离线，暂时无法查看积分。请检查网络后重新检查。", true,
           cacheReason = "官方服务连接失败，请检查网络和学习服务设置")
       }
     commit(gen) {

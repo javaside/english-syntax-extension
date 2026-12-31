@@ -18,6 +18,7 @@ public final class OfficialService {
     static final long VERSION=20261229, INPUT=2_000_000, OUTPUT=8_000_000, POINT=1000;
     static final int MAX_OUTPUT=8192, MAX_INPUT=131072;
     private static final long LOCAL_BASE=VERSION*1_000_000L;
+    private final java.time.Clock clock;
     private final JdbcTemplate db;
     private final TransactionTemplate tx;
     private final Admission admission;
@@ -36,7 +37,8 @@ public final class OfficialService {
     }
 
     OfficialService(Environment env,JdbcTemplate db,PlatformTransactionManager manager,Admission admission,
-                    Ledger ledger,Optional<Provider> injected,ManagedProfiles profiles) {
+                    Ledger ledger,Optional<Provider> injected,ManagedProfiles profiles,Optional<java.time.Clock> clock) {
+        this.clock=clock.orElseGet(java.time.Clock::systemUTC);
         this.db=db;
         this.profiles=profiles;
         operator=IdentityService.localGithub(env);
@@ -49,7 +51,9 @@ public final class OfficialService {
     }
     public boolean digestReady() { return ledger.digestReady(); }
     private long floor(int model) {
-        var s=model==0?ManagedProfiles.LEGACY:profiles.published(model).settings();
+        return floor(model==0?ManagedProfiles.LEGACY:profiles.published(model).settings());
+    }
+    private long floor(ManagedProfiles.Settings s) {
         return s.price(0).micros(CompatibleProvider.minimumInput(Job.Task.CORE,coreFloor,s),s.maxOutput(),0);
     }
     public long floorMicros() {
@@ -57,14 +61,22 @@ public final class OfficialService {
         if(model==0) model=candidate();
         return floor(verified(model)?model:0);
     }
-    public long floorPoints() { return Math.ceilDiv(floorMicros(),POINT); }
+    public long floorPoints() { return 1; }
     public int candidate() {
-        // The original paused, single-DeepSeek form offers its latest rotation for testing.
         return db.queryForObject("""
-                select coalesce((select model_version from quota_active where not paused
-                    or exists(select from model_latest where settings is not null and state='ENABLED')),
+                select coalesce((select model_version from quota_active),
                     (select max(version) from model_latest where state='ENABLED'),0)
                 """,Integer.class);
+    }
+    public Access savedScope(Map<String,Object> row) {
+        if(row.get("trial_account")!=null || row.get("trial_github")!=null) return Access.TRIAL;
+        if(Boolean.FALSE.equals(row.get("paused"))) return Access.OPEN;
+        // A never-enabled policy also has null trial fields. Require positive evidence
+        // of OPEN while paused; missing/expired history must not broaden access.
+        return db.query("""
+                select action from admin_audit where action in ('OPEN','TRIAL') and model_version is not null
+                order by id desc limit 1
+                """,rs->rs.next() && "OPEN".equals(rs.getString(1))?Access.OPEN:Access.TRIAL);
     }
     public boolean initialized() { return reviewedVersion()!=0; }
     private long reviewedVersion() {
@@ -129,7 +141,7 @@ public final class OfficialService {
     private static Routes read(java.sql.ResultSet r) throws java.sql.SQLException {
         return new Routes(r.getInt("model_version"),r.getInt("core_model"),r.getInt("detail_model"),r.getInt("chat_model"),r.getInt("correction_model"));
     }
-    private Routes routes() {
+    Routes routes() {
         return db.query("select * from quota_active",rs->rs.next()?read(rs):new Routes(0,0,0,0,0));
     }
     public Object routing() {
@@ -159,9 +171,8 @@ public final class OfficialService {
             db.execute("lock table model_draft in share mode");
             if(!valid(routes(),next)) return false;
             if(!(boolean)row.get("paused")) {
-                if(row.get("trial_account")==null) {
-                    if(!tried(account,next)) return false;
-                } else if(!account.equals(row.get("trial_account")) || !github.equals(row.get("trial_github"))) return false;
+                if(row.get("trial_account")!=null && (!account.equals(row.get("trial_account")) || !github.equals(row.get("trial_github")))) return false;
+                if(!budgetReady(floor(next.selected(Job.Task.CORE)))) return false;
             }
             db.update("""
                     update quota_active set model_version=?,core_model=nullif(?,0),detail_model=nullif(?,0),
@@ -198,21 +209,67 @@ public final class OfficialService {
             if(stop) db.update("update quota_active set paused=true,preload_paused=true");
             else {
                 db.execute("lock table model_draft in share mode");
-                if(!(boolean)row.get("paused") || version!=expected || (long)row.get("scope_epoch")!=epoch || !initialized()
-                        || !valid(routes(),routes().withModel(model)) || !admission.configured()) return false;
-                if(!trial && !tried(account,model)) return false;
-                long minimum=floor(routes().withModel(model).selected(Job.Task.CORE));
-                if(db.update("""
-                        update quota_active a set paused=false,preload_paused=false,trial_account=?,trial_github=?,model_version=?
-                        from quota_policy p where p.version=a.version and not a.emergency and p.account_limit>=? and p.site_limit>?
-                        and p.site_limit> ? + coalesce((select used::numeric+reserved from quota_bucket where kind='SITE'
-                            and day=(clock_timestamp() at time zone 'UTC')::date and owner='00000000-0000-0000-0000-000000000000'),0)
-                        """,trial?account:null,trial?github:null,model,Math.ceilDiv(minimum,POINT),minimum,minimum)!=1) return false;
+                var old=routes();
+                var next=old.withModel(model);
+                if(version!=expected || (long)row.get("scope_epoch")!=epoch || !initialized()
+                        || old.model!=0 && model!=old.model || !valid(old,next) || !admission.configured()) return false;
+                if(!budgetReady(floor(next.selected(Job.Task.CORE))) || !enable(account,trial,model)) return false;
             }
             db.update("insert into admin_audit(operator,action,target,version,model_version,routes) values (?,?,?,?,?,?::jsonb)",
                     "github:"+github,stop?"ALL":action.name(),account,version,stop?null:model,Job.JSON.writeValueAsString(routes()));
             return true;
         });
+    }
+    private java.time.LocalDate today() {
+        return java.time.LocalDate.ofInstant(clock.instant(),java.time.ZoneOffset.UTC);
+    }
+    // Reserve room for fallback and a lesson only on the site budget. The trial
+    // needs positive personal credit; publishing after settlement is not a request.
+    void requireQuickBudget(UUID account,AdminTrial.Quick offer,ManagedProfiles.Settings settings,
+                            long trialMicros) {
+        long minimum=Math.max(1,offer.routes().core()==0?floor(settings):floor(offer.routes().core()));
+        boolean enough=db.queryForObject("""
+                select ?::numeric >= ?::numeric + ? + coalesce(sum(used::numeric+reserved) filter(where kind='SITE'),0)
+                   and ?::numeric > coalesce(sum(used) filter(where kind='ACCOUNT'),0)
+                from quota_bucket where day=?
+                  and ((kind='SITE' and owner='00000000-0000-0000-0000-000000000000') or (kind='ACCOUNT' and owner=?))
+                """,Boolean.class,offer.siteMicros(),minimum,trialMicros,offer.points(),today(),account);
+        if(!enough) throw new ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT,"CHECK_BUDGET");
+    }
+    // Caller holds quota_active for update. PRELOAD only stops background work.
+    private boolean budgetReady(long minimum) {
+        return db.queryForObject("""
+                select not emergency and account_limit>0 and budget_level(committed,site_limit)<>'ALL'
+                    and site_limit-committed>=?
+                from quota_active join quota_policy using(version)
+                left join quota_bucket on kind='SITE' and day=? and owner='00000000-0000-0000-0000-000000000000'
+                cross join lateral (select coalesce(used::numeric+reserved,0) as committed) b
+                """,Boolean.class,Math.max(1,minimum),today());
+    }
+    private boolean enable(UUID account,boolean trial,int model) {
+        return db.update("""
+                update quota_active set paused=false,preload_paused=case when paused then false else preload_paused end,
+                    trial_account=?,trial_github=?,model_version=? where not emergency
+                """,trial?account:null,trial?operator:null,model)==1;
+    }
+
+    // Called only inside AdminTrial's locked evidence transaction. OPEN is based on
+    // that request, not a prior TRIAL audit or a temporary change of public scope.
+    boolean activateVerified(UUID account,AdminTrial.Quote q,Access scope) {
+        var old=routes();
+        var next=old.withModel(q.model());
+        boolean first=old.model==0;
+        if(first && scope!=Access.TRIAL && scope!=Access.OPEN || !initialized() || !digestReady() || !admission.configured()
+                || !admission.reachable() || !valid(old,next))
+            throw new ResponseStatusException(SERVICE_UNAVAILABLE,"CHECK_AGAIN");
+        if(!budgetReady(floor(next.selected(Job.Task.CORE)))) return false;
+        if(first) {
+            if(!enable(account,scope==Access.TRIAL,q.model())) return false;
+        } else if(db.update("update quota_active set model_version=? where not emergency",q.model())!=1) return false;
+        for(String action:first?List.of("ROUTE",scope.name()):List.of("ROUTE"))
+            db.update("insert into admin_audit(operator,action,target,version,model_version,routes) values (?,?,?,?,?,?::jsonb)",
+                    "github:"+operator,action,account,Long.valueOf(q.policy()),q.model(),Job.JSON.writeValueAsString(next));
+        return true;
     }
     private record Active(long version,long epoch,Routes routes) {}
     private Active active() {
@@ -244,6 +301,16 @@ public final class OfficialService {
             if(b.version()!=profile.priceVersion()) throw new ResponseStatusException(SERVICE_UNAVAILABLE,"AI_PAUSED");
             return new Provider.Plan(b.bind(a.version,a.epoch,model),plan.attempt());
         },owned,profile);
+    }
+    boolean released(UUID requestId) {
+        try {
+            return Boolean.TRUE.equals(db.queryForObject("""
+                    select exists(select from quota_request where id=? and status='RELEASED' and usage=0)
+                    """,Boolean.class,requestId));
+        } catch(org.springframework.dao.DataAccessException unavailable) {
+            // An unreadable ledger cannot establish a no-charge receipt.
+            return false;
+        }
     }
     public Ledger.Quota quota(Principal actor) { return summary(actor.accountId(),actor.deviceId()).quota(); }
     public Ledger.Summary summary(UUID account) { return summary(account,null); }

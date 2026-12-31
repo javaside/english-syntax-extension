@@ -17,8 +17,7 @@ final class TokenStore implements OAuth2AuthorizationService {
     private final SortedSet<Pending> expiry = new TreeSet<>(Comparator.comparing(Pending::until)
             .thenComparing(Pending::hash));
     private final Clock clock;
-    private final DeviceSessionService devices;
-    TokenStore(DeviceSessionService devices) { this.devices=devices; clock = devices.clock(); }
+    TokenStore(DeviceSessionService devices) { clock = devices.clock(); }
 
     private String key(String value) {
         return HexFormat.of().formatHex(DeviceSessionService.digest(value));
@@ -47,8 +46,8 @@ final class TokenStore implements OAuth2AuthorizationService {
             String hash = key(state);
             if (byHash.containsKey(hash)) throw invalid();
             if (byId.size() >= CAPACITY) throw new OAuth2AuthenticationException("temporarily_unavailable");
-            // Snapshot before showing consent; never expand a code at redemption or refresh.
-            var scoped=OAuth2Authorization.from(grant).attribute("supplierScope",devices.supplierScope()).build();
+            var scoped=OAuth2Authorization.from(grant)
+                    .attribute("supplierScope",DeviceSessionService.PLATFORM).build();
             add(new Pending(hash, scoped, now.plusSeconds(300)));
             return;
         }
@@ -61,7 +60,11 @@ final class TokenStore implements OAuth2AuthorizationService {
             return;
         }
         if (wasCode || byHash.containsKey(hash)) throw invalid();
-        var next = new Pending(hash, withCode(grant, hash), now.plusSeconds(60));
+        String scope=previous.grant.getAttribute("supplierScope");
+        if (scope==null || !previous.grant.getPrincipalName().equals(grant.getPrincipalName())
+                || !previous.grant.getRegisteredClientId().equals(grant.getRegisteredClientId())) throw invalid();
+        var approved=OAuth2Authorization.from(grant).attribute("supplierScope",scope).build();
+        var next = new Pending(hash, withCode(approved, hash), now.plusSeconds(60));
         discard(previous);
         add(next);
     }

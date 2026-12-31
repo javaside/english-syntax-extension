@@ -1,30 +1,38 @@
 # 协议与数据模型参考
 
-### 本机管理配置（V15）
+### 学习请求等待
 
-同一 READY 权限和 CSRF 表单：暂停后 POST `/api/admin/v1/profiles/check` 传 id、version，返回 `{key,id,model,price,policy,epoch,maxMicros}`，model 是全局模型版本，price 是价格版本；明确同意后 POST `/api/admin/v1/profiles/trial`，参数及结果同 W04，usage 新增 cached。GET `/api/admin/v1/routes` 返回 `{version,epoch,routes:{model,core,detail,chat,correction},selected}`，version 是预算版本，与 epoch 均为字符串；selected 含路由上的去重 Profile（含已被草稿覆盖的版本）。POST 同路径传 version、epoch、confirm=ROUTE 和五个平铺版本号，默认 model 必填正整数，四个覆盖项传 0 表示继承。成功 `{saved:true}`，冲突 409 只刷新，不自动重试。仍被引用的配置停用/删除返回 409 PROFILE_IN_USE。管理请求摘要增加可空 modelVersion、priceVersion 和每次尝试的 cached（字符串或 null）。
+等待期间 SSE 使用注释心跳，缓冲 JSON 使用前导空格。队满或等待到期为 `QUEUE_BUSY`（未提交响应时 HTTP 503）。心跳后 HTTP 200 也可能携带未派发错误：SSE 为序号 0 的 error 事件，JSON 为错误对象。客户端按 `code` 和 `dispatched` 判断，不以 HTTP 200 代表已经完成，不自动重试限流。
 
-设备授权页用转义文本展示本次授权的供应商及完整 HTTPS 基址（含路径，禁止凭据、查询、片段）；授权状态在发出 consent 前冻结，换码和刷新不扩权。学习入口及每次派发都校验完整供应商与地址集合，不匹配 403 ACCESS_REVOKED，须从插件重新授权。
+### 本机管理配置（V18）
 
-`GET /api/admin/v1/profiles` 返回 `{profiles,writable}`；同路径 POST JSON（CSRF、可信来源、管理员二验，最多 16 KiB）含 `action,id,version`，新建或未保存探测用 `0,0`。`save` 另传 `name,provider,model,baseUrl,timeoutMs,stream,thinking,maxOutput,concurrency,currency,exchangeRate,inputPrice,cachePrice,outputPrice`，价格与汇率是十进制字符串。`enable/disable/delete` 只有公共三项。写成功返回 `{id,version,state,settings,priceVersion,verified,headerCount}`，每次新版本须重新验证；冲突 409。`models/probe` 另传 `baseUrl`，只 GET 上游 `/models`，返回 `{models}` 或 `{connected:true}`，502 不妨碍手填模型。保存或探测可带只写 `apiKey,headers`（对象，整组替换），同地址可省略沿用，保存换供应商或更换地址必须提交密钥，缺省头清空。仅允许公网 HTTPS 域名默认端口，禁止重定向与任意请求头。旧 `/models` 仍只管理未升级的 DeepSeek 配置。
+`quota.savedScope` 为 TRIAL/OPEN；运行中可直接切换，不再依赖 tried。已有默认时快速替换提交 `scope=KEEP`、`overrides=KEEP`（无覆盖为 NONE），保持暂停及任务覆盖，拒绝 CLEAR。已验证直接通过 routes 发布。模型测试返回 TRIAL_CHARGED 时先查账，不要重试。overview.stats 汇总当日学习请求、积分及当前执行/等待数；调用尝试提供 outcome 和 reason，X-Status 支持 FAILED。
+
+`/api/v1/quota.remaining` 是当天个人额度减去实际已用的有符号整数，允许为负。`reserved` 仅为兼容历史占用保留，不再预扣个人积分。个人余额 ≤ 0 时停止新请求，缓存仍可读。追问单独耗尽不会禁用普通学习。
+
+同一 READY 权限和 CSRF 表单：非紧急停止时可在线 POST `/api/admin/v1/profiles/check` 传 id、version，返回 `{key,id,model,price,policy,epoch,maxMicros}`，model 是全局模型版本，price 是价格版本；明确同意后 POST `/api/admin/v1/profiles/trial`，参数及结果同 W04，usage 新增 cached。GET `/api/admin/v1/routes` 返回 `{version,epoch,routes:{model,core,detail,chat,correction},selected}`，version 是预算版本，与 epoch 均为字符串；selected 含路由上的去重 Profile（含已被草稿覆盖的版本）。POST 同路径传 version、epoch、confirm=ROUTE 和五个平铺版本号，默认 model 必填正整数，四个覆盖项传 0 表示继承。成功 `{saved:true}`，冲突 409 只刷新，不自动重试。仍被引用的配置停用/删除返回 409 PROFILE_IN_USE。管理请求摘要增加可空 modelVersion、priceVersion 和每次尝试的 cached（字符串或 null）。
+
+平台授权不下发内部模型配置；用户确认第三方处理后，切换平台模型不改变设备登录。旧设备同意范围的兼容处理见下文。
+
+`GET /api/admin/v1/profiles` 返回 `{profiles,writable}`；同路径 POST JSON（CSRF、可信来源、管理员会话为 `READY`，最多 16 KiB）含 `action,id,version`，新建或未保存探测用 `0,0`。`save` 另传 `name,provider,model,baseUrl,timeoutMs,stream,thinking,maxOutput,concurrency,currency,exchangeRate,inputPrice,cachePrice,outputPrice`，价格与汇率是十进制字符串。`enable/disable/delete` 只有公共三项。写成功返回 `{id,version,state,settings,priceVersion,verified,headerCount}`，仅名称、并发、计价变化且原验证仍有效时可继承证据，其他调用配置变更须重新验证；冲突 409。`models/probe` 另传 `baseUrl`，只 GET 上游 `/models`，返回 `{models}` 或 `{connected:true}`，502 不妨碍手填模型。保存或探测可带只写 `apiKey,headers`（对象，整组替换），同地址可省略沿用，保存换供应商或更换地址必须提交密钥，缺省头清空。仅允许公网 HTTPS 域名默认端口，禁止重定向与任意请求头。旧 `/models` 仍只管理未升级的 DeepSeek 配置。
 
 受管密钥和每个头值均限 16–1024 个可打印 ASCII 字符（密钥无空格，头值无首尾空格），禁止放入公开字段。旧短值可读配置但保存、探测、试调和派发均拒绝沿用；先暂停，重填密钥、替换或清空旧头，再试调并重新发布。不得用填充伪造供应商要求的短值；不支持这种请求头。
 
 ## W01–W05 本机管理（仅单一 local profile）
 
-W05 `/manage/requests`：仅 READY 的 GET `/api/admin/v1/requests`。沿用无查询串规则，单值请求头 X-Limit（1–50，默认 20）、X-Cursor（上页 next，首次省略），非法 400 INVALID_PAGE。返回 `{items,next}`，末页 next=null。按请求创建时间微秒与请求随机 UUID 的 SHA-256 倒序，滚动 48 小时，先分页请求再展开 attempts。仅显示请求号前八位、UTC 时间、客户端、任务、积分状态、试解析校验结论和尝试摘要。points 是请求 usage，held 是未结算预留；site 是各尝试当前占用总和（未认领仅计未释放预留），人民币六位小数；HELD 在途、UNKNOWN 未核对上界、ESTIMATE 已核对估算，均非供应商账单。无用量为 null，不推断为零。trialValid 仅表示服务端校验，不是启用凭证。缓存命中及预留前拒绝无记录，旧记录随既有留存清理，不另存正文或凭据。
+V17 `/manage/requests`：单值可选请求头 X-Search（encodeURIComponent 编码的请求短号、用户短号、模型或供应商）、X-Task、X-Status、X-Since（1–48 小时）先筛选再分页。userRef 为脱敏用户短号；model、provider 关联当时版本。queueMs 为排队耗时，elapsedMs 为首次调用至结算，未知为 null。管理员 GET `/console` 仅跳转 `/manage`。仅 READY 的 GET `/api/admin/v1/requests`。沿用无查询串规则，单值请求头 X-Limit（1–50，默认 20）、X-Cursor（上页 next，首次省略），非法 400 INVALID_PAGE。返回 `{items,next}`，末页 next=null。按请求创建时间微秒与请求随机 UUID 的 SHA-256 倒序，滚动 48 小时，先分页请求再展开 attempts。仅显示请求号前八位、UTC 时间、客户端、任务、积分状态、试解析校验结论和尝试摘要。points 是请求 usage，held 是未结算预留；site 是各尝试当前占用总和（未认领仅计未释放预留），人民币六位小数；HELD 在途、UNKNOWN 未核对上界、ESTIMATE 已核对估算，均非供应商账单。无用量为 null，不推断为零。trialValid 仅表示服务端校验，不是启用凭证。缓存命中及预留前拒绝无记录，旧记录随既有留存清理，不另存正文或凭据。
 
-`/api/v1/quota` 保留四种 serviceStatus，附加可空 limitReason（PERSONAL/SITE/SCOPE/SUPPLIER_CHANGED/COOLDOWN）。PAUSED 下 SCOPE 仅表示试用账号不匹配；SUPPLIER_CHANGED 只对设备表示供应商或基址变更，Chrome 和 IDEA 提供重新授权，不自动发送学习内容。管理概览 availability 取本人原因或状态。Chrome 兼容无原因旧包；请求时 503 SITE_BUDGET 为全站预留不足或预算保护，429 QUOTA_EXHAUSTED 为个人或追问额度不足，RATE_LIMITED 降低并发。流式错误按已校验的请求号前八位与时间核对，非流式错误不保证有编号。
+`/api/v1/quota` 保留四种 serviceStatus，附加可空 limitReason（PERSONAL/SITE/SCOPE/CONSENT_REQUIRED/COOLDOWN）。PAUSED 下 SCOPE 仅表示试用账号不匹配；旧同意范围不匹配返回 CONSENT_REQUIRED，学习接口返回同码 403。双端兼容旧 SUPPLIER_CHANGED，保留设备登录。账号页 POST /account/consent（deviceId、accept=platform、CSRF）仅本人可确认仍有效的旧设备。管理概览 availability 取本人原因或状态。Chrome 兼容无原因旧包；请求时 503 SITE_BUDGET 为全站预留不足或预算保护，429 QUOTA_EXHAUSTED 为个人或追问额度不足，RATE_LIMITED 降低并发。流式错误按已校验的请求号前八位与时间核对，非流式错误不保证有编号。
 
 W04 `/manage/test`：READY 同源 CSRF 表单 POST `/api/admin/v1/models/deepseek-flash/check` 空表单，只查本地与 Redis；返回 key（会话单次 UUID，重查覆盖）、maxMicros（含降级）。同前缀 `/trial` 仅收 key、confirmMicros（等于报价）、text（≤800 UTF-16 单元、1–6 句，每句 ASCII 英文字母占字母至少 60%）。200 返回 key、result、ms、usage、micros；400 输入、401/403 授权、409 冲突、429 限额、502 上游或校验失败、503 配置或预算不可用，均不自动重放。`/scope` 增加 scope=EMERGENCY 紧急全停，解除传 scope=RESET、confirm=RESET 和 epoch，仅恢复为 PAUSED。
 
 W03 `/manage/quota`：READY 后 GET `/api/admin/v1/quota` 返回 version、epoch、points、chat（字符串）、site/used/reserved/minimum（元，六位小数）、minimumPoints、limits（六窗逗号串）、model（草稿版本）、scope、pressure、compatible、verified、tried、digest、redis。初始 version=0，site/limits=null。PUT `/quota` 精确单值字段 version、points、chat（正整数最多 16 位）、site（正数，最多 9+6 位）、limits（六个 1–9 位正整数）。POST `/scope` 暂停仅 scope=PAUSED；启用传 scope=TRIAL 或 OPEN、同值 confirm、version、epoch、model。两者均同源表单、X-CSRF-TOKEN；200 {saved:true} 后重新 GET，400 INVALID_POLICY，409 POLICY_CONFLICT 刷新核对，不重放。
 
-`identity/ManagementApi` 独立浏览器过滤链 `/api/admin/v1`，不接受 Authorization、转发头、查询串或跨源 Origin。Host 必须精确为 127.0.0.1:本地端口，POST 必带同源 Origin、Spring 会话 CSRF（X-CSRF-TOKEN 或表单 _csrf），表单编码。`LocalManagement` 与 `/console` 共用回环门、当前 GitHub 用户/绑定/账号有效性复核、120 秒单次口令、绑定 Session ID 的 300 秒授权及 UTC 当日账本查询。生产 `/admin`、插件 OAuth 不走此链。
+`identity/ManagementApi` 独立浏览器过滤链 `/api/admin/v1`，不接受 Authorization、转发头、查询串或跨源 Origin。Host 必须精确为 127.0.0.1:本地端口，写请求必带同源 Origin、Spring 会话 CSRF（X-CSRF-TOKEN 或表单 _csrf）。管理 API 与 `/console` 经 `LocalManagement` 共用回环门、当前 GitHub 用户/绑定/账号有效性复核及 UTC 当日账本查询。仅在单一 local 环境，活跃白名单账号完成 GitHub 登录即获得绑定 Session ID 的新授权（`READY`）。输入、按键、点击等真实操作通过 `/activity` 重置空闲计时，后台轮询和切换标签页不续期。空闲满 30 分钟或自登录起满 8 小时，会话失效，须重新登录；退出立即销毁会话。生产 `/admin`、插件 OAuth 不走此链。
 
-- READY 仅本机 18765：GET `/models` 的 canInitialize 只作预检，POST `/models/initialize` 仅收 X-CSRF-TOKEN 与单值 confirm=UNUSED-INSTALLATION，事务内重验并消耗许可。成功 200 `{restart:true}`，400 确认错误，409 无法安全发放，不重放。主密钥或摘要不可用时 writable=false，表单禁用且后端拒写。
+- READY 仅本机 18765：GET `/models` 额外返回 initialization。仅 CONFIRM_UNUSED、canInitialize=true、无历史且 `/profiles` 确认空且不可写时允许 READY 管理员确认首存。POST `/models/initialize` 仅收 X-CSRF-TOKEN 与单值 confirm=UNUSED-INSTALLATION，事务内重验并消耗许可。仅 200 `{restart:false}` 后另发正常 POST `/profiles`（含 Key）；400 确认错误，409 无法安全发放，结果未知只重读、不重放。READY 按 `/profiles` 的 writable 判断可写；CHECK_LOCAL_SETUP、CHECK_INSTALLATION、CHECK_DATABASE、RESTORE_KEYS 分别核对本机启动、部署、数据库、原密钥。缺 initialization 按旧 Java 处理，提示重启升级。
 - W02 READY：GET `/models` 和 POST `/models`（version=0）、`/models/deepseek-flash/rotate`（version=当前正整数）成功均返回 200 `{provider,model,version,updatedAt,writable,canInitialize,priceVersion,inputRate,outputRate,maxInput,maxOutput}`，未保存时 0/null。费率为人民币元/百万，输入上限字节，输出 Token。写仅接受 X-CSRF-TOKEN 头及四个单值表单字段 provider=deepseek、model=deepseek-flash、version、apiKey；非法 400 INVALID_MODEL，旧版本 409 VERSION_CONFLICT，缺失或错配主密钥 503 MASTER_UNAVAILABLE。概览无旧配置而有草稿时 checks.model=DRAFT，仍不视为配置就绪。严禁请求体采集。
-- GET `/session` → `{stage,nextAction,csrfToken}`：401 SIGN_IN_REQUIRED（LOGIN 或 CONFIGURE_LOGIN）、403 FORBIDDEN（LOGOUT）或 VERIFY_REQUIRED（VERIFY）、200 READY（OVERVIEW）。POST `/login` 顶层表单跳 GitHub，回跳目标随服务端 pending 保存，成功固定回 `/manage`。登录表单 CSRF 校验失败时，仅通过回环和 Origin 检查的顶层文档导航返回 303 到固定 `/manage/#login-expired`，重新读取会话，等待手动登录，不重放 POST；其他 CSRF 拒绝仍为 403 JSON。POST `/verify` 提交 code，成功轮换 session 与 CSRF；POST `/lock` 回到待验证，POST `/logout` 销毁网页登录。每次变更后重取 session。
+- GET `/session` → `{stage,nextAction,csrfToken}`：401 SIGN_IN_REQUIRED（LOGIN 或 CONFIGURE_LOGIN）、403 FORBIDDEN（LOGOUT）、200 READY（OVERVIEW，另带 grantId 标识本轮授权）。POST `/activity` 只收空表单，成功返回 200 `{stage:READY}`。POST `/login` 顶层表单跳 GitHub，回跳目标随服务端 pending 保存，成功固定回 `/manage`。登录表单 CSRF 校验失败时，仅通过回环和 Origin 检查的顶层文档导航返回 303 到固定 `/manage/#login-expired`，重新读取会话，等待手动登录，不重放 POST；其他 CSRF 拒绝仍为 403 JSON。POST `/logout` 销毁网页登录并返回 `{stage:SIGN_IN_REQUIRED}`。每次变更后重取 session。
 - GET `/overview` 非 READY 仅返回阶段和对应状态码；成功返回 scope（PAUSED/TRIAL/TRIAL_UNAVAILABLE/OPEN，暂停优先；试用账号和 GitHub ID 均匹配当前管理员才是 TRIAL，否则原试用范围不可用，不转移授权）、checks（database/redis/model/policy/ledger/limits/trial）、nextAction、budget（unit=CNY，used/reserved/limit 为六位小数字符串，未设上限 null）。trial 仅当最新草稿有匹配价格的验证记录且可解密时为 VERIFIED，否则 NOT_RUN，零模型探测。数据库读失败 503 DATABASE_UNAVAILABLE，无金额；Redis 不通为 200 + UNAVAILABLE。
 
 Chrome `OfficialStatus.state` 的 `refreshUnknown` 区别于 `offline`（检查网络后重试）和 `expired`（明确失效）。弹窗和设置提示本机缓存仍可用、联网后重新授权；弹窗查看缓存仅发送 `cacheOnly: true`。
@@ -33,7 +41,7 @@ Chrome `OfficialStatus.state` 的 `refreshUnknown` 区别于 `offline`（检查�
 
 ## 官网与本机控制台
 
-公开 GET `/`、`/sample` 和 `/site.css`；浏览器登录后 `/account` 仅按当前账号读取用量，无设备权限。独立 `/console` 只在单一 local 下接受 127.0.0.1 两端、Host 精确匹配监听端口、无转发头、无认证头或查询串、真实 GitHub 登录 subject 等于 `local-console.github-id` 且仍归当前活跃账号的会话。GET 未解锁只显示验证表单。POST 同源 Origin、CSRF、表单 action=verify，终端 96 位口令只存时间和摘要，120 秒，先原子移走再校验，失败亦消费。成功轮换会话 ID 与 CSRF，授权仅绑定新会话 ID 五分钟；换号、退出、lock 或超时失效。旧 budget/trial/open 均拒绝。W03 仅在新 API 从暂停态开启，过期表单拒绝；TRIAL 只绑定当前已验证账号，OPEN 才清除限制。pause 可在 Redis 掉线时执行。试用范围外账号只见 PAUSED，不显示管理入口或配置；仅单一 local 尚无有效白名单时，GitHub 登录者在账号页可见首次终端配置说明，不能网页自授。启停和版本审计仅取服务器核验的操作人。生产 `/admin` 链不接受此授权。
+公开 GET `/`、`/sample` 和 `/site.css`；浏览器登录后 `/account` 仅按当前账号读取用量，无设备权限。独立 `/console` 只在单一 local 下接受 127.0.0.1 两端、Host 精确匹配监听端口、无转发头、无认证头或查询串、真实 GitHub 登录 subject 等于 `local-console.github-id` 且仍归当前活跃账号的会话。GET 固定跳转 `/manage`，POST 一律拒绝。暂停和启用走管理 API，拒绝过期表单；TRIAL 只绑定当前白名单管理员账号，OPEN 才清除限制。pause 可在 Redis 掉线时执行。试用范围外账号只见 PAUSED，不显示管理入口或配置；仅单一 local 尚无有效白名单时，GitHub 登录者在账号页可见首次终端配置说明，不能网页自授。启停和版本审计仅取服务器核验的操作人。生产 `/admin` 链不接受此授权。
 
 ## 登录账号服务状态
 
@@ -62,6 +70,8 @@ IDEA 宿主调用下述网关的 core、detail、correction、chat、repair（�
 ## 官方任务 v1（生产默认关闭）
 
 Java Gateway.Event 的序号字段为 `seq`（0 起），done.data 为空对象。Chrome 亦接受向量的 `sequence`，只拼 delta，不重复追加 done。
+
+派发后失败保留 `code`、`retryAt` 和 `dispatched:true`，不自动重试。仅当网关回查该请求的个人账本确认为 `status='RELEASED'` 且 `usage=0` 时，SSE 的 `error.data` 或普通 JSON 错误体才追加 `billing:"RELEASED"` 和 `requestId`（UUID）。Chrome 校验请求号（SSE 须与事件外层一致）后显示「请求 #前8位… 服务响应失败，未扣积分」。旧响应、账本不可读或状态未确认时沿用原提示，不从错误码、HTTP 状态或上游用量推断是否扣积分。
 
 `POST /api/v1/ai/{task}`，`Authorization: Bearer …`、`Idempotency-Key: UUID`，JSON 严格为 `{contract:1,templateVersion,payload}`。`Job.parse(client, route, 原始请求体)` 的 client 从认证设备取，非请求字段。大小上限 262144 UTF-8 字节，树深 ≤16、每容器 ≤1024 项；拒绝重复键、额外字段、隐式类型转换、显式 null 和版本错配。长度按 UTF-16。具体字段、示例头、SSE 及错误见 `shared-fixtures/official-ai-v1.json`。
 

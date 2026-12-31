@@ -47,14 +47,14 @@ class StartSyntaxLearningAction(
       LOGGER.warn("start: no preview panel found for project")
       ActionNotifier.warn(
         project,
-        "未找到 Markdown 预览面板：请先打开一个 .md 文件的 Markdown 预览（IDEA 默认 JCEF 预览即可）",
+        "请先打开 Markdown 文件并开启预览，再开始句法学习。",
       )
       return
     }
     val manager = runCatching { managerProvider(project) }.getOrNull()
     if (manager == null) {
       LOGGER.warn("start: manager unavailable (SQLite cache init failure lands here too)")
-      ActionNotifier.warn(project, "句法学习服务不可用：请检查设置页配置（SQLite 缓存初始化失败时也会走到这里）")
+      ActionNotifier.warn(project, "暂时无法开始句法学习，请检查学习服务设置后重试。")
       return
     }
     // JS→Kotlin 消息接线：VISIBLE_BLOCKS/DETAIL_REQUEST/RETRY_SENTENCE 派发进会话。

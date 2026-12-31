@@ -55,16 +55,46 @@ const primary = (): HTMLButtonElement =>
 const subline = (): HTMLElement => document.querySelector<HTMLElement>("[data-subline]")!;
 
 describe("首次学习", () => {
+  it("待确认时直达账号页并只允许查看缓存", async () => {
+    const login = vi.fn(() => Promise.resolve(true));
+    const subject = dependencies({
+      official: {
+        origin: "https://fake.invalid",
+        login,
+        status: () =>
+          Promise.resolve({
+            mode: "official",
+            state: "signedIn",
+            generation: "g",
+            serviceStatus: "PAUSED",
+            limitReason: "CONSENT_REQUIRED",
+          }),
+      },
+    });
+    const node = root();
+    await createPopupPage(node, subject);
+    expect(node.querySelector('a[href="https://fake.invalid/account"]')?.textContent).toContain(
+      "确认数据处理",
+    );
+    expect(subline().textContent).toContain("账号页");
+    primary().click();
+    expect(login).not.toHaveBeenCalled();
+    expect(subject.sendCommand).toHaveBeenCalledWith(
+      "START_SESSION",
+      expect.objectContaining({ cacheOnly: true }),
+    );
+  });
   it.each([
     ["signedOut", undefined, "登录免费使用", "授权后回到原网页"],
-    ["signedIn", "AVAILABLE", "开始学习", "官方"],
+    ["signedIn", "AVAILABLE", "开始学习", "官方", 1],
+    ["signedIn", undefined, "查看缓存", "-7 积分", -7],
     ["signedIn", "PAUSED", "查看缓存", "暂停"],
     ["signedIn", "NOT_CONFIGURED", "查看缓存", "尚未开通"],
     ["signedIn", "EXHAUSTED", "查看缓存", "重置"],
     ["offline", undefined, "查看缓存", "连接"],
     ["expired", undefined, "重新授权", "失效"],
-    ["refreshUnknown", undefined, "重新授权", "刷新结果未知"],
-  ] as const)("%s %s", async (state, serviceStatus, title, hint) => {
+    ["refreshUnknown", undefined, "重新授权", "无法确认登录状态"],
+  ] as const)("%s %s", async (state, serviceStatus, title, hint, remaining?: number) => {
     const login = vi.fn(() => Promise.resolve(true));
     const subject = dependencies({
       listProfiles: () => Promise.resolve([]),
@@ -75,6 +105,7 @@ describe("首次学习", () => {
           Promise.resolve({
             mode: "official",
             state,
+            remaining,
             serviceStatus,
             generation: "g",
             resetAt: "2030-01-01T00:00:00Z",
@@ -107,6 +138,30 @@ describe("首次学习", () => {
       expect(subject.openOptions).not.toHaveBeenCalled();
       expect(subject.sendCommand).not.toHaveBeenCalled();
     }
+  });
+  it("uses the normal custom session for cache browsing without a model", async () => {
+    const subject = dependencies({
+      listProfiles: () => Promise.resolve([]),
+      official: {
+        origin: "https://fake.invalid",
+        login: vi.fn(),
+        status: () =>
+          Promise.resolve({
+            mode: "custom",
+            state: "signedOut",
+            customSelected: true,
+            generation: "g",
+          }),
+      },
+    });
+    await createPopupPage(root(), subject);
+    expect(primary().textContent).toBe("查看缓存");
+    primary().click();
+    expect(subject.sendCommand).toHaveBeenCalledWith("START_SESSION", {
+      tabId: 7,
+      url: "https://example.com/article",
+      generation: "g",
+    });
   });
   it("never upgrades a paused cache session after recovery", async () => {
     const subject = dependencies({

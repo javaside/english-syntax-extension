@@ -72,8 +72,9 @@ final class CompatibleProvider implements Provider, AutoCloseable {
         return 1024+body(task,prompt,settings.maxOutput(),settings.stream(),settings).length;
     }
     private static byte[] body(Job.Task task,String prompt,int max,boolean stream,Settings s) {
+        boolean openAI=s!=null && "api.openai.com".equalsIgnoreCase(URI.create(s.baseUrl()).getHost());
         var data=JSON.createObjectNode().put("model",s==null?"local-fixture":s.model())
-                .put("max_tokens",max).put("stream",stream);
+                .put(openAI?"max_completion_tokens":"max_tokens",max).put("stream",stream);
         String thinking=s==null?"NONE":s.thinking();
         if(thinking.equals("DEEPSEEK_OFF")) data.putObject("thinking").put("type","disabled");
         else if(!thinking.equals("DEFAULT")) data.put("reasoning_effort",thinking.toLowerCase(Locale.ROOT));
@@ -108,6 +109,10 @@ final class CompatibleProvider implements Provider, AutoCloseable {
                 return parse(reader,stream,response.statusCode(),response.headers().firstValue("Content-Type").orElse("").split(";",2)[0].trim(),input);
             }
         } catch(InterruptedException | IOException | RuntimeException failure) {
+            // PublicHttps cancels after the parser returns. Closing a chunked entity can
+            // then fail before the HTTP trailer arrives, even after a complete SSE [DONE].
+            if(failure instanceof IOException && reader.completed!=null && !reader.expired())
+                return reader.completed;
             return new Outcome(Kind.PLATFORM_ERROR,reader.usage,reader.emitted,
                     reader.expired() || failure instanceof HttpTimeoutException || failure instanceof SocketTimeoutException ? Reason.TIMEOUT : reader.failure);
         } finally { timer.interrupt(); }
@@ -134,7 +139,9 @@ final class CompatibleProvider implements Provider, AutoCloseable {
                 if(net!=null && !reader.expired() && reader.stopped) reader.emit("",true);
                 if(reader.expired() || !reader.emitted || flash && !reader.stopped) throw new IOException();
                 if(reader.usage==null) return new Outcome(Kind.PLATFORM_ERROR,null,true,Reason.MISSING_USAGE);
-                return new Outcome(Kind.USED,reader.usage,true);
+                var result=new Outcome(Kind.USED,reader.usage,true);
+                if(net!=null && type.equalsIgnoreCase("text/event-stream")) reader.completed=result;
+                return result;
     }
 
     private static boolean rejected(JsonNode root) {
@@ -165,6 +172,7 @@ final class CompatibleProvider implements Provider, AutoCloseable {
         final long idle=TimeUnit.MILLISECONDS.toNanos(rules.silenceMillis());
         volatile long deadline=System.nanoTime()+idle;
         Usage usage;
+        Outcome completed;
         Reason failure=Reason.TRANSPORT;
         boolean emitted,finished,stopped;
         Reader(int input,int max,Consumer<String> delta) { this.input=input; this.max=max; this.delta=delta; }

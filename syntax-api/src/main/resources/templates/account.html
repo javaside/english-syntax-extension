@@ -5,15 +5,21 @@
 <p th:text="${github != null ? 'GitHub 数字 ID：' + github : '已登录 · 使用 GitHub 登录可查看数字 ID'}"></p>
 <small th:if="${session.loginTime != null}" th:text="|本次登录（UTC） ${session.loginTime}|"></small>
 <h2 th:text="${status}"></h2>
-<p>官方服务 · 模型供应商范围变化后，请在插件中重新授权</p>
-<p th:text="|今日剩余 ${summary.quota.remaining} 积分 / 每日 ${summary.dailyLimit} 积分 · 已用 ${summary.used} · 预留 ${summary.quota.reserved}|"></p>
-<small>每天北京时间 08:00（UTC 零点）重置。状态为当前估算，长文和追问还受单次预留、子额度与全站预算限制。限流时减少并发并稍后再试。服务不可用时可继续查看已有缓存，恢复后重新打开插件即可，无需重装。</small>
+<p>以上为账号状态。各设备的授权状态见下方。</p>
+<p th:text="|今日剩余 ${summary.quota.remaining} 积分 / 每日 ${summary.dailyLimit} 积分 · 已用 ${summary.used}|"></p>
+<small>有剩余积分就可以开始学习，追问另有每日限额。已开始的请求按实际用量扣分，余额可能为负。每天北京时间 08:00 重置，负数不结转。</small>
 <p><a href="/sample">在 Chrome 试读英文示例</a></p>
+<details><summary>学习内容如何处理</summary><p th:replace="~{consent :: processing}"></p></details>
 <section><h2>已授权设备</h2>
 <p th:if="${devices.isEmpty()}">暂无设备。请从插件发起登录，在网页确认授权后返回插件。</p>
-<form th:each="device : ${devices}" method="post" th:action="@{/account/revoke}">
+<div th:each="device : ${devices}">
 <p th:text="${device.client == 'chrome' ? 'Chrome' : 'IntelliJ IDEA'} + ' · 授权时间（UTC） ' + ${device.created}"></p>
-<input type="hidden" name="deviceId" th:value="${device.id}"><button class="quiet">撤销此设备</button></form></section>
-<section th:if="${operator}"><h2>本机运营者</h2><a href="/manage">管理后台</a> · <a href="/console">最近派发</a></section>
+<form th:if="${device.consentRequired}" method="post" th:action="@{/account/consent}">
+<p>此设备需要更新授权才能继续使用官方学习服务，无需重新登录。</p>
+<p th:replace="~{consent :: processing}"></p>
+<input type="hidden" name="deviceId" th:value="${device.id}"><button name="accept" value="platform">同意平台处理此设备的学习内容</button></form>
+<form method="post" th:action="@{/account/revoke}">
+<input type="hidden" name="deviceId" th:value="${device.id}"><button class="quiet">撤销此设备</button></form></div></section>
+<section th:if="${operator}"><h2>本机运营者</h2><a href="/manage">管理后台</a></section>
 <section><small>退出网页不影响已授权设备或本地缓存。</small><form method="post" th:action="@{/account/logout}"><button class="quiet">退出网页登录</button></form>
 <details><summary>注销账号</summary><form method="post" th:action="@{/account/delete}"><button class="stop">确认注销、删除身份绑定并撤销全部设备</button></form></details></section></html>

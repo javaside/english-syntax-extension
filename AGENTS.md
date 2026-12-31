@@ -28,6 +28,10 @@ IntelliJ 插件(动了 `intellij-plugin/`、`shared-fixtures/` 或桥协议时;�
 - **generation 在 Kotlin/JS 双端校验**:Kotlin 侧 `PreviewSession.onGenerationChanged` 取消旧请求并清空记录;JS 侧 `parseHostMessage` 丢弃非当前 generation 的一切回调。任何一端漏掉都会让旧响应污染新 DOM。
 - **Markdown 插件内部 API 只留在 `markdown/` 包**:`org.intellij.plugins.markdown` 的类型不泄漏到 session/analysis/actions;不反射访问官方 `MarkdownJCEFHtmlPanel` 私有字段。官方面板只经平台基类 `JCEFHtmlPanel` 引用(具体类 FQN 会随 IDE 版本迁移,2026.2 即迁包一次,绑定即 NoClassDefFoundError),`UserDataHolder` 走运行时转换。升级 Markdown 插件时只有这一个包要对着编译。
 
+## 模型来源边界（双端）
+
+登录成功在使用上等同于已配好模型，不再要求选择服务。自配无需登录、无需 Java 服务。共用原有学习引擎，来源差异集中在模型任务适配层；身份、额度、费用、限流由服务端裁决。不得静默切换自配与平台、跨账号复用缓存或让登录失败破坏自配会话。平台内换模型、供应商、地址不使设备登录失效；不得自动扩大旧设备原先限定的同意范围。接入验收验证请求与结果链路，不重评语言质量。详见 [后台模型链路](docs/architecture/model-pipeline.md)。
+
 ## 关键工程约定
 
 - **协议三层校验必须同步**:新增 `ResponseMessage` 成员时,`src/shared/protocol.ts` 类型、SW 侧校验/路由、content 侧 `isRuntimeResponse` 的 switch case 三处缺一不可。content 层漏 case 会把 SW 的成功响应静默替换成 ERROR(缓存写对但计数全错,曾在真机验收才暴露)。对称的第四处:新增**只有 content 自己会发**的 `RequestMessage` 成员(如 `EXPLAIN_DIAGNOSIS`)要同步进 content 页面路由开头的入站拒绝列表,漏了会让页面伪造的同名消息直达 SW。

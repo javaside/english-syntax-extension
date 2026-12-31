@@ -80,7 +80,7 @@ function fillRequiredProfile(): void {
 
 describe("Options page", () => {
   it.each([
-    ["refreshUnknown", "刷新结果未知"],
+    ["refreshUnknown", "无法确认登录状态"],
     ["offline", "检查网络"],
     ["expired", "失效"],
   ] as const)("explains %s and cached access", async (state, hint) => {
@@ -101,6 +101,66 @@ describe("Options page", () => {
     const login = node.querySelector<HTMLButtonElement>("#official-login")!;
     expect(login.hidden).toBe(state === "offline");
     if (!login.hidden) expect(login.textContent).toBe("重新授权");
+  });
+  it("shows technical hints only after explicitly selecting custom models", async () => {
+    const node = root();
+    await createOptionsPage(
+      node,
+      dependencies({
+        official: {
+          origin: "https://fake.invalid",
+          account: (action) =>
+            Promise.resolve({
+              mode: "custom",
+              customSelected: action === "custom",
+              state: "signedOut",
+              generation: "g",
+            }),
+        },
+      }),
+    );
+    const visible = () =>
+      [...node.querySelectorAll("p")]
+        .filter((p) => !p.closest("[hidden]"))
+        .map((p) => p.textContent)
+        .join(" ");
+    await vi.waitFor(() => expect(visible()).toContain("未登录"));
+    expect(visible()).not.toMatch(/token|OpenAI|端点|JSON Schema|供应商/i);
+    expect(visible()).toMatch(/第三方.*积分/);
+    expect(
+      node.querySelector("[data-prefetch-detail]")?.parentElement?.nextElementSibling?.textContent,
+    ).toContain("额外消耗积分");
+    node.querySelector<HTMLButtonElement>("#official-custom")!.click();
+    await vi.waitFor(() => expect(visible()).toMatch(/token.*OpenAI 兼容端点.*JSON Schema/s));
+  });
+  it("reports incomplete login after rechecking without switching away from custom", async () => {
+    const node = root();
+    const actions: string[] = [];
+    await createOptionsPage(
+      node,
+      dependencies({
+        official: {
+          origin: "https://fake.invalid",
+          account: (action) => {
+            actions.push(action);
+            if (action === "login") return Promise.reject(Error("cancelled"));
+            return Promise.resolve({
+              mode: "custom",
+              customSelected: true,
+              state: "signedOut",
+              generation: "g",
+            });
+          },
+        },
+      }),
+    );
+    const login = node.querySelector<HTMLButtonElement>("#official-login")!;
+    await vi.waitFor(() => expect(login.disabled).toBe(false));
+    login.click();
+    await vi.waitFor(() => expect(node.textContent).toContain("官方登录未完成"));
+    expect(node.textContent).toContain("当前使用自配模型");
+    expect(login.disabled).toBe(false);
+    expect(actions).toEqual(["status", "login", "status"]);
   });
   it.each(["own", "external"])(
     "handles %s learningReady while logout awaits prefetch settings",
@@ -172,33 +232,63 @@ describe("Options page", () => {
       }
     },
   );
-  it.each(["SCOPE", "SUPPLIER_CHANGED"] as const)("handles paused %s", async (limitReason) => {
+  it.each([
+    ["SITE", "平台共享额度"],
+    ["PERSONAL", "个人积分"],
+  ] as const)("distinguishes %s exhaustion", async (limitReason, label) => {
     const node = root();
-    const account = vi.fn(() =>
-      Promise.resolve({
-        state: "signedIn" as const,
-        mode: "official" as const,
-        generation: "g",
-        accountId: "a",
-        serviceStatus: "PAUSED" as const,
-        limitReason,
-      }),
-    );
     await createOptionsPage(
       node,
       dependencies({
-        official: { origin: "https://fake.invalid", account },
-        requestPermission: () => Promise.resolve(true),
+        official: {
+          origin: "https://fake.invalid",
+          account: () =>
+            Promise.resolve({
+              mode: "official",
+              state: "signedIn",
+              generation: "g",
+              serviceStatus: "EXHAUSTED",
+              remaining: -7,
+              limitReason,
+              resetAt: "2030-06-01T00:00:00Z",
+            }),
+        },
       }),
     );
-    const login = node.querySelector<HTMLButtonElement>("#official-login")!;
-    expect(login.hidden).toBe(limitReason === "SCOPE");
-    if (limitReason === "SCOPE") return expect(node.textContent).toContain("核对试用账号");
-    expect(node.textContent).toContain("供应商");
-    expect(login.textContent).toBe("重新授权");
-    login.click();
-    await vi.waitFor(() => expect(account).toHaveBeenCalledWith("login", "g"));
+    await vi.waitFor(() => expect(node.textContent).toContain(`${label}不足`));
+    expect(node.textContent).toMatch(/-7 积分.*2030.*重置.*本机缓存仍可用/);
   });
+  it.each(["SCOPE", "SUPPLIER_CHANGED", "CONSENT_REQUIRED"] as const)(
+    "handles paused %s",
+    async (limitReason) => {
+      const node = root();
+      const account = vi.fn(() =>
+        Promise.resolve({
+          state: "signedIn" as const,
+          mode: "official" as const,
+          generation: "g",
+          accountId: "a",
+          serviceStatus: "PAUSED" as const,
+          limitReason,
+        }),
+      );
+      await createOptionsPage(
+        node,
+        dependencies({
+          official: { origin: "https://fake.invalid", account },
+          requestPermission: () => Promise.resolve(true),
+        }),
+      );
+      const login = node.querySelector<HTMLButtonElement>("#official-login")!;
+      expect(login.hidden).toBe(true);
+      if (limitReason === "SCOPE")
+        return expect(node.textContent).toMatch(/尚未开通.*核对登录账号/);
+      expect(node.textContent).toMatch(/账号页.*确认数据处理/);
+      expect(node.querySelector('a[href="https://fake.invalid/account"]')?.textContent).toContain(
+        "确认数据处理",
+      );
+    },
+  );
   it.each(["picker", "read"])(
     "rejects an import across account change during %s",
     async (phase) => {
@@ -262,6 +352,31 @@ describe("Options page", () => {
     expect(node.querySelector('a[href="https://fake.invalid/sample"]')).not.toBeNull();
     node.querySelector<HTMLButtonElement>("#official-custom")!.click();
     await vi.waitFor(() => expect(form.hidden).toBe(false));
+  });
+  it("resyncs custom settings without replaying a cancelled login", async () => {
+    const node = root();
+    const account = vi.fn((action: string) => {
+      if (action === "login") return Promise.reject(Error("cancelled"));
+      return Promise.resolve({
+        mode: "custom" as const,
+        state: "signedOut" as const,
+        generation: "g",
+        customSelected: true,
+      });
+    });
+    await createOptionsPage(
+      node,
+      dependencies({
+        official: { origin: "https://fake.invalid", account },
+        requestPermission: () => Promise.resolve(true),
+      }),
+    );
+    const login = node.querySelector<HTMLButtonElement>("#official-login")!;
+    await vi.waitFor(() => expect(login.disabled).toBe(false));
+    login.click();
+    await vi.waitFor(() => expect(account).toHaveBeenCalledTimes(3));
+    expect(account.mock.calls.map(([action]) => action)).toEqual(["status", "login", "status"]);
+    expect(node.querySelector("form")!.closest("section")!.hidden).toBe(false);
   });
   it("requests only the pinned origin on login and stops if denied", async () => {
     const account = vi.fn(() =>

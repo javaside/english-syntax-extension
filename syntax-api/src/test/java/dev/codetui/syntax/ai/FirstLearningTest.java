@@ -47,7 +47,7 @@ class FirstLearningTest {
             body.putObject("headers").put("X-Tenant","tenant-secret-01");
             for(String name:List.of("one","two")) {
                 body.put("baseUrl","https://"+name+".example.org").put("model",name).put("apiKey","test-secret-key-"+name);
-                if(name.equals("two")) body.put("inputPrice","3");
+                if(name.equals("two")) body.put("inputPrice","3").put("provider","vendor-b");
                 profiles.change(JSON.writeValueAsBytes(body),"github:42");
             }
             assertTrue(service.save(0,2000000,10000,500,"60,60,60,4,4,4",stack.account,"42"));
@@ -62,13 +62,22 @@ class FirstLearningTest {
             var routes=new OfficialService.Routes(1,0,2,2,2);
             assertTrue(service.route(routes,20261229,1,stack.account,"42"));
             assertFalse(service.route(routes,20261229,1,stack.account,"42"));
-            assertEquals("SUPPLIER_CHANGED",status("PAUSED",9997));
+            status("AVAILABLE",9997);
+            var platform=stack.token;
+            stack.token=stack.issue();
+            var legacy=stack.app.getBean(dev.codetui.syntax.security.DeviceSessionService.class).require(stack.token,"learning");
+            stack.db.update("update devices set supplier_scope='[]' where id=?",legacy.deviceId());
+            assertEquals("CONSENT_REQUIRED",status("PAUSED",9997));
             assertEquals("SCOPE",stack.app.getBean(dev.codetui.syntax.quota.Ledger.class)
                     .summary(UUID.randomUUID(),null,true,true,0,0,0).quota().limitReason());
-            assertEquals(403,stack.post(core()).statusCode());
+            var denied=stack.post(core());
+            assertEquals(403,denied.statusCode());
+            assertEquals("CONSENT_REQUIRED",JSON.readTree(denied.body()).get("code").asString());
+            stack.db.update("update devices set revoked=true where id=?",legacy.deviceId());
+            assertEquals("ACCESS_REVOKED",JSON.readTree(stack.post(core()).body()).get("code").asString());
             assertEquals(0,stack.db.queryForObject("select count(*) from quota_request where client='CHROME'",Integer.class));
             assertEquals(1,first.keys.size());
-            stack.token=stack.issue();
+            stack.token=platform;
             var entered=new java.util.concurrent.CountDownLatch(1);
             var release=new java.util.concurrent.CountDownLatch(1);
             first.hook=()->{
@@ -79,15 +88,21 @@ class FirstLearningTest {
             try(var pool=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
                 var request=pool.submit(()->stack.post(core()));
                 assertTrue(entered.await(5,java.util.concurrent.TimeUnit.SECONDS));
-                assertEquals(429,stack.post(core()).statusCode());
+                var queued=stack.http.send(stack.request("core",stack.body(core()),UUID.randomUUID(),false),
+                        java.net.http.HttpResponse.BodyHandlers.ofInputStream());
+                assertEquals(200,queued.statusCode());
+                assertEquals(' ',queued.body().read());
+                assertEquals(1,stack.db.queryForObject("select count(*) from quota_request where client='CHROME'",Integer.class));
+                assertEquals(2,first.keys.size());
                 assertTrue(service.route(new OfficialService.Routes(2,0,1,1,1),20261229,2,stack.account,"42"));
-                var other=stack.post(core());
-                assertEquals(200,other.statusCode());
+                String other;
+                try(var input=queued.body()) { other=new String(input.readAllBytes(),UTF_8); }
+                assertTrue(JSON.readTree(other).has("text"),other);
                 release.countDown();
                 var old=request.get();
                 assertEquals(200,old.statusCode());
                 assertEquals(409,stack.post(repair(old.body())).statusCode());
-                assertEquals(200,stack.post(repair(other.body())).statusCode());
+                assertEquals(200,stack.post(repair(other)).statusCode());
             }
             assertEquals(960,stack.db.queryForObject("select charged from quota_attempt a join quota_request r on r.id=a.request_id where r.client='CHROME' and model_version=1 and r.scope_epoch=2",Long.class));
             assertTrue(service.route(routes,20261229,3,stack.account,"42"));
@@ -126,7 +141,7 @@ class FirstLearningTest {
             stack.app.getBean(ManagedProfiles.class).change(JSON.writeValueAsBytes(Map.of("action","delete","id",3,"version",3)),"github:42");
             stack.app.getBean(dev.codetui.syntax.quota.Settlement.class).verifyUsage(unresolved,new dev.codetui.syntax.quota.Settlement.Usage(500,20,0,200));
             assertEquals(1260,stack.db.queryForObject("select charged from quota_attempt where id=?",Long.class,unresolved));
-            stack.token=stack.issue();
+            assertEquals(platform,stack.token);
             first.mode="echo-header";
             var blocked=stack.post(core());
             assertEquals(3,first.keys.size());
@@ -268,14 +283,28 @@ class FirstLearningTest {
             assertEquals(200,stack.post(core()).statusCode());
             assertEquals(2,stack.db.queryForObject("select count(distinct policy_version) from quota_request",Integer.class));
             long version=stack.db.queryForObject("select version from quota_active",Long.class);
-            assertTrue(service.save(version,1000000,1000,500,"3,3,3,1,1,1",stack.account,"42"));
+            assertTrue(service.save(version,1000000,1000,500,"2,2,2,1,1,1",stack.account,"42"));
             status("AVAILABLE",997);
             stack.db.update("update quota_active set paused=true");
             assertFalse(service.save(0,1000000,1000,500,"3,3,3,1,1,1",stack.account,"42"));
             status("PAUSED",997);
             assertEquals(503,stack.post(core()).statusCode());
             stack.db.update("update quota_active set paused=false");
-            assertEquals(429,stack.post(core()).statusCode());
+            var limited=stack.http.send(stack.request("core",stack.body(core()),UUID.randomUUID(),true),
+                    java.net.http.HttpResponse.BodyHandlers.ofInputStream());
+            try(var reader=new java.io.BufferedReader(new java.io.InputStreamReader(limited.body(),UTF_8))) {
+                assertEquals(": alive",reader.readLine());
+                stack.db.update("update quota_active set paused=true");
+                var frames=reader.lines().filter(l->!l.isBlank() && !l.startsWith(":")).toList();
+                assertEquals(1,frames.size());
+                assertTrue(frames.getFirst().startsWith("data: "));
+                var event=JSON.readTree(frames.getFirst().substring(6));
+                UUID.fromString(event.get("requestId").asString());
+                assertEquals(0,event.get("seq").asInt());
+                assertEquals("error",event.get("type").asString());
+                assertEquals("QUOTA_PAUSED",event.get("data").get("code").asString());
+                assertFalse(event.get("data").get("dispatched").asBoolean());
+            } finally { stack.db.update("update quota_active set paused=false"); }
             stack.db.update("update quota_bucket set used=930000 where kind='SITE'");
             status("EXHAUSTED",997); // cannot reserve even the core template with no sentences
             stack.db.update("update quota_bucket set used=1050 where kind='SITE'");

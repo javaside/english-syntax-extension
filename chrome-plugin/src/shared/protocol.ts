@@ -50,9 +50,11 @@ export interface OfficialStatus {
   mode: "custom" | "official";
   state: "signedOut" | "signedIn" | "offline" | "refreshUnknown" | "expired";
   serviceStatus?: "AVAILABLE" | "NOT_CONFIGURED" | "PAUSED" | "EXHAUSTED";
-  limitReason?: "PERSONAL" | "SITE" | "SCOPE" | "SUPPLIER_CHANGED" | "COOLDOWN";
+  limitReason?:
+    "PERSONAL" | "SITE" | "SCOPE" | "CONSENT_REQUIRED" | "SUPPLIER_CHANGED" | "COOLDOWN";
   customSelected?: boolean;
   accountId?: string;
+  /** 当日个人积分（有符号安全整数）；已发请求结算后可为负，不结转。 */
   remaining?: number;
   resetAt?: string;
   revokeFailed?: boolean;

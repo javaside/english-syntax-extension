@@ -42,6 +42,12 @@ public final class ManagedProfiles {
     public record Settings(String name,String provider,String model,String baseUrl,int timeoutMs,boolean stream,
                            String thinking,int maxOutput,int concurrency,String currency,String exchangeRate,
                            String inputPrice,String cachePrice,String outputPrice) {
+        // Replace only the administrative fields; new Settings fields must be classified explicitly.
+        boolean sameRequest(Settings previous) {
+            return equals(new Settings(name,previous.provider,previous.model,previous.baseUrl,previous.timeoutMs,
+                    previous.stream,previous.thinking,previous.maxOutput,concurrency,currency,exchangeRate,
+                    inputPrice,cachePrice,outputPrice));
+        }
         public Price price(long version) {
             var fx=decimal(exchangeRate);
             check(fx.signum()>0 && fx.compareTo(BigDecimal.valueOf(100))<=0 &&
@@ -62,31 +68,6 @@ public final class ManagedProfiles {
     }
     static final Settings LEGACY=new Settings("DeepSeek Flash","deepseek",OfficialService.MODEL,"https://api.deepseek.com",
             45000,true,"DEEPSEEK_OFF",8192,1,"CNY","1","2","2","8");
-    // Check pre-upgrade routes before exposing their paths. Freeze scope and versions in one snapshot.
-    public String consentScope() {
-        var versions=new ArrayList<Integer>();
-        String scope=db.query("select value,version from supplier_scope left join routed_models on true",rs->{
-            String value=null;
-            while(rs.next()) {
-                value=rs.getString(1);
-                if(rs.getInt(2)>0) versions.add(rs.getInt(2));
-            }
-            return value;
-        });
-        for(int version:versions) {
-            var row=selected(version);
-            if(row.settings==null) continue;
-            var auth=open(row);
-            for(var pair:JSON.readTree(scope)) {
-                if(!auth.safeFor(pair.get(1).asString()) || auth.contains(pair.get(0).asString())) throw unavailable();
-            }
-        }
-        return scope;
-    }
-    public static String publicBase(String value) {
-        try { return PublicHttps.base(value); }
-        catch(IllegalArgumentException invalid) { throw unavailable(); }
-    }
     private static final int MIN_SECRET=16;
     record Credentials(String apiKey,Map<String,String> headers) {
         boolean safeFor(String url) {
@@ -230,6 +211,8 @@ public final class ManagedProfiles {
         String state=old==null?"ENABLED":old.state;
         Settings s=old==null?null:old.config();
         Credentials auth=old==null?null:open(old);
+        Credentials previousAuth=auth;
+        boolean inherit=false;
         int extra=(n.has("apiKey")?1:0)+(n.has("headers")?1:0);
         switch(action) {
             case "models","probe","save" -> {
@@ -246,7 +229,10 @@ public final class ManagedProfiles {
                         return action.equals("models")?Map.of("models",ids):Map.of("connected",true);
                     } catch(IOException | RuntimeException failed) { throw new ResponseStatusException(BAD_GATEWAY,"UPSTREAM_UNAVAILABLE"); }
                 }
-                s=settings(n,url);
+                var updated=settings(n,url);
+                inherit=old!=null && old.verified && state.equals("ENABLED") && updated.sameRequest(s)
+                        && auth.equals(previousAuth) && "VERIFIED".equals(AdminTrial.latestStatus(db,version,old.verified));
+                s=updated;
                 check(!auth.contains(s.provider) && !auth.contains(s.name) && !auth.contains(s.model));
             }
             case "enable","disable","delete" -> {
@@ -265,7 +251,7 @@ public final class ManagedProfiles {
         var price=s.price(4000000000L+next);
         byte[] nonce=new byte[12];
         random.nextBytes(nonce);
-        var row=new Row(id,next,price.version,state,JSON.writeValueAsString(s),nonce,null,false);
+        var row=new Row(id,next,price.version,state,JSON.writeValueAsString(s),nonce,null,inherit);
         byte[] clear=JSON.writeValueAsBytes(auth);
         try {
             byte[] sealed=drafts.crypt(Cipher.ENCRYPT_MODE,row.aad(),nonce,clear);
@@ -273,6 +259,7 @@ public final class ManagedProfiles {
                     insert into model_draft(version,model,price_version,master_id,nonce,ciphertext,operator,profile_id,settings,state)
                     values (?,?,?,?,?,?,?,?,?,?) on conflict(version) do nothing
                     """,next,s.model,row.price,drafts.masterId(),nonce,sealed,operator,id,row.settings,state)==0) throw conflict();
+            if(inherit) drafts.inheritVerification(version,next,row.price);
             return row.view(auth.headers.size());
         } catch(GeneralSecurityException e) { throw unavailable(); }
         finally { Arrays.fill(clear,(byte)0); }

@@ -159,7 +159,7 @@ describe("PreviewRenderer", () => {
     expect(document.querySelectorAll(".english-syntax-component")).toHaveLength(2);
   });
 
-  it.each(["官方服务尚未开通", "官方服务已暂停", "今日额度不足"])("shows only allowlisted official reason: %s", (reason) => {
+  it.each(["官方服务尚未开通", "官方服务已暂停", "今日积分不足，请在账号与用量中查看重置时间", "请前往官网账号页确认数据处理"])("shows only allowlisted official reason: %s", (reason) => {
     const { renderer } = setup();
     renderer.renderCoreError("s1", "b1", "CONFIG_MISSING", reason, []);
     expect(document.querySelector(".english-syntax-error")?.textContent).toContain(reason);
@@ -187,7 +187,7 @@ describe("PreviewRenderer", () => {
     expect(retry).not.toBeNull();
     // 传输/鉴权类 code 出友好提示，不透传 provider 原始 JSON（看不懂又可能泄内部信息）。
     expect(document.querySelector(".english-syntax-error")?.textContent).toContain(
-      "模型配置鉴权失败",
+      "无法验证学习服务，请检查账号或自配模型设置",
     );
     expect(document.querySelector(".english-syntax-error")?.textContent).not.toContain("Insufficient Balance");
     // 即使完整结果到达前没有流式分片，CORE_ERROR 自带 tokens 也能保留准确原句。
@@ -216,7 +216,7 @@ describe("PreviewRenderer", () => {
     const error = document.querySelector(".english-syntax-error")?.textContent ?? "";
     expect(error).toContain("Model output remained invalid after two repairs");
     expect(error).toContain("must be a known grammar role");
-    expect(error).not.toContain("模型返回结果无法解析");
+    expect(error).not.toContain("暂时无法解析这句话，请重试");
   });
 
   it("preserves the official lost-stream billing warning", () => {
@@ -253,7 +253,7 @@ describe("PreviewRenderer", () => {
     const failure = document.querySelector('.english-syntax-sentence-failure[data-sentence-id="s1"]');
     expect(failure).not.toBeNull();
     expect(failure?.querySelector(".english-syntax-original")?.textContent).toBe("Classify the request.");
-    expect(failure?.querySelector(".english-syntax-error")?.textContent).toContain("模型配置鉴权失败");
+    expect(failure?.querySelector(".english-syntax-error")?.textContent).toContain("无法验证学习服务，请检查账号或自配模型设置");
     expect(failure?.querySelector(".english-syntax-retry")).not.toBeNull();
   });
 
@@ -268,7 +268,7 @@ describe("PreviewRenderer", () => {
     ];
     renderer.renderCoreError("s1", "b1", "INVALID_MODEL_OUTPUT", "", tokens);
 
-    expect(document.querySelector(".english-syntax-error")?.textContent).toContain("模型返回结果无法解析");
+    expect(document.querySelector(".english-syntax-error")?.textContent).toContain("暂时无法解析这句话，请重试");
   });
 
   it("unknown codes keep the code-prefixed raw fallback", () => {

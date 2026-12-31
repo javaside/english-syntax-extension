@@ -19,19 +19,17 @@ import static org.springframework.http.HttpStatus.*;
 final class RepairChain {
     private final JdbcTemplate db;
     private final Clock clock;
-    private final byte[] secret;
+    private final ModelMaster keys;
 
-    RepairChain(JdbcTemplate db, Optional<Clock> clock, @Value("${quota.digest-key:}") String key,
-                org.springframework.core.env.Environment env) {
+    RepairChain(JdbcTemplate db, Optional<Clock> clock, ModelMaster keys) {
         this.db = db;
         this.clock = clock.orElseGet(Clock::systemUTC);
-        secret = dev.codetui.syntax.quota.Ledger.decodeDigestKey(key,env);
+        this.keys=keys;
     }
 
     private byte[] sign(String purpose, UUID parent, byte[] bytes) {
         try {
-            var mac = Mac.getInstance("HmacSHA256");
-            mac.init(new SecretKeySpec(secret,"HmacSHA256"));
+            var mac=keys.mac();
             mac.update(("repair:"+purpose+":"+parent+":").getBytes(UTF_8));
             return mac.doFinal(bytes);
         } catch (GeneralSecurityException impossible) { throw new IllegalStateException(impossible); }

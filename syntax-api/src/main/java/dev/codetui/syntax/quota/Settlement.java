@@ -70,7 +70,7 @@ public class Settlement {
     }
     private void release(Ledger.Hold h) {
         if(h.status().equals("RESERVED")) ledger.post(h.id(),null,h.day(),"SITE",SITE,-h.micros(),0);
-        ledger.complete(h,null,"RELEASED",0);
+        ledger.complete(h,null,h.day(),"RELEASED",0);
     }
     public void expire(UUID request, Instant now) {
         var h = ledger.hold(request);
@@ -109,7 +109,7 @@ public class Settlement {
             long charge = db.queryForObject("select charged from quota_attempt where id=?",Long.class,id);
             boolean debit = billable && !expired;
             db.update("update quota_attempt set outcome=? where id=?",o.kind.name(),id);
-            ledger.complete(h,id,debit ? o.kind.name() : "RELEASED",
+            ledger.complete(h,id,a.day,debit ? o.kind.name() : "RELEASED",
                     debit ? Math.ceilDiv(charge,policy.microsPerPoint()) : 0);
             if (o.kind == Kind.UNKNOWN || o.kind == Kind.CANCELLED) interrupt(h.account(),id,now);
             return;
@@ -124,7 +124,7 @@ public class Settlement {
         }
         boolean uncertain = cost == null;
         if (pending && uncertain) {
-            if (open && expired) ledger.complete(h,id,"RELEASED",0);
+            if (open && expired) ledger.complete(h,id,a.day,"RELEASED",0);
             return;
         }
         if (!uncertain && u != null)
@@ -147,7 +147,7 @@ public class Settlement {
         if (fallback) db.update("update quota_request set status='FALLBACK' where id=?",h.id());
         else if (!uncertain || expired || (!billable && o.kind != Kind.UNKNOWN)) {
             boolean debit = !expired && !uncertain && billable;
-            ledger.complete(h,id,debit ? o.kind.name() : "RELEASED",debit ? cost.points() : 0);
+            ledger.complete(h,id,a.day,debit ? o.kind.name() : "RELEASED",debit ? cost.points() : 0);
         }
         if (!pending && (o.kind == Kind.UNKNOWN || o.kind == Kind.CANCELLED)) interrupt(h.account(),id,now);
     }

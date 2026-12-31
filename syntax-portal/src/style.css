@@ -1,13 +1,26 @@
 * { box-sizing:border-box }
 body { margin:0; font:16px/1.65 system-ui,'PingFang SC','Microsoft YaHei',sans-serif; color:#172f37; background:#f5f7f8 }
 header { background:white; border-bottom:1px solid #dde4e7 }
-.bar,main { width:min(960px,92%); margin:auto }
-.bar,strong,.actions,dl div { display:flex; align-items:center; gap:10px }
+.bar,.workspace { width:min(1220px,92%); margin:auto }
+.workspace { display:grid; grid-template-columns:clamp(170px,17vw,216px) minmax(0,1fr); gap:clamp(20px,3vw,44px); align-items:start; padding:36px 0 64px }
+.workspace nav { position:sticky; top:24px; display:grid; gap:4px; padding-right:16px; border-right:1px solid #dce4e4 }
+.workspace nav a,.bar a { margin:0; padding:10px 14px; border-radius:6px; text-decoration:none; font-size:15px }
+.workspace nav a { color:#465960; font-weight:500 }
+.workspace nav a:hover,.bar a:hover { background:#eaf0ef }
+.workspace nav a[aria-current=page] { color:#0b5349; background:#dceee9; font-weight:700; box-shadow:inset 3px 0 #10675c }
+.bar,.bar strong,.actions,dl div { display:flex; align-items:center; gap:10px }
 .bar,dl div { justify-content:space-between }
 .bar { padding:14px 0; flex-wrap:wrap }
-main { margin:clamp(24px,5vh,60px) auto }
-.gate,section { background:white; border:1px solid #dde4e7; border-radius:14px; padding:clamp(20px,3vw,32px) }
-.gate { margin-top:12vh; max-width:440px; padding:clamp(24px,4vw,40px) }
+main { min-width:0 }
+.gate,section { background:white; border:1px solid #dde4e7; border-radius:12px; padding:clamp(18px,3vw,32px) }
+.gate { width:min(440px,92%); margin:12vh auto 32px; padding:clamp(24px,4vw,40px) }
+.workspace h1 { font-size:clamp(24px,3vw,30px); margin-bottom:22px; letter-spacing:-.02em }
+.workspace :is(select,textarea,button,input) { min-width:0; max-width:100% }
+.workspace textarea { border:1px solid #c5d1d5; border-radius:8px; resize:vertical }
+.workspace input { letter-spacing:normal }
+.workspace .actions + small { display:block; margin:14px 0 0 }
+.workspace [role=status] { color:#125d53; margin:12px 0 }
+.workspace .entry .primary { width:auto; margin-left:auto }
 h1,h2 { font-size:26px; line-height:1.4; margin:0 0 10px }
 h2 { font-size:19px }
 p,small { color:#536575; margin:0 0 24px }
@@ -46,7 +59,15 @@ main,button { overflow-wrap:anywhere }
 .columns > * { min-width:0 }
 select { display:block; width:100%; min-height:46px; margin:6px 0 20px; padding:8px; font:inherit; border:1px solid #c5d1d5; border-radius:8px; background:white; color:inherit }
 input[type=checkbox] { width:20px; min-height:20px; margin:10px 8px 10px 0; vertical-align:middle; accent-color:#10675c }
+@media(max-width:960px) {
+  .workspace { grid-template-columns:minmax(0,1fr); padding-top:16px; gap:24px }
+  .workspace nav { position:static; grid-template-columns:repeat(auto-fit,minmax(92px,1fr)); padding:0; border:0 }
+  .workspace nav a { padding:11px 4px; font-size:14px; text-align:center }
+  .workspace nav a[aria-current=page] { box-shadow:inset 0 -3px #10675c }
+}
 @media(max-width:700px) {
+  .bar .actions { margin-left:auto }
+  .workspace .entry .primary { width:100% }
   .columns { grid-template-columns:100% }
   .gate { margin-top:6vh }
   .actions { gap:4px }

@@ -160,9 +160,11 @@ class DeviceGrantTest {
             var extra = state.apply(4096);
             assertThrows(org.springframework.security.oauth2.core.OAuth2AuthenticationException.class, () -> store.save(extra));
             var last = store.findByToken("pending-4095", null);
+            assertFalse(last.getAttributes().containsKey("supplierSnapshot"));
             var code = new OAuth2AuthorizationCode("short", now, now.plusSeconds(60));
-            var approved = OAuth2Authorization.from(last).token(code).build();
+            var approved = OAuth2Authorization.from(last).attribute("supplierScope","[]").token(code).build();
             store.save(approved);
+            assertEquals("PLATFORM_V1",store.findByToken("short",null).<String>getAttribute("supplierScope"));
             assertNull(store.findByToken("pending-4095", null));
             assertThrows(org.springframework.security.oauth2.core.OAuth2AuthenticationException.class, () -> store.save(approved));
             now = now.plusSeconds(59);
@@ -238,7 +240,56 @@ class DeviceGrantTest {
             assertEquals(302, result.getStatus());
             assertTrue(result.getRedirectedUrl().startsWith(CALLBACK + "?code="));
         }
-        @Test void frozenRecipientsIncludePathsAndEscapeLabels() throws Exception {
+        @Test void onlyOwnerCanUpgradeLegacyDeviceOnce() throws Exception {
+            var pair=issue("idea",CALLBACK);
+            String id=device(pair);
+            UUID deviceId=UUID.fromString(id);
+            String sql="select supplier_scope from devices where id=?";
+            assertEquals("PLATFORM_V1",jdbc.queryForObject(sql,String.class,deviceId));
+            var sessions=app.getBean(DeviceSessionService.class);
+            jdbc.update("update devices set supplier_scope=(select value from supplier_scope) where id=?",deviceId);
+            assertEquals(deviceId,sessions.requireLearningDevice(pair.access).actor().deviceId());
+            jdbc.update("update devices set supplier_scope='[]' where id=?",deviceId);
+            var rotated=pair(refresh("idea",pair.refresh));
+            assertEquals(id,device(rotated));
+            var denied=assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                    () -> sessions.requireLearningDevice(rotated.access));
+            assertEquals(403,denied.getStatusCode().value());
+            assertEquals("CONSENT_REQUIRED",denied.getReason());
+            var page=mvc.perform(get("/account").with(user(account))).andReturn().getResponse().getContentAsString();
+            assertFalse(page.contains("当前供应商范围"));
+            var upgrade=page.substring(page.indexOf("/account/consent")).split("</form>")[0];
+            assertTrue(upgrade.contains(id) && upgrade.contains("_csrf"));
+            assertConsentNotice(upgrade, "同意平台处理此设备的学习内容");
+            assertNoProviderDetails(page);
+            String other=jdbc.queryForObject("insert into accounts default values returning public_id",String.class);
+            var form=post("/account/consent").param("deviceId",id).param("accept","platform");
+            assertEquals(403,mvc.perform(form.with(user(account))).andReturn().getResponse().getStatus());
+            assertEquals(403,mvc.perform(form.with(user(other)).with(csrf())).andReturn().getResponse().getStatus());
+            assertEquals(400,mvc.perform(post("/account/consent").param("deviceId",id).with(user(account)).with(csrf())).andReturn().getResponse().getStatus());
+            assertEquals("[]",jdbc.queryForObject(sql,String.class,deviceId));
+            assertEquals("/account",mvc.perform(form.with(user(account)).with(csrf())).andReturn().getResponse().getRedirectedUrl());
+            assertEquals("PLATFORM_V1",jdbc.queryForObject(sql,String.class,deviceId));
+            assertEquals(deviceId,sessions.requireLearningDevice(rotated.access).actor().deviceId());
+            assertEquals(403,mvc.perform(form).andReturn().getResponse().getStatus());
+            jdbc.update("update devices set expires_at=?,supplier_scope='[]' where id=?",java.sql.Timestamp.from(now),deviceId);
+            assertEquals(403,mvc.perform(form).andReturn().getResponse().getStatus());
+            assertNull(device(rotated));
+            jdbc.update("update devices set revoked=true,expires_at=? where id=?",java.sql.Timestamp.from(now.plusSeconds(600)),deviceId);
+            assertEquals(403,mvc.perform(form).andReturn().getResponse().getStatus());
+            assertNull(device(rotated));
+        }
+        private void assertNoProviderDetails(String page) {
+            assertFalse(page.matches("(?is).*(deepseek|vendor|example[.]org|https?://|baseUrl|api[-_ ]?key|供应商|接收地址|当前列表|模型配置|全站预算|子额度|试用账号).*"));
+            assertTrue(page.contains("第三方 AI 服务商") && page.contains("服务商可能变更"));
+        }
+        private void assertConsentNotice(String page, String action) {
+            assertTrue(page.contains(">"+action+"</button>"));
+            String before=page.substring(0,page.indexOf(action));
+            for(String text : new String[]{"所选英文","必要上下文","纠正反馈","追问记录","第三方 AI 服务商处理","服务商可能变更","随时撤销"})
+                assertTrue(before.contains(text),text);
+        }
+        @Test void readerPagesExplainProcessingWithoutExposingRoutes() throws Exception {
             String original=jdbc.queryForObject("select pg_get_viewdef('supplier_scope'::regclass)",String.class);
             MockHttpServletResponse response;
             try {
@@ -247,11 +298,17 @@ class DeviceGrantTest {
                     '[["<b>vendor</b>","https://example.org/a"],["vendor","https://example.org/b"]]'::text as value
                     """);
                 response=authorize("idea",CALLBACK,UUID.randomUUID().toString(),"S256");
+                for(String path : new String[]{"/account","/","/sample"}) {
+                    var live=mvc.perform(get(path).with(user(account))).andReturn().getResponse();
+                    assertEquals(200,live.getStatus());
+                    assertNoProviderDetails(live.getContentAsString());
+                }
             } finally { jdbc.execute("create or replace view supplier_scope as "+original); }
             var page=mvc.perform(get(java.net.URI.create(response.getRedirectedUrl())).with(user(account)))
                     .andReturn().getResponse().getContentAsString();
-            assertTrue(page.contains("https://example.org/a") && page.contains("https://example.org/b"));
-            assertTrue(page.contains("&lt;b&gt;vendor&lt;/b&gt;"));
+            assertNoProviderDetails(page);
+            assertConsentNotice(page,"同意平台处理并授权此设备");
+            assertTrue(page.contains("使用学习服务") && page.contains("读取本人额度"));
         }
         @Test void consentCannotMisrepresentClientOrScope() throws Exception {
             var response = authorize("idea", CALLBACK, UUID.randomUUID().toString(), "S256");

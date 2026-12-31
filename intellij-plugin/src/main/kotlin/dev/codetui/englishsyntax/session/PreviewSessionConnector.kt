@@ -51,8 +51,9 @@ object PreviewSessionConnector {
    */
   fun parseHovered(panel: EnglishSyntaxPreviewPanel, manager: PreviewSessionManager,
                    targetCurrent: () -> Boolean = { true }, failed: () -> Unit = {}) {
+    val parseCaptured = panel.captureHover()
     connect(panel, manager, failed, targetCurrent) {
-      panel.requestParseHoveredBlock()
+      parseCaptured()
       LOGGER.info("parseHovered: requested for previewId=${panel.previewId}")
     }
   }
@@ -61,7 +62,7 @@ object PreviewSessionConnector {
               failed: () -> Unit = {}, targetCurrent: (() -> Boolean)? = null, connected: (PreviewSession) -> Unit = {}) {
     val generation = panel.generation
     fun current() = !panel.isDisposed() && panel.generation == generation && targetCurrent?.invoke() != false
-    manager.withBinding({ route ->
+    manager.withBinding(panel.previewId, { route ->
       if (!current()) return@withBinding
       if (targetCurrent != null && manager.needsSetup(route)) failed() else connected(wire(panel, manager, route))
     }, { if (current()) failed() })

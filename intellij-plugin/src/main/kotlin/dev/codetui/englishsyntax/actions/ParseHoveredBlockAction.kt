@@ -43,7 +43,7 @@ class ParseHoveredBlockAction(
       LOGGER.warn("parseHovered: no preview panel found for project")
       ActionNotifier.warn(
         project,
-        "未找到 Markdown 预览面板：请先打开一个 .md 文件的 Markdown 预览（IDEA 默认 JCEF 预览即可）",
+        "请先打开 Markdown 预览，再将鼠标移到要解析的英文段落上。",
       )
       return
     }

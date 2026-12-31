@@ -74,6 +74,10 @@ class LedgerTest {
         sessions.issue(chrome.accountId(), "chrome", new OAuth2AccessToken(OAuth2AccessToken.TokenType.BEARER,
                 token,now,now.plusSeconds(600),Set.of("learning")),new OAuth2RefreshToken(randomUUID().toString(),now));
         chrome = sessions.require(token,"learning");
+        String second=randomUUID().toString();
+        sessions.issue(chrome.accountId(), "idea", new OAuth2AccessToken(OAuth2AccessToken.TokenType.BEARER,
+                second,now,now.plusSeconds(600),Set.of("learning")),new OAuth2RefreshToken(randomUUID().toString(),now));
+        idea=sessions.require(second,"learning");
     }
     private void policy(long site, long account, long chat, long input, long output) {
         db.update("insert into quota_policy(version,site_limit,account_limit,chat_limit,input_rate,output_rate,hidden_rate,output_max,hidden_max,micros_per_point) values (?,?,?,?,?,?,1000000,?,9,1)",
@@ -93,13 +97,82 @@ class LedgerTest {
         }
     }
     private long accepted(int n, int limit, int cost) throws Exception {
-        policy(1000, limit, 50, 1, cost - 10);
+        policy(100, limit, 50, 1, cost - 10);
         return race(n, i -> {
             try { return ledger.reserve(i%2 == 0 ? chrome : idea, randomUUID(), core("Go")) != null; }
-            catch (ResponseStatusException e) { assertEquals(429, e.getStatusCode().value()); return false; }
+            catch (ResponseStatusException e) { assertEquals(503, e.getStatusCode().value()); return false; }
         });
     }
     private long reserved() { return ledger.quota(idea).reserved(); }
+    private long siteReserved() {
+        return db.queryForObject("select reserved from quota_bucket where day=? and kind='SITE'",Long.class,LocalDate.ofInstant(now,ZoneOffset.UTC));
+    }
+    private void spend(UUID attempt) {
+        app.getBean(Settlement.class).finish(attempt,new Settlement.Outcome(Settlement.Kind.USED,new Settlement.Usage(1,3,1),true));
+    }
+    private Ledger.Quota summary() {
+        return ledger.summary(chrome.accountId(),chrome.deviceId(),true,true,0,0,29).quota();
+    }
+    @Test void positiveBalanceAllowsConcurrentDispatchButZeroStopsQueuedWork() {
+        policy(1000,5,5,1,20);
+        assertEquals(Ledger.ServiceStatus.AVAILABLE,summary().serviceStatus());
+        var first=ledger.claim(ledger.reserve(chrome,randomUUID(),core("Go")));
+        var second=ledger.claim(ledger.reserve(chrome,randomUUID(),core("Go")));
+        var queued=ledger.reserve(chrome,randomUUID(),core("Go"));
+        assertEquals(5,summary().remaining());
+        assertEquals(0,reserved());
+        spend(first);
+        assertEquals(0,summary().remaining());
+        denied(429,()->ledger.claim(queued));
+        assertEquals(30,siteReserved());
+        spend(second); spend(second);
+        assertEquals(-5,summary().remaining());
+        assertEquals("PERSONAL",summary().limitReason());
+        denied(429,()->ledger.reserve(chrome,randomUUID(),core("Go")));
+        assertEquals(0,siteReserved());
+    }
+    @Test void chatRechecksBothDispatchesWithoutBlockingCore() {
+        policy(1000,100,1,1,20);
+        var queued=ledger.reserve(chrome,randomUUID(),chat());
+        var retry=ledger.reserve(chrome,randomUUID(),chat());
+        app.getBean(Settlement.class).finish(ledger.claim(retry),new Settlement.Outcome(
+                Settlement.Kind.CAPABILITY_REJECTED,new Settlement.Usage(1,0,0),false));
+        spend(ledger.claim(ledger.reserve(chrome,randomUUID(),chat())));
+        denied(429,()->ledger.claim(queued));
+        denied(429,()->ledger.claimFallback(retry));
+        denied(429,()->ledger.reserve(idea,randomUUID(),chat()));
+        assertEquals(0,siteReserved());
+        assertEquals(95,summary().remaining());
+        assertNotNull(ledger.reserve(chrome,randomUUID(),core("Go")));
+    }
+    @Test void dispatchDayControlsBothAdmissionAndDebit() {
+        policy(1000,1,1,1,20);
+        var sent=ledger.claim(ledger.reserve(chrome,randomUUID(),chat()));
+        var pending=ledger.reserve(chrome,randomUUID(),chat());
+        var blocked=ledger.reserve(chrome,randomUUID(),chat());
+        now=now.plusSeconds(1);
+        spend(sent);
+        assertEquals(1,summary().remaining());
+        spend(ledger.claim(pending));
+        assertEquals(-4,summary().remaining());
+        denied(429,()->ledger.claim(blocked));
+        assertEquals(0,siteReserved());
+    }
+    @Test void legacyHoldsAreIgnoredForAdmissionAndReleasedExactlyOnce() {
+        policy(1000,30,30,1,20);
+        var old=ledger.reserve(chrome,randomUUID(),chat());
+        db.update("update quota_request set points=30 where id=?",old);
+        var day=LocalDate.ofInstant(now,ZoneOffset.UTC);
+        for(var kind:List.of("ACCOUNT","CHAT")) ledger.post(old,null,day,kind,chrome.accountId(),30,0);
+        assertEquals(30,summary().remaining());
+        var current=ledger.reserve(chrome,randomUUID(),chat());
+        spend(ledger.claim(current));
+        assertEquals(30,reserved());
+        var settlement=app.getBean(Settlement.class);
+        settlement.abandon(old); settlement.abandon(old);
+        assertEquals(0L,db.queryForObject("select sum(reserved) from quota_bucket where day=?",Long.class,day));
+        assertEquals(25,summary().remaining());
+    }
     private long claimedAfterMidnightWithFullNewDay() throws Exception {
         var ids = db.queryForList("select id from quota_request where reserved_day=?", UUID.class, LocalDate.ofInstant(now, ZoneOffset.UTC));
         assertEquals(3, ids.size());
@@ -112,8 +185,9 @@ class LedgerTest {
     }
     @Test void raceAndMidnight() throws Exception {
         assertEquals(3, accepted(10,100,30));
-        assertEquals(90, reserved());
-        assertEquals(10, ledger.quota(chrome).remaining());
+        assertEquals(90, siteReserved());
+        assertEquals(0, reserved());
+        assertEquals(100, ledger.quota(chrome).remaining());
         assertEquals(0, claimedAfterMidnightWithFullNewDay());
         var yesterday = LocalDate.ofInstant(now, ZoneOffset.UTC).minusDays(1);
         assertEquals(0L, db.queryForObject("select sum(reserved) from quota_bucket where day=?", Long.class, yesterday));
@@ -131,7 +205,7 @@ class LedgerTest {
             }
         }));
         assertEquals(1, new HashSet<>(ids).size());
-        assertEquals(30, reserved());
+        assertEquals(30, siteReserved());
         denied(409, () -> ledger.reserve(chrome,key,core("No")));
         denied(409, () -> ledger.reserve(idea,key,core("Go")));
         now = now.plusSeconds(1);
@@ -162,7 +236,7 @@ class LedgerTest {
         policy(100000,100000,30,1000000,20);
         var job = core("Go");
         var id = ledger.reserve(chrome,randomUUID(),job);
-        assertEquals(new TemplateCatalog().render(job).getBytes(java.nio.charset.StandardCharsets.UTF_8).length + 29, reserved());
+        assertEquals(new TemplateCatalog().render(job).getBytes(java.nio.charset.StandardCharsets.UTF_8).length + 29, siteReserved());
         db.update("delete from quota_active");
         denied(503, () -> ledger.claim(id));
         policy(100000,100000,30,1,20);
@@ -177,18 +251,18 @@ class LedgerTest {
             catch (ResponseStatusException e) { assertEquals(503,e.getStatusCode().value()); return false; }
         }));
         assertEquals(95L, db.queryForObject("select used+reserved from quota_bucket where day=? and kind='SITE'",Long.class,day));
-        assertEquals(60,reserved());
+        assertEquals(60,siteReserved());
         assertThrows(org.springframework.dao.DataAccessException.class, () -> db.update("delete from quota_entry where day=?",day));
         assertEquals(60L, db.queryForObject("select sum(reserved_delta) from quota_entry where day=? and kind='SITE'",Long.class,day));
-        var missingKey = new Ledger(db,app.getBean(org.springframework.transaction.PlatformTransactionManager.class),Optional.empty(), "",app.getEnvironment(),
+        var missingKey = new Ledger(db,app.getBean(org.springframework.transaction.PlatformTransactionManager.class),Optional.empty(),
+                new dev.codetui.syntax.ai.ModelMaster(new org.springframework.mock.env.MockEnvironment()),app.getEnvironment(),
                 app.getBean(dev.codetui.syntax.ai.ManagedProfiles.class));
         denied(503, () -> missingKey.reserve(chrome,randomUUID(),core("Go")));
     }
     @Test void chatAndQuotaEndpoint() throws Exception {
-        policy(100,100,40,1,20);
-        ledger.reserve(chrome, randomUUID(), chat());
+        policy(100,1,1,1,20);
+        spend(ledger.claim(ledger.reserve(chrome,randomUUID(),chat())));
         denied(429, () -> ledger.reserve(idea, randomUUID(), chat()));
-        assertEquals(30,reserved());
         var sessions = app.getBean(DeviceSessionService.class);
         sessions.issue(chrome.accountId(), "idea", new OAuth2AccessToken(OAuth2AccessToken.TokenType.BEARER,"test",now,now.plusSeconds(60),Set.of("quota.read")),new OAuth2RefreshToken("refresh",now));
         var client = HttpClient.newHttpClient();
@@ -197,8 +271,8 @@ class LedgerTest {
         var response = client.send(request.header("Authorization","Bearer test").build(),HttpResponse.BodyHandlers.ofString());
         assertEquals(200, response.statusCode());
         var json = tools.jackson.databind.json.JsonMapper.builder().build().readTree(response.body());
-        assertEquals(70,json.get("remaining").asLong());
-        assertEquals(30,json.get("reserved").asLong());
+        assertEquals(-4,json.get("remaining").asLong());
+        assertEquals(0,json.get("reserved").asLong());
         assertEquals(version,json.get("policyVersion").asInt());
         assertEquals(now.plusSeconds(1),Instant.parse(json.get("resetAt").asString()));
     }

@@ -22,8 +22,10 @@ class StopSyntaxLearningAction(
     // 只看当前文件自己的会话，不受其它文件会话影响——多文件可并行翻译。
     // update() 用只读的 findWrappedPanel：findPanel 会 wrap + 注入 JCEF，放这里会
     // 让「点开工具菜单」就自动初始化 JS、扫描全文（假翻译回归）。
-    val session = project?.let { wrappedPanel(it) }?.let { panel -> manager?.session(panel.previewId) }
-    event.presentation.isEnabled = session?.state == SessionState.RUNNING || session?.state == SessionState.PAUSED
+    val id = project?.let { wrappedPanel(it) }?.previewId
+    val state = id?.let { manager?.session(it)?.state }
+    event.presentation.isEnabled = state == SessionState.RUNNING || state == SessionState.PAUSED ||
+      (id != null && manager?.hasPendingBinding(id) == true)
   }
 
   override fun actionPerformed(event: AnActionEvent) {
@@ -40,7 +42,7 @@ class StopSyntaxLearningAction(
     }
     val previewId = panel.previewId
     val session = manager.session(previewId)
-    if (session == null) {
+    if (session == null && !manager.hasPendingBinding(previewId)) {
       ActionNotifier.warn(project, "当前文件尚未开始句法学习")
       return
     }

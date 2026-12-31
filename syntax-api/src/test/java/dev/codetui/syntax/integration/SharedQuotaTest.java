@@ -89,12 +89,18 @@ public class SharedQuotaTest {
         mvc.perform(post("/account/revoke").with(user(account.toString())).with(csrf())
                 .param("deviceId",devices.require(chrome,"learning").deviceId().toString())).andExpect(status().isFound());
         mvc.perform(get("/api/v1/quota").header("Authorization","Bearer "+chrome)).andExpect(status().isUnauthorized());
-        return remaining(idea)==485;
+        return remaining(idea)==498;
     }
     @Test protected void sharedQuota() throws Exception {
-        reserve();
+        var id=reserve();
+        assertEquals(500,remaining(chrome));
+        assertEquals(500,remaining(idea));
+        var attempt=ledger.claim(id);
+        app.getBean(dev.codetui.syntax.quota.Settlement.class).finish(attempt,
+                new dev.codetui.syntax.quota.Settlement.Outcome(dev.codetui.syntax.quota.Settlement.Kind.USED,
+                        new dev.codetui.syntax.quota.Settlement.Usage(1,2,0,0),true));
         long chromeRemaining=remaining(chrome), ideaRemaining=remaining(idea);
-        assertEquals(485,chromeRemaining);
+        assertEquals(498,chromeRemaining);
         assertEquals(chromeRemaining, ideaRemaining);
         assertTrue(otherDeviceStillAuthorizedAfterRevoke());
     }

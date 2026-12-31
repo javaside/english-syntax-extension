@@ -14,6 +14,25 @@ const sentence = {
 };
 const job: Job = { task: "core", payload: { sentences: [sentence] } };
 const origin = "https://gateway.invalid";
+it.each(["CONSENT_REQUIRED", "SUPPLIER_CHANGED"])(
+  "does not retry or refresh on 403 %s",
+  async (code) => {
+    const access = vi.fn(() => Promise.resolve("token"));
+    const http = vi.fn(() =>
+      Promise.resolve(
+        Response.json({ code, dispatched: false, message: "secret" }, { status: 403 }),
+      ),
+    );
+    const client = new OfficialClient(origin, { access }, http);
+    await expect(client.execute(job, new AbortController().signal, vi.fn())).rejects.toMatchObject({
+      code: "CONFIG_MISSING",
+      retryable: false,
+      message: "请在官网账号页确认数据处理，再回到扩展点击「重新检查」。本机缓存仍可用。",
+    });
+    expect(http).toHaveBeenCalledTimes(1);
+    expect(access).toHaveBeenCalledTimes(1);
+  },
+);
 it.each([64, 65])(
   "bounds official repair lists at %i issues without dropping later sentences",
   async (count) => {
@@ -110,6 +129,24 @@ it("switchDuringStream: abort after a delta prevents any validated writes", asyn
   ).rejects.toMatchObject({ code: "REQUEST_CANCELLED" });
   expect(oldWrites.mock.calls.length).toBe(0);
 });
+it.each([
+  [400, "INVALID_JOB"],
+  [413, "INPUT_TOO_LARGE"],
+] as const)(
+  "distinguishes pre-dispatch rejection %i from a dropped response",
+  async (status, code) => {
+    const http = vi.fn(() =>
+      Promise.resolve(Response.json({ code, dispatched: false }, { status })),
+    );
+    const result = new OfficialClient(origin, auth, http).execute(job, signal, vi.fn());
+    await expect(result).rejects.toThrow(status === 400 ? "刷新页面" : "选取更短");
+    await expect(result).rejects.toMatchObject({
+      code: status === 400 ? "NETWORK_ERROR" : "SENTENCE_TOO_LONG",
+      retryable: false,
+    });
+    expect(http).toHaveBeenCalledTimes(1);
+  },
+);
 it("accepts fixture sequence alias and rejects truncated streams without replay", async () => {
   for (const length of [1, 2]) {
     const http = vi.fn(() =>
@@ -124,8 +161,10 @@ it("accepts fixture sequence alias and rejects truncated streams without replay"
       ),
     );
     const result = new OfficialClient(origin, auth, http).execute(job, signal, vi.fn());
-    if (length === 1) await expect(result).rejects.toThrow("可能已扣费");
-    else await expect(result).resolves.toMatchObject({ text: "文本" });
+    if (length === 1) {
+      await expect(result).rejects.toThrow("可能已扣费");
+      await expect(result).rejects.toThrow(`#${vectors.sse[0]!.requestId.slice(0, 8)}…`);
+    } else await expect(result).resolves.toMatchObject({ text: "文本" });
     expect(http).toHaveBeenCalledTimes(1);
   }
 });
@@ -199,17 +238,109 @@ it("does not report AI_PAUSED as possible billing or bad credentials", async () 
   await expect(client.execute(job, signal, vi.fn())).rejects.toThrow(/暂停/);
 });
 it.each([
-  ["QUOTA_EXHAUSTED", 429, "个人"],
-  ["RATE_LIMITED", 429, "限流"],
+  ["QUOTA_EXHAUSTED", 429, "个人积分不足"],
+  ["RATE_LIMITED", 429, "服务繁忙"],
   ["QUOTA_PAUSED", 503, "暂停"],
-  ["SITE_BUDGET", 503, "全站"],
+  ["ACCOUNT_PAUSED", 429, "一小时后再试"],
+  ["SITE_BUDGET", 503, "平台共享额度不足"],
 ] as const)("explains %s before dispatch", async (code, status, hint) => {
-  const client = new OfficialClient(origin, auth, () =>
-    Promise.resolve(Response.json({ code, dispatched: false }, { status })),
-  );
-  await expect(client.execute(job, signal, vi.fn())).rejects.toThrow(hint);
+  const http = vi.fn(() => Promise.resolve(Response.json({ code, dispatched: false }, { status })));
+  vi.useFakeTimers();
+  try {
+    const result = new OfficialClient(origin, auth, http).execute(job, signal, vi.fn());
+    const check = expect(result).rejects.toThrow(hint);
+    await vi.runAllTimersAsync();
+    await check;
+    expect(http).toHaveBeenCalledOnce();
+    await expect(result).rejects.toMatchObject({
+      code: code === "QUOTA_PAUSED" ? "NETWORK_ERROR" : "RATE_LIMITED",
+      retryable: false,
+    });
+  } finally {
+    vi.useRealTimers();
+  }
 });
-it("shows only the short ledger number on a dispatched stream failure", async () => {
+for (const stream of [true, false]) {
+  const heartbeat = stream ? ": waiting\n\n" : " ";
+  const headers = { "Content-Type": stream ? "text/event-stream" : "application/json" };
+  it.each([
+    ["QUEUE_BUSY", "RATE_LIMITED", "未扣积分"],
+    ["RATE_LIMITED", "RATE_LIMITED", "服务繁忙"],
+    ["QUOTA_EXHAUSTED", "RATE_LIMITED", "个人积分不足"],
+    ["CONSENT_REQUIRED", "CONFIG_MISSING", "确认数据处理"],
+    ["ACCESS_REVOKED", "AUTH_FAILED", "重新登录"],
+    ["OTHER", "NETWORK_ERROR", "未扣积分"],
+    ["AMBIGUOUS", "NETWORK_ERROR", "可能已扣"],
+  ])(`HTTP 200 after ${headers["Content-Type"]} heartbeat: %s`, async (code, expected, hint) => {
+    const data = code === "AMBIGUOUS" ? { code: "RATE_LIMITED" } : { code, dispatched: false };
+    const event = { requestId: id(), seq: 0, type: "error", data };
+    const body = stream ? `data: ${JSON.stringify(event)}\n\n` : JSON.stringify(data);
+    const http = vi.fn(() => Promise.resolve(new Response(heartbeat + body, { headers })));
+    const account = { ...auth, blockLearning: vi.fn(), recheckQuota: vi.fn() };
+    const delta = vi.fn();
+    const result = new OfficialClient(origin, account, http).execute(job, signal, delta, stream);
+    await expect(result).rejects.toMatchObject({ code: expected, retryable: false });
+    await expect(result).rejects.toThrow(hint);
+    expect(account.blockLearning).toHaveBeenCalledTimes(code === "CONSENT_REQUIRED" ? 1 : 0);
+    expect(account.recheckQuota).toHaveBeenCalledTimes(code === "QUOTA_EXHAUSTED" ? 1 : 0);
+    expect(http).toHaveBeenCalledOnce();
+    expect(delta).not.toHaveBeenCalled();
+  });
+  it(`cancels during ${headers["Content-Type"]} queue heartbeats`, async () => {
+    vi.useFakeTimers();
+    try {
+      const controller = new AbortController();
+      const cancel = vi.fn();
+      let push!: () => void;
+      const body = new ReadableStream<Uint8Array>({
+        start(c) {
+          push = () => c.enqueue(new TextEncoder().encode(heartbeat));
+        },
+        cancel,
+      });
+      const http = vi.fn(() => Promise.resolve(new Response(body, { headers })));
+      const result = new OfficialClient(origin, auth, http).execute(
+        job,
+        controller.signal,
+        vi.fn(),
+        stream,
+      );
+      const check = expect(result).rejects.toMatchObject({ code: "REQUEST_CANCELLED" });
+      await vi.advanceTimersByTimeAsync(40000);
+      push();
+      await vi.advanceTimersByTimeAsync(40000);
+      expect(cancel).not.toHaveBeenCalled();
+      controller.abort();
+      await check;
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(http).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+}
+it.each(["sse", "json", "committed-json"])("reports released points once: %s", async (mode) => {
+  const requestId = crypto.randomUUID();
+  const data = { code: "UPSTREAM_ERROR", dispatched: true, requestId, billing: "RELEASED" };
+  const event = { requestId, seq: 0, type: "error", data };
+  const http = vi.fn(() =>
+    Promise.resolve(
+      mode === "sse"
+        ? new Response(`data: ${JSON.stringify(event)}\n\n`, {
+            headers: { "Content-Type": "text/event-stream" },
+          })
+        : Response.json(data, { status: mode === "json" ? 503 : 200 }),
+    ),
+  );
+  await expect(
+    new OfficialClient(origin, auth, http).execute(job, signal, vi.fn(), mode === "sse"),
+  ).rejects.toMatchObject({
+    message: `请求 #${requestId.slice(0, 8)}… 未能完成，本次未扣积分，请稍后重试`,
+    retryable: false,
+  });
+  expect(http).toHaveBeenCalledTimes(1);
+});
+it("keeps unknown billing for a legacy dispatched stream failure", async () => {
   const event = {
     requestId: crypto.randomUUID(),
     seq: 0,
@@ -224,7 +355,7 @@ it("shows only the short ledger number on a dispatched stream failure", async ()
     ),
   );
   await expect(client.execute(job, signal, vi.fn())).rejects.toThrow(
-    `#${event.requestId.slice(0, 8)}…`,
+    `#${event.requestId.slice(0, 8)}… 结果未确认，可能已扣积分`,
   );
 });
 const id = () => crypto.randomUUID();
